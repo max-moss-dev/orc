@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>Orc</string>
+  <key>CFBundleIdentifier</key>
+  <string>ai.orc.pm</string>
+  <key>CFBundleName</key>
+  <string>Orc</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Orc uses the microphone only when you press Dictate to create task text.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Orc uses speech recognition only when you press Dictate to create task text.</string>
+</dict>
+</plist>
