@@ -2223,7 +2223,7 @@ final class AppStore: ObservableObject {
 
     private func isNativeOrcMiniApp(_ miniApp: MiniAppDefinition) -> Bool {
         switch miniApp.kind {
-        case "clipboardHistory", "activeApps", "musicPlayer", "imageMinifier", "socialDownloader":
+        case "clipboardHistory", "activeApps", "musicPlayer", "imageMinifier", "socialDownloader", "devices":
             return true
         default:
             return false
@@ -4466,7 +4466,7 @@ private struct RuntimeTerminalSessionSnapshot {
     var errorMessage: String?
 }
 
-private enum RuntimeWebBridgeError: LocalizedError {
+enum RuntimeWebBridgeError: LocalizedError {
     case appUnavailable
     case permissionDenied(String)
     case invalidParameters(String)
@@ -4483,5 +4483,26 @@ private enum RuntimeWebBridgeError: LocalizedError {
         case .unsupportedMethod(let method):
             return "Unsupported bridge method: \(method)"
         }
+    }
+}
+
+// MARK: Delivery
+
+extension AppStore {
+    /// Changes whenever any file of the app changes; devices reload on a new value.
+    func deliveryVersion(for app: MiniAppDefinition) -> String {
+        guard let path = app.runtimeFolderPath else { return "" }
+        let token = runtimeFolderVersionToken(at: URL(fileURLWithPath: path, isDirectory: true))
+        return String(token.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "." || $0 == "-" })
+    }
+
+    /// Rewrites the app's manifest.json with new delivery targets and reloads apps.
+    func setDeliveryTargets(_ targets: [DeliveryTarget], for app: MiniAppDefinition) throws {
+        guard let path = app.runtimeFolderPath else { throw RuntimeWebBridgeError.appUnavailable }
+        let url = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("manifest.json")
+        var manifest = try runtimeJSONDecoder().decode(RuntimeWebAppManifest.self, from: Data(contentsOf: url))
+        manifest.targets = DeliveryTarget.normalized(targets.map(\.rawValue))
+        try runtimeJSONEncoder().encode(manifest).write(to: url, options: .atomic)
+        reloadRuntimeMiniApps(announceInChat: false)
     }
 }

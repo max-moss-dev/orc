@@ -319,6 +319,7 @@ private struct AppGlyph: View {
         case "musicPlayer": .pink
         case "imageMinifier": .purple
         case "socialDownloader": .teal
+        case "devices": .green
         default: .indigo
         }
     }
@@ -373,6 +374,8 @@ private struct MiniAppContent: View {
                 SocialDownloaderMiniApp(store: store)
                     .padding(12)
             }
+        case "devices":
+            DevicesMiniAppView(store: store)
         default:
             PromptMiniAppFullView(store: store, miniApp: miniApp, input: $promptInput)
                 .padding(12)

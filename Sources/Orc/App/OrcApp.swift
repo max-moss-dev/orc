@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppStore.shared.startClipboardHistoryMonitoring()
         AppStore.shared.startActiveAppsMonitoring()
         AppStore.shared.startMusicLibraryMonitoring()
+        DeliveryServer.shared.startIfEnabled()
 
         HotKeyService.shared.onHotKey = {
             Task { @MainActor in

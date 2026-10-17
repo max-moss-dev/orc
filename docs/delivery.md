@@ -1,7 +1,11 @@
 # Delivery: mini apps on other devices
 
-Status: spec for Delivery 1. The manifest part is implemented. The protocol is
-not built yet: Delivery 2 builds the server, Delivery 3 and 4 build the phone players.
+Status: Delivery 1 (manifest) and Delivery 2 (LAN server, pairing, Devices
+panel, browser target) are implemented. Delivery 3 and 4 build the phone players.
+
+Code: `Sources/Orc/Services/Delivery/` (server, HTTP/WebSocket, pages and the
+browser `window.orc` shim), `Sources/Orc/Services/RuntimeBridgeDispatcher.swift`
+(bridge calls shared by the Mac webview and devices), `Sources/Orc/Views/DevicesMiniAppView.swift`.
 
 Orc on the Mac stays the place where mini apps live and are developed. Other
 devices (phone browser, Orc Player on iPhone / Android, later TVs) connect to it
@@ -73,7 +77,7 @@ The Devices panel uses it to warn before an app goes to a device.
 ### Backend
 
 The backend process always runs on the Mac. A remote device reaches it through
-Orc's proxy (`/apps/<id>/api/*`, or the whole app for `servesUI: true`), so an
+Orc's proxy (`/apps/<id>/backend/*`, or the whole app for `servesUI: true`), so an
 app with a backend works on a device only while the Mac is online. Standalone
 export (later phase) has to decide per app where the backend goes.
 
@@ -84,15 +88,20 @@ export (later phase) has to decide per app where the backend goes.
 - Orc advertises Bonjour service `_orc._tcp` with TXT `v=1`, `name=<Mac name>`,
   `id=<install id>`.
 - A browser target has no Bonjour, so it opens the URL from the QR code.
-- The server is **off by default**. It is turned on in the Devices panel and
-  listens only on LAN interfaces, never on a public address.
+- The server is **off by default**. It is turned on in the Devices panel
+  (Orc → Devices → "Allow devices on this Wi-Fi"). It listens on port 7419
+  (falls back to a free port) and drops every connection that does not come
+  from a loopback, private or link-local address.
+- The macOS application firewall must allow incoming connections for Orc
+  (System Settings → Network → Firewall → Options). Orc is ad-hoc signed, so
+  the firewall may ask again after a rebuild.
 
 ### Pairing
 
 1. The Devices panel shows a QR code and a 6-digit code. Each code works once
    and expires after 2 minutes.
-   QR content: `orc://pair?host=<ip>&port=<port>&code=<code>` (the browser
-   variant is `http://<ip>:<port>/pair?code=<code>`).
+   QR content: `http://<ip>:<port>/pair?code=<code>`. A phone camera opens it
+   in the browser; the Player apps will read the same URL.
 2. The device sends `POST /v1/pair` with `{code, deviceName, platform}`.
 3. Orc replies `{deviceId, token}`. The Player stores the token in Keychain /
    Keystore; the browser stores it in an `HttpOnly` cookie.
@@ -114,8 +123,15 @@ open question for the Player (browsers would reject such a certificate).
 | `GET /v1/apps`                       | Apps whose `targets` include this device's platform: `{id, name, icon, version, unavailable: [permission]}`. |
 | `GET /v1/apps/<id>/manifest`         | The app's manifest.                                                         |
 | `GET /apps/<id>/<path>`              | App files, with `ETag` = app version.                                       |
-| `ANY /apps/<id>/api/<path>`          | Proxy to the app backend (started on demand; the first run still needs approval on the Mac). |
-| `GET /orc-bridge.js`                 | `window.orc` shim for browser targets.                                      |
+| `ANY /apps/<id>/backend/<path>`      | Proxy to the app backend `/<path>` (started on demand; the first run still needs approval on the Mac). |
+| `GET /orc-bridge.js?app=<id>`        | `window.orc` shim for browser targets.                                      |
+| `GET /`, `GET /pair`                 | App list page and pairing page for browsers.                                |
+
+HTML pages get `<script src="/orc-bridge.js?app=<id>">` injected after
+`<head>` (or `<html>`, or the doctype). For `servesUI: true` apps everything
+under `/apps/<id>/` is proxied to the backend. A request to an unknown absolute
+path (`fetch('/api/x')`, `<img src="/logo.png">`) whose `Referer` is an app page
+is routed to that app.
 
 `version` is the app's `runtimeVersionToken`, the same value that drives reload on the Mac.
 
@@ -145,8 +161,14 @@ Mac to device:
 | `revoked`       |                                                          |
 | `pong`          |                                                          |
 
-A `hello` with a wrong protocol version gets `bridge.result`-style error
-`protocol_mismatch` and the socket closes.
+A browser authenticates the socket with its cookie and sends `hello` without a
+token; the Player sends the token in `hello`. A bad token gets
+`{type: "error", code: "unauthorized"}`, a wrong protocol version gets
+`{type: "error", code: "protocol_mismatch"}`, and the socket closes.
+
+Hot reload: Orc checks the files of every app a device has open once a second
+and sends `reload` when they change. `apps.changed` goes out when the set of
+apps enabled for devices changes.
 
 ### Bridge on the device
 
@@ -159,7 +181,11 @@ same method names as on the Mac.
 - Relayed methods become `bridge.call`, and Orc checks the app's permissions
   exactly as for the Mac webview.
 - Unavailable methods reject with `unavailable_on_target`.
-- `window.orc.backend.fetch` goes to `/apps/<id>/api/...`.
+- `window.orc.backend.fetch` goes to `/apps/<id>/backend/...`.
+- In a browser, `copyToClipboard` uses the browser clipboard, `openURL` opens
+  a new tab, and `getClipboardHistory` returns an empty list.
+- `console.*`, uncaught errors and unhandled rejections are sent to the Mac as
+  `log` and shown in the Devices panel together with relayed calls.
 
 Error codes: `unavailable_on_target`, `permission_denied`, `mac_offline`,
 `backend_not_approved`, `protocol_mismatch`, `revoked`.
@@ -171,8 +197,8 @@ opens from cache; relayed calls and backend requests fail with `mac_offline`.
 
 ## Phases
 
-1. Targets and this spec (done here).
-2. LAN server, pairing, QR, Devices panel, hot reload, logs. Browser target works.
+1. Targets and this spec. Done.
+2. LAN server, pairing, QR, Devices panel, hot reload, logs. Browser target works. Done.
 3. Orc Player for iPhone.
 4. Orc Player for Android phones.
 5. Later: PWA packaging, TVs, standalone export (Capacitor).

@@ -299,73 +299,7 @@ private struct RuntimeWebView: NSViewRepresentable {
                         let params = body["params"] as? [String: Any] ?? [:]
                         Task { @MainActor in
                                 do {
-                                        if let manifest = miniApp.runtimeWebManifest, method.hasSuffix("Backend") || method.hasPrefix("getBackend") || method == "backendRequest" {
-                                            let backends = MiniAppBackendService.shared
-                                            let dataDirectory = store.backendDataDirectory(for: miniApp)
-                                            switch method {
-                                            case "backendRequest":
-                                                replyHandler(try await backends.request(miniApp, dataDirectory: dataDirectory, params: params), nil)
-                                            case "getBackendStatus":
-                                                replyHandler(backends.status(runtimeID: miniApp.runtimeID, manifest: manifest), nil)
-                                            case "getBackendLogs":
-                                                replyHandler(["lines": backends.recentLogs(runtimeID: miniApp.runtimeID)], nil)
-                                            case "restartBackend":
-                                                if let runtimeID = miniApp.runtimeID { backends.stop(runtimeID: runtimeID) }
-                                                let port = try await backends.ensureRunning(miniApp, dataDirectory: dataDirectory)
-                                                replyHandler(["ok": true, "port": port], nil)
-                                            default:
-                                                replyHandler(nil, "Unknown backend method")
-                                            }
-                                            return
-                                        }
-                                        if method == "performActiveAppAction", ["quit", "pause"].contains(params["action"] as? String ?? "") {
-                                            guard miniApp.runtimeWebManifest?.permissions.contains(.activeAppsControl) == true,
-                                                  let pid = params["pid"] as? Int,
-                                                  let app = store.activeApps.first(where: { Int($0.processID) == pid }),
-                                                  app.processID != ProcessInfo.processInfo.processIdentifier else {
-                                                replyHandler(nil, "Choose an available app with process control permission")
-                                                return
-                                            }
-                                            let alert = NSAlert()
-                                            alert.messageText = (params["action"] as? String == "quit" ? "Quit " : "Pause ") + app.name + "?"
-                                            alert.informativeText = "This affects the app and its helper processes. Unsaved work or running services may be interrupted."
-                                            alert.addButton(withTitle: "Cancel")
-                                            alert.addButton(withTitle: "Continue")
-                                            guard alert.runModal() == .alertSecondButtonReturn else {
-                                                replyHandler(["ok": false, "cancelled": true], nil)
-                                                return
-                                            }
-                                        }
-                                        var result = try store.performRuntimeWebBridgeCall(method: method, params: params, miniApp: miniApp)
-                                        if method == "getLargeContainerUsage" {
-                                            result = try await ContainerToolsService.shared.largeUsage()
-                                        }
-                                        if method == "getContainerDiskUsage" {
-                                            result = try await ContainerToolsService.shared.diskUsage()
-                                        }
-                                        if method == "getContainerUsage" {
-                                            result = await ContainerToolsService.shared.snapshot()
-                                        }
-                                        if method == "performContainerAction" {
-                                            let plan = try ContainerToolsService.plan(action: params["action"] as? String ?? "", target: params["target"] as? String ?? "")
-                                            let alert = NSAlert()
-                                            alert.messageText = plan.title
-                                            alert.informativeText = plan.impact + "\n\nCommand: " + plan.command
-                                            alert.alertStyle = .warning
-                                            alert.addButton(withTitle: "Cancel")
-                                            alert.addButton(withTitle: "Continue")
-                                            guard alert.runModal() == .alertSecondButtonReturn else {
-                                                replyHandler(["ok": false, "cancelled": true], nil)
-                                                return
-                                            }
-                                            result = try await ContainerToolsService.shared.execute(plan)
-                                        }
-                                        if method == "scanStorageFolders" {
-                                            let scan = try await StorageSnapshotService.scanHome()
-                                            result["folders"] = scan.folders.map { ["name": $0.name, "bytes": $0.bytes] as [String: Any] }
-                                            result["incomplete"] = scan.incomplete
-                                        }
-                                        replyHandler(result, nil)
+                                        replyHandler(try await RuntimeBridgeDispatcher.call(method: method, params: params, miniApp: miniApp, store: store), nil)
                                 } catch {
                                         replyHandler(nil, error.localizedDescription)
                                 }

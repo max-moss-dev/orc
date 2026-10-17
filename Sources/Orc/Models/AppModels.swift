@@ -657,6 +657,17 @@ struct MiniAppDefinition: Identifiable, Codable, Equatable, Sendable {
         worker: .codex
     )
 
+    static let devices = MiniAppDefinition(
+        id: UUID(uuidString: "C3D1E0A2-5B7F-4E8C-9F21-6A4D2B8E7C10")!,
+        kind: "devices",
+        name: "Devices",
+        details: "Open your apps on phones and browsers on the same Wi-Fi.",
+        source: .builtIn,
+        icon: "iphone.and.arrow.forward",
+        promptTemplate: "",
+        worker: .codex
+    )
+
     static let activeApps = MiniAppDefinition(
         id: UUID(uuidString: "9D037695-5537-49F9-96D9-351F7D3F17E9")!,
         kind: "activeApps",
@@ -1012,6 +1023,9 @@ struct AppSettings: Codable, Equatable, Sendable {
         if !miniApps.contains(where: { $0.kind == "socialDownloader" }) {
             miniApps.append(.socialDownloader)
         }
+        if !miniApps.contains(where: { $0.kind == "devices" }) {
+            miniApps.append(.devices)
+        }
         if !miniApps.contains(where: { $0.kind == "chat" }) {
             miniApps.insert(MiniAppDefinition(
                 id: UUID(uuidString: "41D73278-E4C2-4690-901F-A96642DAE531")!,
@@ -1041,6 +1055,9 @@ struct AppSettings: Codable, Equatable, Sendable {
         case "socialDownloader":
             copy.source = .builtIn
             if copy.icon.isEmpty { copy.icon = "arrow.down.circle" }
+        case "devices":
+            copy.source = .builtIn
+            if copy.icon.isEmpty { copy.icon = "iphone.and.arrow.forward" }
         default:
             copy.source = .runtime
         }
