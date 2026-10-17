@@ -50,6 +50,52 @@ enum RuntimeWebAppPermission: String, Codable, Equatable, CaseIterable, Sendable
     case reloadApps
 }
 
+/// Where a web mini app can run. Orc on the Mac is always a target; the others
+/// are reached over the delivery protocol described in docs/delivery.md.
+enum DeliveryTarget: String, Codable, Equatable, CaseIterable, Sendable {
+    case mac
+    case web
+    case ios
+    case android
+    case tv
+
+    var isRemote: Bool { self != .mac }
+
+    /// How a permission behaves on this target: run on the device itself,
+    /// relayed to Orc on the paired Mac, or not offered at all.
+    func availability(of permission: RuntimeWebAppPermission) -> DeliveryAvailability {
+        guard isRemote else { return .native }
+        switch permission {
+        case .clipboard, .clipboardRead, .openURL:
+            return .native
+        case .tasks, .workers, .activeAppsRead, .storageRead, .containerTools, .reloadApps:
+            return .relayed
+        case .activeAppsControl, .openApp, .revealPath, .terminal:
+            return .unavailable
+        }
+    }
+
+    /// Lenient decoding: unknown names are dropped and `mac` is always present,
+    /// so a manifest written by a newer Orc still loads.
+    static func normalized(_ names: [String]?) -> [DeliveryTarget] {
+        let parsed = Set((names ?? []).compactMap(DeliveryTarget.init(rawValue:))).union([.mac])
+        return allCases.filter(parsed.contains)
+    }
+}
+
+enum DeliveryAvailability: String, Codable, Equatable, Sendable {
+    case native
+    case relayed
+    case unavailable
+}
+
+extension RuntimeWebAppManifest {
+    /// Permissions this app asks for that the given target cannot provide.
+    func unavailablePermissions(on target: DeliveryTarget) -> [RuntimeWebAppPermission] {
+        permissions.filter { target.availability(of: $0) == .unavailable }
+    }
+}
+
 /// Optional local helper process for a web app. Orc starts it on demand,
 /// gives it a loopback port in ORC_APP_PORT and asks the user before the first run.
 struct RuntimeWebAppBackend: Codable, Equatable, Sendable {
@@ -87,6 +133,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
     var entry: String
     var permissions: [RuntimeWebAppPermission]
     var backend: RuntimeWebAppBackend?
+    var targets: [DeliveryTarget]
 
     init(
         schemaVersion: Int = 1,
@@ -98,7 +145,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         projectPath: String = "",
         entry: String = "index.html",
         permissions: [RuntimeWebAppPermission] = [],
-        backend: RuntimeWebAppBackend? = nil
+        backend: RuntimeWebAppBackend? = nil,
+        targets: [DeliveryTarget] = [.mac]
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -110,6 +158,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         self.entry = entry
         self.permissions = permissions
         self.backend = backend
+        self.targets = DeliveryTarget.normalized(targets.map(\.rawValue))
     }
 
     enum CodingKeys: String, CodingKey {
@@ -123,6 +172,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         case entry
         case permissions
         case backend
+        case targets
     }
 
     init(from decoder: Decoder) throws {
@@ -137,6 +187,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         entry = try container.decodeIfPresent(String.self, forKey: .entry) ?? "index.html"
         permissions = try container.decodeIfPresent([RuntimeWebAppPermission].self, forKey: .permissions) ?? []
         backend = try container.decodeIfPresent(RuntimeWebAppBackend.self, forKey: .backend)
+        targets = DeliveryTarget.normalized(try container.decodeIfPresent([String].self, forKey: .targets))
     }
 }
 

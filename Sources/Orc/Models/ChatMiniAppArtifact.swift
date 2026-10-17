@@ -12,6 +12,8 @@ struct ChatMiniAppArtifact: Decodable {
     /// Extra app files keyed by relative path (backend scripts, styles, data).
     let files: [String: String]?
     let backend: RuntimeWebAppBackend?
+    /// Delivery target names; normalized on install (unknown names dropped, mac always kept).
+    let targets: [String]?
 
     static let marker = "```orc-miniapp"
 

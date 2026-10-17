@@ -194,7 +194,8 @@ final class AppStore: ObservableObject {
         let manifest = RuntimeWebAppManifest(id: runtimeID, name: artifact.name,
             details: artifact.details ?? target?.details ?? "Created in Chat", icon: artifact.icon ?? target?.icon ?? "app.dashed",
             projectPath: target?.projectPath ?? "", permissions: permissions,
-            backend: artifact.backend ?? target?.runtimeWebManifest?.backend)
+            backend: artifact.backend ?? target?.runtimeWebManifest?.backend,
+            targets: DeliveryTarget.normalized(artifact.targets ?? target?.runtimeWebManifest?.targets.map(\.rawValue)))
         let manager = FileManager.default
         try manager.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
         let staging = folder.deletingLastPathComponent().appendingPathComponent(".staging-" + UUID().uuidString, isDirectory: true)
