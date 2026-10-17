@@ -1,0 +1,284 @@
+import AppKit
+import CryptoKit
+import Foundation
+
+/// Runs the optional per-app helper process declared in a web app manifest.
+/// Each backend listens on a loopback port Orc picks (ORC_APP_PORT); the page
+/// reaches it through `orc.backend.fetch` or loads its UI from it (`servesUI`).
+@MainActor
+final class MiniAppBackendService {
+    static let shared = MiniAppBackendService()
+
+    enum BackendError: LocalizedError {
+        case missingBackend
+        case runtimeNotFound(String)
+        case declined
+        case exited(String)
+        case notReady(String)
+        case invalidRequest(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .missingBackend: "This app has no backend."
+            case .runtimeNotFound(let runtime): "\(runtime) is not installed or not on PATH."
+            case .declined: "Running this app's backend was not allowed."
+            case .exited(let logs): "The app backend stopped.\n" + logs
+            case .notReady(let logs): "The app backend did not start listening in time.\n" + logs
+            case .invalidRequest(let message): message
+            }
+        }
+    }
+
+    private final class Instance {
+        let process: Process
+        let port: Int
+        let startedAt = Date()
+        init(process: Process, port: Int) {
+            self.process = process
+            self.port = port
+        }
+    }
+
+    private var instances: [String: Instance] = [:]
+    private var starting: [String: Task<Int, Error>] = [:]
+    private var logs: [String: [String]] = [:]
+    private var lastExit: [String: String] = [:]
+    private let approvalsKey = "OrcApprovedMiniAppBackends"
+
+    // MARK: Lifecycle
+
+    func ensureRunning(_ app: MiniAppDefinition, dataDirectory: URL) async throws -> Int {
+        guard let runtimeID = app.runtimeID else { throw BackendError.missingBackend }
+        if let instance = instances[runtimeID], instance.process.isRunning { return instance.port }
+        if let task = starting[runtimeID] { return try await task.value }
+        let task = Task { @MainActor in try await self.start(app, dataDirectory: dataDirectory) }
+        starting[runtimeID] = task
+        defer { starting[runtimeID] = nil }
+        return try await task.value
+    }
+
+    func port(for runtimeID: String?) -> Int? {
+        guard let runtimeID, let instance = instances[runtimeID], instance.process.isRunning else { return nil }
+        return instance.port
+    }
+
+    func stop(runtimeID: String) {
+        guard let instance = instances.removeValue(forKey: runtimeID) else { return }
+        let process = instance.process
+        guard process.isRunning else { return }
+        process.terminate()
+        let pid = process.processIdentifier
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+            if process.isRunning { kill(pid, SIGKILL) }
+        }
+    }
+
+    func stopAll() {
+        for runtimeID in Array(instances.keys) { stop(runtimeID: runtimeID) }
+    }
+
+    func status(runtimeID: String?, manifest: RuntimeWebAppManifest) -> [String: Any] {
+        var result: [String: Any] = ["hasBackend": manifest.backend != nil, "running": false]
+        if let backend = manifest.backend {
+            result["runtime"] = backend.runtime
+            result["entry"] = backend.entry
+            result["servesUI"] = backend.servesUI
+        }
+        if let runtimeID, let instance = instances[runtimeID], instance.process.isRunning {
+            result["running"] = true
+            result["port"] = instance.port
+            result["pid"] = Int(instance.process.processIdentifier)
+            result["startedAt"] = ISO8601DateFormatter().string(from: instance.startedAt)
+        }
+        if let runtimeID, let exit = lastExit[runtimeID] { result["lastExit"] = exit }
+        return result
+    }
+
+    func recentLogs(runtimeID: String?) -> [String] {
+        runtimeID.flatMap { logs[$0] } ?? []
+    }
+
+    private func start(_ app: MiniAppDefinition, dataDirectory: URL) async throws -> Int {
+        guard let runtimeID = app.runtimeID,
+              let manifest = app.runtimeWebManifest,
+              let backend = manifest.backend,
+              let folderPath = app.runtimeFolderPath else { throw BackendError.missingBackend }
+        let folder = URL(fileURLWithPath: folderPath, isDirectory: true)
+        guard ChatMiniAppArtifact.isSafeRelativePath(backend.entry),
+              FileManager.default.fileExists(atPath: folder.appendingPathComponent(backend.entry).path) else {
+            throw BackendError.invalidRequest("Backend entry file \(backend.entry) is missing.")
+        }
+        guard RuntimeWebAppBackend.supportedRuntimes.contains(backend.runtime),
+              let executable = Self.resolveExecutable(backend.runtime) else {
+            throw BackendError.runtimeNotFound(backend.runtime)
+        }
+        try approveIfNeeded(app: app, runtimeID: runtimeID, folder: folder, backend: backend, executable: executable)
+
+        try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        let port = try Self.freePort()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = (backend.runtime == "deno" ? ["run", "--allow-all"] : []) + [backend.entry] + backend.args
+        process.currentDirectoryURL = folder
+        var environment = CLIEnvironment.build(forExecutableAtPath: executable)
+        environment["ORC_APP_PORT"] = String(port)
+        environment["PORT"] = String(port)
+        environment["ORC_APP_ID"] = runtimeID
+        environment["ORC_APP_DIR"] = folder.path
+        environment["ORC_APP_DATA"] = dataDirectory.path
+        process.environment = environment
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        logs[runtimeID] = []
+        lastExit[runtimeID] = nil
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            Task { @MainActor in self?.appendLog(text, runtimeID: runtimeID) }
+        }
+        process.terminationHandler = { [weak self] process in
+            pipe.fileHandleForReading.readabilityHandler = nil
+            let status = process.terminationStatus
+            Task { @MainActor in
+                guard let self else { return }
+                self.lastExit[runtimeID] = "Exited with status \(status) at " + ISO8601DateFormatter().string(from: Date())
+                if self.instances[runtimeID]?.process === process { self.instances[runtimeID] = nil }
+            }
+        }
+        try process.run()
+        instances[runtimeID] = Instance(process: process, port: port)
+
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            guard process.isRunning else { throw BackendError.exited(logTail(runtimeID)) }
+            if await Self.isListening(port: port) { return port }
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+        stop(runtimeID: runtimeID)
+        throw BackendError.notReady(logTail(runtimeID))
+    }
+
+    private func appendLog(_ text: String, runtimeID: String) {
+        var lines = logs[runtimeID] ?? []
+        lines.append(contentsOf: text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init))
+        if lines.count > 300 { lines.removeFirst(lines.count - 300) }
+        logs[runtimeID] = lines
+    }
+
+    private func logTail(_ runtimeID: String) -> String {
+        (logs[runtimeID] ?? []).suffix(20).joined(separator: "\n")
+    }
+
+    // MARK: Requests
+
+    func request(_ app: MiniAppDefinition, dataDirectory: URL, params: [String: Any]) async throws -> [String: Any] {
+        let path = params["path"] as? String ?? "/"
+        guard path.hasPrefix("/"), !path.hasPrefix("//") else {
+            throw BackendError.invalidRequest("Backend path must start with /")
+        }
+        let port = try await ensureRunning(app, dataDirectory: dataDirectory)
+        guard let url = URL(string: "http://127.0.0.1:\(port)" + path) else {
+            throw BackendError.invalidRequest("Invalid backend path")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = (params["method"] as? String ?? "GET").uppercased()
+        request.timeoutInterval = min(max(params["timeout"] as? Double ?? 60, 1), 600)
+        for (key, value) in params["headers"] as? [String: String] ?? [:] {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        if let body = params["body"] as? String { request.httpBody = Data(body.utf8) }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard data.count <= 25_000_000 else { throw BackendError.invalidRequest("Backend response is larger than 25 MB") }
+        let http = response as? HTTPURLResponse
+        var headers: [String: String] = [:]
+        for (key, value) in http?.allHeaderFields ?? [:] { headers[String(describing: key).lowercased()] = String(describing: value) }
+        var result: [String: Any] = ["status": http?.statusCode ?? 0, "headers": headers]
+        if let text = String(data: data, encoding: .utf8) {
+            result["body"] = text
+            result["bodyEncoding"] = "utf8"
+        } else {
+            result["body"] = data.base64EncodedString()
+            result["bodyEncoding"] = "base64"
+        }
+        return result
+    }
+
+    // MARK: Approval
+
+    /// The user approves each exact set of app files once; any change asks again.
+    private func approveIfNeeded(app: MiniAppDefinition, runtimeID: String, folder: URL,
+                                 backend: RuntimeWebAppBackend, executable: String) throws {
+        let fingerprint = Self.fingerprint(of: folder)
+        var approvals = UserDefaults.standard.dictionary(forKey: approvalsKey) as? [String: String] ?? [:]
+        if approvals[runtimeID] == fingerprint { return }
+        let alert = NSAlert()
+        alert.messageText = "Allow “\(app.name)” to run its backend?"
+        alert.informativeText = """
+        This app includes a local program that runs with your user permissions: it can read and change your files, use the network and start other programs.
+
+        Command: \(executable) \(backend.entry) \(backend.args.joined(separator: " "))
+        Folder: \(folder.path)
+
+        Orc asks again whenever the app's files change.
+        """
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Don’t Allow")
+        alert.addButton(withTitle: "Allow")
+        guard alert.runModal() == .alertSecondButtonReturn else { throw BackendError.declined }
+        approvals[runtimeID] = fingerprint
+        UserDefaults.standard.set(approvals, forKey: approvalsKey)
+    }
+
+    private static func fingerprint(of folder: URL) -> String {
+        var hasher = SHA256()
+        let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
+                                                        options: [.skipsHiddenFiles])
+        let files = (enumerator?.allObjects as? [URL] ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+            .sorted { $0.path < $1.path }
+        for file in files {
+            hasher.update(data: Data(file.path.dropFirst(folder.path.count).utf8))
+            if let data = try? Data(contentsOf: file) { hasher.update(data: data) }
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: Helpers
+
+    static func resolveExecutable(_ name: String) -> String? {
+        let home = NSHomeDirectory()
+        var directories = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
+                           home + "/.bun/bin", home + "/.deno/bin", home + "/.volta/bin", home + "/.local/bin"]
+        let nvm = home + "/.nvm/versions/node"
+        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvm) {
+            directories += versions.sorted { $0.compare($1, options: .numeric) == .orderedDescending }.map { nvm + "/" + $0 + "/bin" }
+        }
+        directories += (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        return directories.map { $0 + "/" + name }.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    private static func freePort() throws -> Int {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw BackendError.invalidRequest("Could not reserve a local port") }
+        defer { close(fd) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = 0
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, length) == 0 && getsockname(fd, $0, &length) == 0
+            }
+        }
+        guard bound else { throw BackendError.invalidRequest("Could not reserve a local port") }
+        return Int(UInt16(bigEndian: address.sin_port))
+    }
+
+    private static func isListening(port: Int) async -> Bool {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!)
+        request.timeoutInterval = 1
+        return (try? await URLSession.shared.data(for: request)) != nil
+    }
+}

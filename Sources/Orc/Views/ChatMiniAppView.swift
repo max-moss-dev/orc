@@ -1,0 +1,483 @@
+import AppKit
+import AVFoundation
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+struct ChatMiniAppView: View {
+    @ObservedObject private var chat: ChatStore
+    private let miniApp: MiniAppDefinition?
+    private let onClose: (() -> Void)?
+    @StateObject private var dictation = DictationService()
+    @Binding private var draft: String
+    @Binding private var files: [URL]
+    @State private var showConfiguration = false
+    @State private var focused = false
+    @State private var inputHeight: CGFloat = 23
+    @State private var pasteError: String?
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(chat: ChatStore? = nil, miniApp: MiniAppDefinition? = nil, onClose: (() -> Void)? = nil) {
+        let chat = chat ?? ChatStore.shared
+        self.chat = chat
+        self.miniApp = miniApp
+        self.onClose = onClose
+        _draft = Binding(get: { chat.draft }, set: { chat.draft = $0 })
+        _files = Binding(get: { chat.pendingAttachments }, set: { chat.pendingAttachments = $0 })
+    }
+
+    private var canvas: Color { colorScheme == .dark ? Color(white: 0.095) : Color(white: 0.99) }
+    private var composerColor: Color { colorScheme == .dark ? Color(white: 0.205) : Color(white: 0.94) }
+    private var accessLabel: String {
+        switch chat.access {
+        case "danger-full-access": "Full access"
+        case "workspace-write": "Workspace access"
+        default: "Read only"
+        }
+    }
+
+    var body: some View {
+        Group {
+            if showConfiguration {
+                VStack(alignment: .trailing, spacing: 0) {
+                    Button("Back to Chat") { showConfiguration = false }.padding()
+                    SettingsView(store: .shared)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    header
+                    transcript
+                    if let error = chat.error {
+                        Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                            .padding(.horizontal, 28).padding(.vertical, 8)
+                    }
+                    if let pasteError {
+                        Text(pasteError).font(.caption).foregroundStyle(.red).padding(.horizontal, 28)
+                    }
+                    if let status = dictation.statusMessage {
+                        Text(status).font(.caption).foregroundStyle(.secondary).padding(.bottom, 6)
+                    }
+                    composer
+                }
+            }
+        }
+        .background(canvas)
+        .onAppear { focused = true }
+        .onDisappear { dictation.stop() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            if let miniApp {
+                Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(.indigo)
+                Text("\(miniApp.name) chat").font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            }
+            Menu {
+                ForEach(chat.conversations) { conversation in
+                    Button(conversation.title) { chat.select(conversation.id); files = []; draft = "" }
+                }
+            } label: {
+                if miniApp != nil {
+                    Image(systemName: "clock.arrow.circlepath").help("App conversation history")
+                } else {
+                    Text(chat.current?.title ?? "New chat").font(.system(size: 13, weight: .medium)).lineLimit(1)
+                }
+            }
+            .menuStyle(.borderlessButton).frame(maxWidth: miniApp == nil ? 320 : 28, alignment: .leading)
+            Spacer()
+            Button { chat.newChat(); draft = ""; files = []; focused = true } label: {
+                Image(systemName: "square.and.pencil")
+            }.help("New chat")
+            Button { showConfiguration = true } label: { Image(systemName: "ellipsis") }
+                .help("Chat configuration")
+            if let onClose {
+                Button(action: onClose) { Image(systemName: "xmark") }.help("Close app chat")
+                    .accessibilityLabel("Close app chat")
+            }
+        }.buttonStyle(ChromeButtonStyle()).foregroundStyle(.secondary).padding(.horizontal, miniApp == nil ? 28 : 12).frame(height: 48)
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 32) {
+                    if chat.current?.messages.isEmpty != false {
+                        VStack(spacing: 12) {
+                            Text(miniApp.map { "Chat about \($0.name)" } ?? "What can we work on?")
+                                .font(.system(size: miniApp == nil ? 28 : 20, weight: .medium))
+                            Text(miniApp == nil ? "Ask anything, or attach a file to get started." : "A dedicated conversation for this app.")
+                                .font(.system(size: 14)).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity).padding(.top, 100).padding(.bottom, 80)
+                    }
+                    ForEach(chat.current?.messages ?? []) { message in
+                        ChatResponseView(message: message, running: chat.running && message.id == chat.current?.messages.last?.id) { value in
+                            chat.feedback(message.id, value: value)
+                        }
+                        .id(message.id)
+                    }
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .padding(.horizontal, miniApp == nil ? 32 : 16).padding(.top, 20).padding(.bottom, 28)
+                .frame(maxWidth: 900).frame(maxWidth: .infinity)
+            }
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: chat.current?.messages.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: chat.selectedID) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+        }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if !files.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(files, id: \.self) { file in
+                            HStack(spacing: 6) {
+                                Button {
+                                    AttachmentPreviewController.shared.show(file)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if let preview = NSImage(contentsOf: file) {
+                                            Image(nsImage: preview).resizable().scaledToFill()
+                                                .frame(width: 28, height: 28).clipped()
+                                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                                .accessibilityLabel("Attached image preview")
+                                        } else { Image(systemName: "doc") }
+                                        Text(file.lastPathComponent.hasPrefix("Pasted image ") ? "Clipboard image" : file.lastPathComponent)
+                                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: 120)
+                                    }.contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Open full-size attachment")
+                                .accessibilityLabel("Open full-size \(file.lastPathComponent)")
+                                Button { files.removeAll { $0 == file } } label: {
+                                    Image(systemName: "xmark").font(.system(size: 9, weight: .medium))
+                                        .frame(width: 24, height: 24).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Remove \(file.lastPathComponent)")
+                            }.font(.system(size: 11)).padding(6)
+                                .help(file.lastPathComponent)
+                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
+                        }
+                    }
+                }
+            }
+            ZStack(alignment: .topLeading) {
+                if draft.isEmpty {
+                    Text("Work with Codex").font(.system(size: 15)).foregroundStyle(.tertiary)
+                        .padding(.top, 2).allowsHitTesting(false)
+                }
+                ChatComposerInput(text: $draft, height: $inputHeight, focused: $focused,
+                                  onPasteImage: pasteImage, onSubmit: send)
+                    .frame(height: inputHeight)
+            }
+            .padding(.horizontal, 3).padding(.top, 3)
+            if miniApp != nil {
+                HStack { modelMenu; Spacer(minLength: 0) }
+            }
+            HStack(spacing: 10) {
+                Button(action: attachFiles) {
+                    Image(systemName: "plus").font(.system(size: 16, weight: .regular))
+                }.help("Attach files or images")
+                Menu {
+                    Button("Read only") { chat.configure(access: "read-only") }
+                    Button("Workspace access") { chat.configure(access: "workspace-write") }
+                    Button("Full access") { chat.configure(access: "danger-full-access") }
+                } label: {
+                    Label(accessLabel, systemImage: "exclamationmark.shield")
+                        .font(.system(size: 13))
+                        .foregroundStyle(chat.access == "danger-full-access" ? Color.orange : Color.secondary)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .padding(.horizontal, 6).frame(minHeight: 32)
+                .modifier(ChromeHoverSurface())
+                .disabled(chat.running).help("Agent permissions")
+                Spacer(minLength: 4)
+                if miniApp == nil { modelMenu }
+                Button {
+                    let original = draft
+                    dictation.toggle { transcript in
+                        draft = original.isEmpty ? transcript : original + " " + transcript
+                    }
+                } label: {
+                    Image(systemName: dictation.isRecording ? "mic.fill" : "mic")
+                        .font(.system(size: 15)).foregroundStyle(dictation.isRecording ? Color.red : Color.primary)
+                }.help(dictation.isRecording ? "Stop dictation" : "Dictate message")
+                Button {
+                    if chat.running { chat.stop() }
+                    else if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty {
+                        dictation.toggle { draft = $0 }
+                    } else { send() }
+                } label: {
+                    Image(systemName: chat.running ? "stop.fill" : (draft.isEmpty && files.isEmpty ? "waveform" : "arrow.up"))
+                        .font(.system(size: 14, weight: .medium)).foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
+                        .background(Color(red: 0.16, green: 0.39, blue: 0.77), in: Circle())
+                }
+                .help(chat.running ? "Stop response" : (draft.isEmpty && files.isEmpty ? "Start voice input" : "Send message"))
+            }
+            .buttonStyle(ChromeButtonStyle())
+        }
+        .padding(12)
+        .background(composerColor, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.primary.opacity(focused ? 0.14 : 0.07)))
+        .frame(maxWidth: 800).padding(.horizontal, miniApp == nil ? 24 : 12).padding(.bottom, miniApp == nil ? 22 : 12)
+    }
+
+    private var modelMenu: some View {
+        Menu {
+            Section("Model") {
+                ForEach(chat.models) { model in
+                    Button { chat.selectModel(model.id) } label: {
+                        if model.id == chat.selectedModel { Label(model.name, systemImage: "checkmark") }
+                        else { Text(model.name) }
+                    }
+                }
+            }
+            Section("Reasoning") {
+                ForEach(chat.reasoningLevels, id: \.self) { effort in
+                    Button { chat.configure(effort: effort) } label: {
+                        if effort == chat.effort { Label(effort.capitalized, systemImage: "checkmark") }
+                        else { Text(effort.capitalized) }
+                    }
+                }
+            }
+        } label: {
+            (Text(chat.selectedModelName) + Text(" " + chat.effort.capitalized).foregroundColor(.secondary))
+                .font(.system(size: 13))
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .padding(.horizontal, 6).frame(minHeight: 32)
+        .modifier(ChromeHoverSurface())
+        .disabled(chat.running).help("Model and reasoning effort")
+        .accessibilityLabel("Model: \(chat.selectedModelName), \(chat.effort.capitalized)")
+    }
+
+    private func attachFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Attach"
+        panel.message = "Choose images or UTF-8 text files (up to 1 MB each)."
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls where !files.contains(url) { files.append(url) }
+    }
+
+    private func pasteImage(_ pasteboard: NSPasteboard) -> Bool {
+        do {
+            let images = try ClipboardImageAttachment.save(from: pasteboard,
+                directory: ChatConfiguration.directory.appendingPathComponent("Attachments", isDirectory: true))
+            guard !images.isEmpty else { return false }
+            files.append(contentsOf: images)
+            pasteError = nil
+            return true
+        } catch {
+            pasteError = "Could not attach clipboard image: \(error.localizedDescription)"
+            return true
+        }
+    }
+
+    private func send() {
+        guard !chat.running, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
+        dictation.stop()
+        let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Describe the attached image." : draft
+        chat.send(prompt, files: files)
+        if chat.running { draft = ""; files = [] }
+    }
+}
+
+private struct ChatResponseView: View {
+    let message: LocalChatMessage
+    let running: Bool
+    let feedback: (String) -> Void
+    @State private var details = false
+    @State private var expanded = false
+    @State private var copied = false
+    @StateObject private var playback = ChatSpeechPlayback()
+
+    private func attachmentURL(at index: Int, name: String) -> URL {
+        if let paths = message.attachmentPaths, paths.indices.contains(index) {
+            return URL(fileURLWithPath: paths[index])
+        }
+        return ChatConfiguration.directory.appendingPathComponent("Attachments").appendingPathComponent(name)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if message.isUser {
+                HStack {
+                    Spacer(minLength: 60)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(message.text.components(separatedBy: "\n\nAttached file:").first ?? message.text)
+                            .textSelection(.enabled).font(.system(size: 15))
+                        if let files = message.attachments, !files.isEmpty {
+                            ForEach(Array(files.enumerated()), id: \.offset) { index, name in
+                                let url = attachmentURL(at: index, name: name)
+                                Button { AttachmentPreviewController.shared.show(url) } label: {
+                                    Label(name.hasPrefix("Pasted image ") ? "Clipboard image" : name, systemImage: "photo")
+                                        .font(.caption).lineLimit(1).padding(.horizontal, 8).padding(.vertical, 5)
+                                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Open full-size attachment")
+                                .disabled(!FileManager.default.fileExists(atPath: url.path))
+                            }
+                        }
+                    }.padding(16).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
+                }
+            } else {
+                if let start = message.startedAt {
+                    VStack(alignment: .leading, spacing: 10) {
+                        TimelineView(.animation(minimumInterval: 1, paused: !running)) { context in
+                            let end = message.finishedAt ?? (running ? context.date : start)
+                            Button { details.toggle() } label: {
+                                HStack(spacing: 8) {
+                                    Text("\(running ? "Working" : "Worked") for \(max(0, Int(end.timeIntervalSince(start))))s")
+                                    Image(systemName: details ? "chevron.down" : "chevron.right").font(.system(size: 11))
+                                }.font(.system(size: 14)).foregroundStyle(.secondary)
+                            }.buttonStyle(.plain)
+                        }
+                        if details {
+                            Text("\(message.model ?? "Codex") · \(running ? "Generating response" : "Response finished")")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Divider().opacity(0.5)
+                    }
+                }
+                if message.text.isEmpty {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Thinking…").foregroundStyle(.secondary) }
+                } else {
+                    ChatMarkdown(text: message.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let appID = message.createdAppID {
+                    Button {
+                        AppStore.shared.requestedMiniAppID = appID
+                    } label: { Label("Open App", systemImage: "arrow.up.forward.app") }
+                    .buttonStyle(.bordered)
+                    .disabled(AppStore.shared.miniApp(with: appID) == nil)
+                }
+                if !running, !message.text.isEmpty {
+                    HStack(spacing: 18) {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(message.text, forType: .string)
+                            copied = true
+                        } label: { Image(systemName: copied ? "checkmark" : "square.on.square") }.help("Copy response")
+                        Button {
+                            playback.toggle(message.text)
+                        } label: { Image(systemName: playback.speaking ? "stop.circle" : "speaker.wave.2") }.help("Read aloud / stop")
+                        Menu {
+                            Button("Helpful") { feedback("helpful") }
+                            Button("Not helpful") { feedback("notHelpful") }
+                        } label: {
+                            Image(systemName: message.feedback == "helpful" ? "hand.thumbsup.fill" : (message.feedback == "notHelpful" ? "hand.thumbsdown.fill" : "hand.thumbsup"))
+                        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Rate response")
+                        Button { expanded.toggle() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }.help("Expand response")
+                    }
+                    .buttonStyle(ChromeButtonStyle()).font(.system(size: 15)).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .onDisappear { playback.stop() }
+        .popover(isPresented: $expanded) {
+            ScrollView { ChatMarkdown(text: message.text).padding(28) }.frame(width: 620, height: 500)
+        }
+    }
+}
+
+/// Block layout preserves Markdown lists and code instead of flattening the response into one label.
+private struct ChatMarkdown: View {
+    let text: String
+    private var blocks: [String] {
+        var result: [String] = []
+        var buffer: [String] = []
+        var fenced = false
+        for line in text.components(separatedBy: "\n") {
+            if line.hasPrefix("```") {
+                if !fenced, !buffer.isEmpty { result.append(buffer.joined(separator: "\n")); buffer = [] }
+                buffer.append(line)
+                fenced.toggle()
+                if !fenced { result.append(buffer.joined(separator: "\n")); buffer = [] }
+            } else if line.isEmpty && !fenced {
+                if !buffer.isEmpty { result.append(buffer.joined(separator: "\n")); buffer = [] }
+            } else { buffer.append(line) }
+        }
+        if !buffer.isEmpty { result.append(buffer.joined(separator: "\n")) }
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                if block.hasPrefix("```") {
+                    let lines = block.components(separatedBy: "\n")
+                    ScrollView(.horizontal) {
+                        Text(lines.dropFirst().filter { $0 != "```" }.joined(separator: "\n"))
+                            .font(.system(size: 12, design: .monospaced)).textSelection(.enabled).padding(14)
+                    }.background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(block.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+                            markdownLine(line)
+                        }
+                    }
+                }
+            }
+        }.font(.system(size: 15)).lineSpacing(5).textSelection(.enabled)
+    }
+
+    @ViewBuilder private func markdownLine(_ line: String) -> some View {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+            HStack(alignment: .top, spacing: 12) {
+                Text("•").padding(.leading, 10)
+                inline(String(trimmed.dropFirst(2)))
+            }
+        } else if trimmed.hasPrefix("#") {
+            let title = trimmed.drop(while: { $0 == "#" || $0 == " " })
+            inline(String(title)).font(.system(size: trimmed.hasPrefix("##") ? 17 : 21, weight: .semibold))
+        } else {
+            inline(line)
+        }
+    }
+
+    private func inline(_ text: String) -> Text {
+        Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text))
+    }
+}
+
+
+@MainActor
+private final class ChatSpeechPlayback: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+    @Published private(set) var speaking = false
+    private let synthesizer = AVSpeechSynthesizer()
+
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    func toggle(_ text: String) {
+        if synthesizer.isSpeaking { stop() }
+        else {
+            speaking = true
+            synthesizer.speak(AVSpeechUtterance(string: text))
+        }
+    }
+
+    func stop() {
+        synthesizer.stopSpeaking(at: .immediate)
+        speaking = false
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor [weak self] in self?.speaking = false }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor [weak self] in self?.speaking = false }
+    }
+}

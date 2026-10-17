@@ -1,0 +1,1 @@
+{"schemaVersion": 1, "id": "storage-monitor", "kind": "runtimeWeb", "name": "Storage", "details": "Live SSD capacity, free space, and largest home folders.", "icon": "internaldrive", "projectPath": "", "entry": "index.html", "permissions": ["storageRead"]}

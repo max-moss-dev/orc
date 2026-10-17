@@ -1,0 +1,665 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://ai-canvas.dev/canvas.schema.json",
+  "title": "AI Canvas",
+  "type": "object",
+  "required": [
+    "id",
+    "title",
+    "type",
+    "data"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9._-]+$"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "enum": [
+        "tasks",
+        "diagram",
+        "markdown",
+        "metrics",
+        "custom",
+        "feature",
+        "rules"
+      ]
+    },
+    "icon": {
+      "type": "string"
+    },
+    "order": {
+      "type": "number"
+    },
+    "description": {
+      "type": "string"
+    },
+    "createdAt": {
+      "type": "string"
+    },
+    "updatedAt": {
+      "type": "string"
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "tasks"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "summary": {
+                "type": "string"
+              },
+              "showProgress": {
+                "type": "boolean"
+              },
+              "tasks": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/task"
+                }
+              },
+              "groups": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "title",
+                    "tasks"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "color": {
+                      "type": "string"
+                    },
+                    "done": {
+                      "type": "boolean",
+                      "description": "Marks the done bucket: where accepted work ends up. The user promotes tasks here; agents should not move tasks into it."
+                    },
+                    "review": {
+                      "type": "boolean",
+                      "description": "Marks the review bucket: ticking a task moves it here instead of straight to done, so finished work waits to be looked at. Unticking sends it back to the first group with neither flag."
+                    },
+                    "tasks": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/task"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "diagram"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "source"
+            ],
+            "properties": {
+              "engine": {
+                "enum": [
+                  "mermaid"
+                ]
+              },
+              "source": {
+                "type": "string"
+              },
+              "caption": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "markdown"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "source"
+            ],
+            "properties": {
+              "source": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "metrics"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "metrics"
+            ],
+            "properties": {
+              "summary": {
+                "type": "string"
+              },
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "label",
+                    "value"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": [
+                        "number",
+                        "string"
+                      ]
+                    },
+                    "max": {
+                      "type": "number"
+                    },
+                    "unit": {
+                      "type": "string"
+                    },
+                    "hint": {
+                      "type": "string"
+                    },
+                    "color": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "feature"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "summary": {
+                "type": "string"
+              },
+              "context": {
+                "type": "string",
+                "description": "Full markdown brief for the feature — problem, approach, decisions, constraints. Read it before starting work on this feature, and fold what you decided back into it when you finish."
+              },
+              "showProgress": {
+                "type": "boolean"
+              },
+              "tasks": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/task"
+                }
+              },
+              "groups": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "title",
+                    "tasks"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "color": {
+                      "type": "string"
+                    },
+                    "done": {
+                      "type": "boolean",
+                      "description": "Marks the done bucket: where accepted work ends up. The user promotes tasks here; agents should not move tasks into it."
+                    },
+                    "review": {
+                      "type": "boolean",
+                      "description": "Marks the review bucket: ticking a task moves it here instead of straight to done, so finished work waits to be looked at. Unticking sends it back to the first group with neither flag."
+                    },
+                    "tasks": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/task"
+                      }
+                    }
+                  }
+                }
+              },
+              "links": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "label",
+                    "url"
+                  ],
+                  "properties": {
+                    "label": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string",
+                      "description": "https:// URL, or vscode://anthropic.claude-code/open?session=<id> (a bare session id also works) to reopen a local Claude Code chat in the editor."
+                    },
+                    "kind": {
+                      "enum": [
+                        "chat",
+                        "doc",
+                        "other"
+                      ],
+                      "description": "`chat` renders orange; use it for Claude Code sessions and other conversations."
+                    }
+                  }
+                },
+                "description": "Conversations and documents about this feature. Include the Claude Code session you are working in: `vscode://anthropic.claude-code/open?session=<id>` with `kind: \"chat\"`, added once per session (check for the id before appending). Session ids are the .jsonl file names under ~/.claude/projects/<workspace-path-with-non-alphanumerics-as-dashes>/."
+              },
+              "materials": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "label"
+                  ],
+                  "properties": {
+                    "label": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "Workspace-relative path. Set this or `url`, not both."
+                    },
+                    "url": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "autoTitle": {
+                "type": "boolean",
+                "description": "Set by the deck when a feature is started from its new-feature prompt: the title is a stand-in until the first chat has a title, which the board then takes. Leave it alone."
+              },
+              "sections": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "title",
+                    "type",
+                    "data"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Stable id this module is toggled by in a `moduleConfig` or the `aiCanvas.modules` setting. Without one it can't be disabled by config."
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "icon": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "enum": [
+                        "markdown",
+                        "metrics",
+                        "diagram"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "description": "Same shape as that type's own canvas `data` — see the matching `type: \"markdown\" | \"metrics\" | \"diagram\"` block elsewhere in this schema."
+                    }
+                  }
+                },
+                "description": "Custom bands rendered after Work: a markdown note, a metrics dashboard, a diagram. Only the agent adds these, by appending here; the user can remove one but there is no UI to add one."
+              },
+              "moduleConfig": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "description": "Shows or hides task-page modules for every task on this board, and this board's own bands (`context`, `board`, `manual`, `archived`, `time`), keyed by module id — or a custom section's own `id`. Overridden by a task's own `moduleConfig`; overrides the `aiCanvas.modules` VS Code setting."
+              },
+              "timeSpent": {
+                "type": "number",
+                "description": "Seconds spent with this feature's board open and focused, outside of any one task. Written automatically by the extension from a webview heartbeat — do not set by hand."
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "custom"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "html": {
+                "type": "string"
+              },
+              "css": {
+                "type": "string"
+              },
+              "js": {
+                "type": "string"
+              },
+              "htmlFile": {
+                "type": "string",
+                "description": "Path relative to canvases/, inside .ai-canvas/"
+              },
+              "cssFile": {
+                "type": "string",
+                "description": "Path relative to canvases/, inside .ai-canvas/"
+              },
+              "jsFile": {
+                "type": "string",
+                "description": "Path relative to canvases/, inside .ai-canvas/"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "rules"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "rules"
+            ],
+            "properties": {
+              "summary": {
+                "type": "string"
+              },
+              "rules": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "when",
+                    "instruction"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "when": {
+                      "enum": [
+                        "chat-start",
+                        "feature-start",
+                        "task-start",
+                        "task-done",
+                        "always"
+                      ],
+                      "description": "When the rule applies. `chat-start` rules can also be installed as a Claude Code SessionStart hook."
+                    },
+                    "instruction": {
+                      "type": "string",
+                      "description": "Written to the agent, imperative, specific enough to follow on its own."
+                    },
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Defaults to true. A disabled rule stays on the board but is not published to RULES.md."
+                    },
+                    "note": {
+                      "type": "string",
+                      "description": "For the human reading the board; never published to RULES.md."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "task": {
+      "type": "object",
+      "required": [
+        "id",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string",
+          "description": "A short name, a few words — it is a board row, not the task. Rows clamp to two lines. Everything else goes in `note`. Shown as the `#` heading of the task document; editing that heading renames the task."
+        },
+        "done": {
+          "type": "boolean"
+        },
+        "approved": {
+          "type": "boolean",
+          "description": "Subtask chats only: set once the user has tried the linked chat and accepted it as tested — separate from `done`, which just means an agent finished it. A user action; set by the board's status control or `scripts/ai-canvas-sync.mjs approve`, not by hand."
+        },
+        "note": {
+          "type": "string",
+          "description": "The task description, in markdown. Opened together with the title as one document (title as its `#` heading, this as the body)."
+        },
+        "assignee": {
+          "type": "string"
+        },
+        "progress": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Workspace-relative paths, added from the UI (drop a file on the task row, or paste one into its description tab)."
+        },
+        "chatId": {
+          "type": "string",
+          "description": "Claude Code session id this task runs in, set from the UI's play button. Added automatically — do not set it by hand."
+        },
+        "manual": {
+          "type": "boolean",
+          "description": "Subtasks only: marks this as a manual, human task instead of a subtask chat — a plain done/not-done card in its own \"Manual tasks\" section, opened as a popup instead of a chat. Used for checklist items a developer does by hand (e.g. `aiCanvas.requiredSubtasks`). The popup has a \"Run chat\" button that clears this flag and starts a chat for the task, turning it into an ordinary subtask chat."
+        },
+        "subtasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/task"
+          }
+        },
+        "changes": {
+          "type": "object",
+          "required": [
+            "files"
+          ],
+          "description": "What this task changed, for the feature board's Changes band. Prose only — no code or diff syntax; line counts come from git.",
+          "properties": {
+            "summary": {
+              "type": "string",
+              "description": "What the change does and why it matters, for someone who will not read the diff."
+            },
+            "base": {
+              "type": "string",
+              "description": "Git ref the line counts are measured against. Defaults to HEAD."
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "Workspace-relative. A file git sees no change in renders greyed as \"no diff\"."
+                  },
+                  "what": {
+                    "type": "string",
+                    "description": "One plain line on this file's part in the change."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Feature boards only: the task was deleted from the main list and sits in the collapsed \"Archived\" band until deleted again or the archive is cleared."
+        },
+        "autoTitle": {
+          "type": "boolean",
+          "description": "Feature boards only: set by the extension when the task was typed as a long prompt (kept in `note`). The title is a stand-in until the task's chat has a Claude Code title, which the task then takes. Leave it alone."
+        },
+        "chats": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Earlier Claude Code session ids of this task, oldest first. `chatId` is the current one; starting or linking a new chat moves the old one here."
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "title",
+              "type",
+              "data"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Stable id this module is toggled by in a `moduleConfig` or the `aiCanvas.modules` setting."
+              },
+              "title": {
+                "type": "string"
+              },
+              "icon": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "markdown",
+                  "metrics",
+                  "diagram"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "description": "Same shape as that type's own canvas `data` — see the matching `type: \"markdown\" | \"metrics\" | \"diagram\"` block elsewhere in this schema."
+              }
+            }
+          },
+          "description": "Feature boards only: custom bands rendered on this one task's page, after Changes — same shape as the feature's own `sections`."
+        },
+        "moduleConfig": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Feature boards only: shows or hides this task's own modules, keyed by module id (`context` | `chats` | `changes` | `attachments` | `time`, or a custom section's own `id`). Wins over the feature's `moduleConfig` and the `aiCanvas.modules` setting."
+        },
+        "timeSpent": {
+          "type": "number",
+          "description": "Feature boards only: seconds spent with this task's detail view open and focused. Written automatically by the extension from a webview heartbeat — do not set by hand."
+        }
+      }
+    }
+  }
+}

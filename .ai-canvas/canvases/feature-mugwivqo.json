@@ -1,0 +1,139 @@
+{
+  "id": "feature-mugwivqo",
+  "title": "Пероби проект кардинально",
+  "type": "feature",
+  "icon": "rocket",
+  "order": 10,
+  "createdAt": "2026-09-25T11:52:47.684Z",
+  "updatedAt": "2026-10-17T16:17:38.375Z",
+  "data": {
+    "summary": "",
+    "context": "Оркестратор (LLM-класифікатор намірів answer/task/orcDevelopment/nativeMiniApp/musicAdd/musicPlay) видалено. Sources/Orc/Services/Orchestrator.swift видалений. submitUserInput тепер завжди йде напряму в ChatReplySession (claude/codex/gemini CLI) як звичайний чат, без прихованого створення тасків. Explicit шляхи створення тасків (@ mention -> createDirectTask, mini app submitTask action) лишились без змін. Deterministic /music команди (handleMiniAppCommand) підключені напряму в submitUserInput замість LLM-роутингу. Прибрані orchestratorWorker/Model/Provider з AppSettings і SettingsView, команда /manager видалена. swift build проходить чисто. Кастомні апки тепер можуть мати власний backend-процес (manifest.backend, MiniAppBackendService), який чат-білдер генерує через files{} + backend в orc-miniapp артефакті; запуск лише після апруву користувача. Клік по іконці в доці після закриття вікна хрестиком знову показує головне вікно (applicationShouldHandleReopen). Білд тільки через script/build_and_run.sh (SDK 26.5). Delivery (план, ще не реалізовано): мініапки (web-бандли) доставляються на пристрої в 7 фаз tdeliv0–tdeliv6: протокол і targets, LAN-сервер + QR + панель Devices, PWA, Orc Player iOS, Android/Android TV, Apple TV, експорт через Capacitor. Ризики і питання — в секціях risks / open-questions. Пріоритет: спершу телефон (iPhone, потім Android); телевізори, PWA і експорт пізніше. Вся робота над Delivery в окремій вітці feature/device-delivery.",
+    "tasks": [
+      {
+        "id": "tmugwivqo9k",
+        "title": "Пероби проект кардинально",
+        "done": true,
+        "note": "Видалено Orchestrator.swift (LLM-класифікатор намірів). Чат тепер завжди напряму викликає claude/codex/gemini через ChatReplySession, без автоматичного створення тасків. /manager команда і orchestrator* налаштування прибрані. swift build успішний.",
+        "chatId": "51998c6e-2d2b-4856-8195-c79cce410e13"
+      },
+      {
+        "id": "tappchatsidebar",
+        "title": "Chat sidebar open/close per app",
+        "done": true,
+        "chatId": "92aa67c1-b22b-4c12-a5e6-5ca90d312b5b",
+        "note": "FloatingPanelView: global isAppChatOpen замінено на appChatOpenIDs: Set<UUID>. Кнопка тулбару і close в ChatMiniAppView перемикають стан лише для вибраної апки; стан чиститься для видалених апок. Також відновлено 13 soft-deleted апок (очищено OrcDeletedMiniApps)."
+      },
+      {
+        "id": "tappbackends",
+        "title": "Custom apps: per-app backend process (option C)",
+        "done": true,
+        "chatId": "92aa67c1-b22b-4c12-a5e6-5ca90d312b5b",
+        "note": "Manifest.backend {runtime node|python3|bun|deno, entry, args, servesUI}. MiniAppBackendService: стартує процес on demand на 127.0.0.1 (ORC_APP_PORT/ORC_APP_DIR/ORC_APP_DATA), NSAlert-апрув по SHA256 файлів апки (повторно при зміні), логи, stop при delete/update/quit. Bridge: orc.backend.fetch/status/logs/restart; servesUI вантажить http://127.0.0.1:port (YouTube embed працює). Артефакт чату має files{} + backend; builder отримує всі текстові файли апки. Промпт білдера переписано: backend замість відмов. Демо: Web/backend-demo-runtime. Ручний тест в UI ще не зроблено."
+      },
+      {
+        "id": "tlightmusicbackend",
+        "title": "Light Music: real YouTube Music client on backend",
+        "done": true,
+        "chatId": "92aa67c1-b22b-4c12-a5e6-5ca90d312b5b",
+        "note": "Web/chat-09885702…: node backend (servesUI) з YouTube Music innertube (WEB_REMIX): /api/home (FEmusic_home shelves), /api/search (songs filter), /api/suggest, /api/queue (radio RDAMVM / playlists), /api/alternates (звичайний YouTube search), /api/library (favorites/recent/searches у ORC_APP_DATA/library.json). UI: Home/Search/Favorites/Recent, плеєр через YouTube IFrame API, radio queue, fallback на іншу заливку пісні коли лейбл блокує embed (error 150). Перевірено в браузері: пошук, відтворення, fallback, збереження favorites. Стара версія у Versions/before-backend-light-music-*. Персональні рекомендації акаунта YTM не підтримані (нема sign-in). yt-dlp 2025.04.30 застарів і не працює."
+      },
+      {
+        "id": "tdockreopen",
+        "title": "Reopen main window from Dock after closing with X",
+        "done": true,
+        "review": true,
+        "chatId": "fb8ef29f-a076-47cf-ae85-ddf934262f87",
+        "note": "AppDelegate.applicationShouldHandleReopen (Sources/Orc/App/OrcApp.swift) викликає FloatingPanelController.shared.show(). Збирати лише через script/build_and_run.sh: голий swift build падає на MacOSX27 SDK (нема SwiftUIMacros), скрипт бере MacOSX26.5.sdk. Користувач перевірив: працює."
+      },
+      {
+        "id": "tdeliv0",
+        "title": "Delivery 1: таргети і протокол",
+        "done": false,
+        "note": "Фундамент для всіх інших фаз, без UI.\n\n**Кроки**\n- Додати в маніфест мініапки поле `targets` (`mac`, `web`, `ios`, `android`, `tv`) і матрицю можливостей: що доступно на кожному таргеті (backend, файли, мікрофон, нотифікації).\n- Описати протокол Orc ↔ пристрій поверх WebSocket: `hello`, `pair`, `list`, `deploy`, `reload`, `log`, `bridge.call`.\n- Вирішити, як віддалений пристрій звертається до backend мініапки: проксі через Orc на Mac (`/apps/<id>/api/*`).\n- Описати версіонування бандла (`runtimeVersionToken`) для hot reload на пристроях.\n\n**Готово, коли** є спек у `docs/delivery.md` (або секція на борді) і зміни моделі `MiniAppDefinition` погоджені."
+      },
+      {
+        "id": "tdeliv1",
+        "title": "Delivery 2: LAN-сервер і парування телефону",
+        "done": false,
+        "note": "Перший робочий таргет: будь-який браузер у тій самій Wi‑Fi (iPhone Safari, Android, браузер телевізора).\n\n**Кроки**\n- Локальний HTTP+WebSocket сервер в Orc (Network.framework), що віддає web-бандли мініапок і проксює їхній backend.\n- Анонс через Bonjour (`_orc._tcp`), щоб нативні клієнти з наступних фаз знаходили Mac.\n- Парування: одноразовий код/QR з токеном; без токена сервер нічого не віддає. Список парованих пристроїв з кнопкою «відкликати».\n- Панель **Devices** в Orc: пристрої онлайн, яку апку відкрито, кнопки Deploy / Reload / Open, live-логи `console.*` з пристрою.\n- Hot reload: зміна файлів апки → `reload` на всі підключені пристрої.\n- Перемикач «доступно в мережі» вимкнений за замовчуванням.\n\n**Готово, коли** мініапка, відкрита на iPhone через QR, перезавантажується після правки на Mac і пише логи в Orc."
+      },
+      {
+        "id": "tdeliv3",
+        "title": "Delivery 3: Orc Player для iPhone",
+        "done": false,
+        "note": "Одна нативна iOS-апка-оболонка замість окремої збірки під кожну мініапку.\n\n**Кроки**\n- SwiftUI-апка з WKWebView, пошук Mac через Bonjour, парування за QR.\n- Список мініапок з Mac, deploy і hot reload за протоколом з фази 0.\n- Нативний bridge: хаптика, камера, нотифікації, share sheet; ті ж виклики, що мають мініапки на Mac.\n- Кеш останньої версії бандла для роботи без Mac (без backend).\n- Запуск у iOS Simulator з Orc (`simctl`) для швидкої перевірки.\n\n**Готово, коли** Player на реальному iPhone знаходить Mac, показує мініапки й оновлює їх наживо."
+      },
+      {
+        "id": "tdeliv4",
+        "title": "Delivery 4: Orc Player для Android-телефону",
+        "done": false,
+        "note": "Той самий Player, що й для iOS, на Android.\n\n**Кроки**\n- Kotlin-апка з WebView, NSD (mDNS) пошук, парування, той самий протокол.\n- Bridge на рівні iOS-версії, де можливо.\n\n**Готово, коли** мініапка відкривається на Android-телефоні з hot reload."
+      },
+      {
+        "id": "tdeliv2",
+        "title": "Delivery (пізніше): PWA-пакування",
+        "done": false,
+        "note": "Щоб апка з браузера виглядала як апка на телефоні.\n\n**Кроки**\n- Генерувати `manifest.webmanifest`, іконки і service worker для кожної мініапки з `web` у `targets`.\n- Офлайн-кеш статичних файлів; backend-виклики лише онлайн, з зрозумілою помилкою.\n- Інструкція «Add to Home Screen» в панелі Devices для iOS/Android.\n\n**Готово, коли** мініапку можна поставити на домашній екран iPhone і вона відкривається на весь екран."
+      },
+      {
+        "id": "tdeliv5",
+        "title": "Delivery (пізніше): телевізори",
+        "done": false,
+        "note": "tvOS не має WKWebView, тому web-бандли там не запустяться напряму.\n\n**Варіанти (обрати)**\n- Нативний рендерер декларативного опису UI мініапки (те, що вже вміє `RuntimeMiniAppHostView`) на SwiftUI для tvOS.\n- AirPlay: показувати апку з iPhone Player на телевізорі.\n- Пропустити Apple TV, обмежитись Android TV і браузерами телевізорів.\n\n**Готово, коли** обрано варіант і зроблено прототип однієї мініапки на Apple TV (або рішення відкласти).\n\nAndroid TV (Leanback, D-pad) теж сюди, після телефонів."
+      },
+      {
+        "id": "tdeliv6",
+        "title": "Delivery (пізніше): експорт в окрему апку",
+        "done": false,
+        "note": "Коли мініапка має стати самостійною апкою в App Store / Google Play.\n\n**Кроки**\n- Експорт web-бандла в Capacitor-проєкт (iOS + Android) з кнопки в Orc.\n- Backend: або вбудувати логіку в клієнт, або хостити окремо (рішення на кожну апку).\n- Шаблон іконок, назви, bundle id; збірка через Xcode / Android Studio.\n\n**Готово, коли** одна мініапка зібрана як окрема iOS-апка і запускається на iPhone без Orc."
+      }
+    ],
+    "links": [
+      {
+        "label": "Chat: прибрали оркестратор, чат напряму в claude/codex",
+        "url": "vscode://anthropic.claude-code/open?session=51998c6e-2d2b-4856-8195-c79cce410e13",
+        "kind": "chat"
+      },
+      {
+        "label": "Chat: restore deleted apps, per-app chat sidebar",
+        "url": "vscode://anthropic.claude-code/open?session=92aa67c1-b22b-4c12-a5e6-5ca90d312b5b",
+        "kind": "chat"
+      },
+      {
+        "label": "Chat: dock reopen after window close",
+        "url": "vscode://anthropic.claude-code/open?session=fb8ef29f-a076-47cf-ae85-ddf934262f87",
+        "kind": "chat"
+      }
+    ],
+    "materials": [],
+    "timeSpent": 80,
+    "sections": [
+      {
+        "id": "delivery-diagram",
+        "title": "Delivery: схема",
+        "type": "diagram",
+        "data": {
+          "source": "flowchart LR\n  subgraph Mac[Orc на Mac]\n    MA[Мініапка: web-бандл + manifest targets]\n    BE[Backend мініапки]\n    SRV[LAN сервер HTTP/WS + Bonjour]\n    DEV[Панель Devices]\n    MA --> SRV\n    BE --> SRV\n    DEV --- SRV\n  end\n  SRV -- QR + токен --> BR[Браузер: iPhone / Android / TV]\n  SRV -- протокол deploy/reload/log --> IP[Orc Player iOS]\n  SRV -- протокол --> AP[Orc Player Android / Android TV]\n  IP -. AirPlay .-> ATV[Apple TV]\n  MA -- експорт Capacitor --> ST[Окрема апка App Store / Play]",
+          "caption": "Як мініапки з Orc потрапляють на пристрої"
+        }
+      },
+      {
+        "id": "risks",
+        "title": "Delivery: ризики",
+        "type": "markdown",
+        "data": {
+          "source": "- **Безпека LAN-сервера**: без парування будь-хто в мережі бачить апки і їхній backend. Сервер вимкнений за замовчуванням, тільки з токеном.\n- **iOS Local Network permission**: Player мусить попросити доступ до локальної мережі, інакше Bonjour мовчить.\n- **Backend живе на Mac**: на пристрої апка з backend працює лише поки Mac у мережі. Для окремих апок треба інший хостинг.\n- **Apple TV без WebView**: web-бандли там не працюють, потрібен окремий підхід (фаза 5).\n- **App Store**: Player, що завантажує код ззовні, проходить як інструмент розробника/внутрішня апка (TestFlight), не як публічний релізний продукт."
+        }
+      },
+      {
+        "id": "open-questions",
+        "title": "Delivery: відкриті питання",
+        "type": "markdown",
+        "data": {
+          "source": "- Чи потрібна робота поза локальною мережею (через relay/tunnel), чи вистачає Wi‑Fi?\n- Apple TV: нативний рендерер, AirPlay чи пропустити?\n- Player роздаємо лише собі (Xcode / TestFlight) чи плануємо публічний реліз?\n- Які телевізори реально є: Android TV, Samsung (Tizen), LG (webOS), Apple TV?"
+        }
+      }
+    ]
+  }
+}

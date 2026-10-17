@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"memory-monitor","kind":"runtimeWeb","name":"Memory","details":"Live Mac memory usage, app rankings, and background processes.","icon":"memorychip","projectPath":"","entry":"index.html","permissions":["activeAppsRead"]}

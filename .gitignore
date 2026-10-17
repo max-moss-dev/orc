@@ -1,0 +1,10 @@
+.DS_Store
+.build/
+dist/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md
+AGENTS.local.md
+.ai-canvas/state.json
