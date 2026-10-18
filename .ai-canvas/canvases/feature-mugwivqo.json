@@ -8,7 +8,7 @@
   "updatedAt": "2026-10-17T17:16:02.139Z",
   "data": {
     "summary": "",
-    "context": "Оркестратор (LLM-класифікатор намірів answer/task/orcDevelopment/nativeMiniApp/musicAdd/musicPlay) видалено. Sources/Orc/Services/Orchestrator.swift видалений. submitUserInput тепер завжди йде напряму в ChatReplySession (claude/codex/gemini CLI) як звичайний чат, без прихованого створення тасків. Explicit шляхи створення тасків (@ mention -> createDirectTask, mini app submitTask action) лишились без змін. Deterministic /music команди (handleMiniAppCommand) підключені напряму в submitUserInput замість LLM-роутингу. Прибрані orchestratorWorker/Model/Provider з AppSettings і SettingsView, команда /manager видалена. swift build проходить чисто. Кастомні апки тепер можуть мати власний backend-процес (manifest.backend, MiniAppBackendService), який чат-білдер генерує через files{} + backend в orc-miniapp артефакті; запуск лише після апруву користувача. Клік по іконці в доці після закриття вікна хрестиком знову показує головне вікно (applicationShouldHandleReopen). Білд тільки через script/build_and_run.sh (SDK 26.5). Delivery (план, ще не реалізовано): мініапки (web-бандли) доставляються на пристрої в 7 фаз tdeliv0–tdeliv6: протокол і targets, LAN-сервер + QR + панель Devices, PWA, Orc Player iOS, Android/Android TV, Apple TV, експорт через Capacitor. Ризики і питання — в секціях risks / open-questions. Пріоритет: спершу телефон (iPhone, потім Android); телевізори, PWA і експорт пізніше. Вся робота над Delivery в окремій вітці feature/device-delivery. Delivery 1 зроблено: targets у маніфесті, спек docs/delivery.md. Delivery 2 зроблено: LAN-сервер, парування, панель Devices, browser target. Для телефону треба дозволити Orc у фаєрволі macOS.",
+    "context": "Оркестратор (LLM-класифікатор намірів answer/task/orcDevelopment/nativeMiniApp/musicAdd/musicPlay) видалено. Sources/Orc/Services/Orchestrator.swift видалений. submitUserInput тепер завжди йде напряму в ChatReplySession (claude/codex/gemini CLI) як звичайний чат, без прихованого створення тасків. Explicit шляхи створення тасків (@ mention -> createDirectTask, mini app submitTask action) лишились без змін. Deterministic /music команди (handleMiniAppCommand) підключені напряму в submitUserInput замість LLM-роутингу. Прибрані orchestratorWorker/Model/Provider з AppSettings і SettingsView, команда /manager видалена. swift build проходить чисто. Кастомні апки тепер можуть мати власний backend-процес (manifest.backend, MiniAppBackendService), який чат-білдер генерує через files{} + backend в orc-miniapp артефакті; запуск лише після апруву користувача. Клік по іконці в доці після закриття вікна хрестиком знову показує головне вікно (applicationShouldHandleReopen). Білд тільки через script/build_and_run.sh (SDK 26.5). Delivery (план, ще не реалізовано): мініапки (web-бандли) доставляються на пристрої в 7 фаз tdeliv0–tdeliv6: протокол і targets, LAN-сервер + QR + панель Devices, PWA, Orc Player iOS, Android/Android TV, Apple TV, експорт через Capacitor. Ризики і питання — в секціях risks / open-questions. Пріоритет: спершу телефон (iPhone, потім Android); телевізори, PWA і експорт пізніше. Вся робота над Delivery в окремій вітці feature/device-delivery. Delivery 1 зроблено: targets у маніфесті, спек docs/delivery.md. Delivery 2 зроблено: LAN-сервер, парування, панель Devices, browser target. Для телефону треба дозволити Orc у фаєрволі macOS. Відео на телефон: Варта вже має backend з ffmpeg (MJPEG + PCM). План tdelivrtc: 1) виправити проксі (стрімінг, Origin, Referer), 2) WebRTC у backend через ffmpeg RTP + werift, 3) екран, 4) тест.",
     "tasks": [
       {
         "id": "tmugwivqo9k",
@@ -89,6 +89,12 @@
         "title": "Delivery (пізніше): експорт в окрему апку",
         "done": false,
         "note": "Коли мініапка має стати самостійною апкою в App Store / Google Play.\n\n**Кроки**\n- Експорт web-бандла в Capacitor-проєкт (iOS + Android) з кнопки в Orc.\n- Backend: або вбудувати логіку в клієнт, або хостити окремо (рішення на кожну апку).\n- Шаблон іконок, назви, bundle id; збірка через Xcode / Android Studio.\n\n**Готово, коли** одна мініапка зібрана як окрема iOS-апка і запускається на iPhone без Orc."
+      },
+      {
+        "id": "tdelivrtc",
+        "title": "Delivery: відео з Mac на телефон (Варта, WebRTC)",
+        "done": false,
+        "note": "Задача: показати відео з Mac (камера Варти, потім екран) на телефоні наживо. Варта вже має backend: ffmpeg (avfoundation) дає MJPEG-кадри (`/api/frame`, опитування) і PCM-звук (`/api/audio`, нескінченний fetch). Delivery-проксі (`Sources/Orc/Services/Delivery/DeliveryServer.swift`) це зараз ламає.\n\n**Крок 1. Варта на телефоні без WebRTC (проксі, ~1 захід)**\n- Проксі збирає відповідь цілком (`URLSession.data`). `/api/audio` нескінченний, тому зависає до таймауту 120 с. Перейти на `bytes(for:)` і віддавати чанками (chunked) у `NWConnection`, не закриваючи його.\n- Backend Варти відхиляє `Origin` не з 127.0.0.1 (403 на POST). Проксі має переписувати `Origin` і `Referer` на адресу backend.\n- Відповіді backend мають `Referrer-Policy: no-referrer`, тому `fetch('/api/...')` без Referer потрапляє у 404. Для `servesUI` апок маршрутизувати абсолютні шляхи за cookie або префіксом `/apps/<id>/`, а не за Referer.\n- Перевірка: телефон у браузері бачить кімнату і кадри. Це робочий fallback, якщо WebRTC не вийде.\n\n**Крок 2. WebRTC у backend Варти (ffmpeg, без Orc-нативу)**\n- ffmpeg пише H.264 baseline (`-tune zerolatency`, `-g` ~ 1 с) і Opus у RTP на localhost UDP.\n- Node-бібліотека (`werift`, чистий TS) приймає RTP і пересилає глядачам без перекодування. Одна пара RTP-потоків на кімнату.\n- Signaling через існуючий HTTP: `POST /api/rtc/offer` -> answer, без WebSocket. Працює через проксі після кроку 1.\n- Глядач (Safari/Chrome): `RTCPeerConnection` recvonly, `<video playsinline autoplay muted>`; звук вмикається по кліку.\n- ICE: Mac віддає LAN-адреси як host candidates. Orc передає backend змінну `ORC_LAN_ADDRESSES` (з `DeliveryNetwork.lanAddresses()`), STUN не потрібен.\n- Підтримка до 8 глядачів: кожному окремий PeerConnection, один ffmpeg.\n- Fallback: якщо ICE не піднявся за ~5 с, повертатись на MJPEG з кроку 1.\n\n**Крок 3. Екран Mac**\n- Джерело ffmpeg `-f avfoundation -i \"<screen index>\"` у вибірі пристроїв Варти. Дозвіл Screen Recording потрібен процесу, що запускає ffmpeg (Orc).\n- Додати опцію «Екран» в UI Варти і окрему підказку про системний дозвіл.\n\n**Крок 4. Тест**\n- iPhone Safari і Android Chrome на тому ж Wi-Fi: затримка (ціль до 500 мс), звук, перепідключення, 2-3 глядачі, обрив Wi-Fi.\n- Orc Player (tdeliv3) використовує той самий `<video>`; WKWebView підтримує WebRTC-приймання.\n\n**Готово, коли** телефон бачить камеру Варти з затримкою до 0,5 с і звуком, а при збої WebRTC падає на MJPEG.\n\n**Статус кроку 1 (код готовий, не закомічено)**\n- `DeliveryUpstream.swift`: запит до backend з відповіддю чанками. `DeliveryServer.proxy` читає цілком лише HTML і відповіді до 4 МБ із Content-Length; решту (аудіо, великі файли) віддає chunked (`relay`).\n- Origin переписується на `http://127.0.0.1:<port>`, Referer не передається.\n- Cookie `orc_app` запам'ятовує апку, тож `fetch('/api/x')` знаходить її без Referer (Варта шле `Referrer-Policy: no-referrer`).\n- Перевірено через loopback: сторінка Варти, `/api/info`, `/api/devices`, POST з чужим Origin. Не перевірено: живий кадр і аудіо-стрім (потрібна камера), доступ по LAN-IP (фаєрвол macOS).\n- Варті в manifest додано `targets: [mac, web]` (в Application Support, не в репо)."
       }
     ],
     "links": [
@@ -105,6 +111,11 @@
       {
         "label": "Chat: dock reopen after window close",
         "url": "vscode://anthropic.claude-code/open?session=fb8ef29f-a076-47cf-ae85-ddf934262f87",
+        "kind": "chat"
+      },
+      {
+        "label": "Chat: відео з Mac на телефон (Варта)",
+        "url": "vscode://anthropic.claude-code/open?session=ebe0552e-3ff2-40c8-bd23-1e794ee271da",
         "kind": "chat"
       }
     ],
@@ -134,6 +145,23 @@
         "type": "markdown",
         "data": {
           "source": "- Чи потрібна робота поза локальною мережею (через relay/tunnel), чи вистачає Wi‑Fi?\n- Apple TV: нативний рендерер, AirPlay чи пропустити?\n- Player роздаємо лише собі (Xcode / TestFlight) чи плануємо публічний реліз?\n- Які телевізори реально є: Android TV, Samsung (Tizen), LG (webOS), Apple TV?"
+        }
+      },
+      {
+        "id": "rtc-diagram",
+        "title": "Відео: схема WebRTC",
+        "type": "diagram",
+        "data": {
+          "source": "flowchart LR\n  CAM[Камера або екран Mac] --> FF[ffmpeg avfoundation]\n  FF -- RTP H.264 + Opus, UDP localhost --> BE[Backend Варти: werift]\n  BE -- WebRTC, LAN host candidates --> PH[Телефон: Safari / Chrome / Orc Player]\n  PH -- POST /api/rtc/offer --> PX[Delivery-проксі Orc]\n  PX --> BE\n  BE -. fallback .-> MJ[MJPEG кадри /api/frame]\n  MJ --> PH",
+          "caption": "Як відео доходить до телефону"
+        }
+      },
+      {
+        "id": "rtc-risks",
+        "title": "Відео: ризики",
+        "type": "markdown",
+        "data": {
+          "source": "- **werift і SHA256-апрув**: `node_modules` у теці апки змінює хеш і вимагає повторного апруву; зафіксувати версію і вендорити.\n- **UDP і фаєрвол**: WebRTC іде UDP напряму Mac -> телефон. Фаєрвол macOS питає окремо для `node`. Ad-hoc підпис Orc скидає дозвіл після перезбірки.\n- **Дозволи камери/екрана**: ffmpeg запускає Orc, тож TCC-дозвіл видається Orc. Після перезбірки (новий cdhash) може просити знову.\n- **Затримка і H.264**: апаратного кодека немає у ffmpeg-збірці за замовчуванням; `h264_videotoolbox` швидший, але перевірити параметри низької затримки.\n- **Wi-Fi ізоляція клієнтів**: на гостьових мережах телефон не побачить Mac ні по HTTP, ні по UDP.\n- **Безпека**: потік бачить кожен спарений пристрій; кімнати Варти мають код, але парування Orc єдина межа в LAN."
         }
       }
     ]

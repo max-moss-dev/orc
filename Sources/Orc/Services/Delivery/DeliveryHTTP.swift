@@ -69,6 +69,8 @@ struct DeliveryResponse {
     var status: Int
     var headers: [String: String] = [:]
     var body: Data = Data()
+    /// When set, the body is relayed in chunks as the stream produces them and `body` is ignored.
+    var stream: AsyncThrowingStream<Data, Error>?
 
     static func json(_ object: Any, status: Int = 200) -> DeliveryResponse {
         let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
@@ -88,14 +90,24 @@ struct DeliveryResponse {
     }
 
     func serialized() -> Data {
+        head(contentLength: String(body.count)) + body
+    }
+
+    /// Head of a streamed response: chunked, so the connection can stay open as long as the backend writes.
+    func streamHead() -> Data {
+        head(contentLength: nil)
+    }
+
+    private func head(contentLength: String?) -> Data {
         var head = "HTTP/1.1 \(status) \(Self.reason(status))\r\n"
         var headers = self.headers
-        headers["Content-Length"] = String(body.count)
+        headers["Content-Length"] = contentLength
+        headers["Transfer-Encoding"] = contentLength == nil ? "chunked" : nil
         headers["Connection"] = "close"
         headers["Cache-Control"] = headers["Cache-Control"] ?? "no-cache"
         for (key, value) in headers.sorted(by: { $0.key < $1.key }) { head += "\(key): \(value)\r\n" }
         head += "\r\n"
-        return Data(head.utf8) + body
+        return Data(head.utf8)
     }
 
     private static func reason(_ status: Int) -> String {

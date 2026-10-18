@@ -7,6 +7,8 @@ import Network
 final class DeliveryServer: ObservableObject {
     static let shared = DeliveryServer()
     static let preferredPort: UInt16 = 7419
+    /// Backend answers up to this size are read whole; larger or unsized ones are streamed.
+    private static let bufferedLimit = 4_000_000
 
     struct PairedDevice: Codable, Identifiable, Equatable {
         var id: String
@@ -236,7 +238,40 @@ final class DeliveryServer: ObservableObject {
         }
         Task { @MainActor in
             let response = await self.route(request)
-            self.reply(response, on: connection)
+            if let stream = response.stream {
+                self.relay(stream, head: response.streamHead(), on: connection)
+            } else {
+                self.reply(response, on: connection)
+            }
+        }
+    }
+
+    /// Sends a chunked response, one chunk per piece the backend writes, until it ends or the device leaves.
+    private func relay(_ stream: AsyncThrowingStream<Data, Error>, head: Data, on connection: NWConnection) {
+        let relaying = Task { @MainActor in
+            func send(_ data: Data) async -> Bool {
+                await withCheckedContinuation { continuation in
+                    connection.send(content: data, completion: .contentProcessed { continuation.resume(returning: $0 == nil) })
+                }
+            }
+            var alive = await send(head)
+            do {
+                for try await chunk in stream where alive && !chunk.isEmpty {
+                    let framed = Data(String(chunk.count, radix: 16).utf8) + Data("\r\n".utf8) + chunk + Data("\r\n".utf8)
+                    alive = await send(framed)
+                    if !alive { break }
+                }
+                if alive { _ = await send(Data("0\r\n\r\n".utf8)) }
+            } catch {
+                AppLog.info("Delivery: stream ended with \(error.localizedDescription)")
+            }
+            connection.cancel()
+        }
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .failed, .cancelled: relaying.cancel()
+            default: break
+            }
         }
     }
 
@@ -301,13 +336,22 @@ final class DeliveryServer: ObservableObject {
             if parts.count >= 3 && parts[2] == "backend" {
                 return await proxy(app, path: "/" + parts.dropFirst(3).joined(separator: "/"), request: request, injectBridge: false)
             }
-            return await serve(app, subpath: rest, request: request)
+            var response = await serve(app, subpath: rest, request: request)
+            // Backends may send `Referrer-Policy: no-referrer`; the cookie lets `fetch('/api/x')` still find its app.
+            if response.headers["Set-Cookie"] == nil, (response.headers["Content-Type"] ?? "").contains("text/html") {
+                response.headers["Set-Cookie"] = "orc_app=\(app.id.uuidString); Path=/; SameSite=Strict"
+            }
+            return response
         default:
             // Pages that use absolute paths (fetch('/api/x'), <img src="/logo.png">) land here.
             // Send them to the app the page was loaded from.
+            var candidates: [String] = []
             if let referer = request.header("referer"), let range = referer.range(of: "/apps/") {
-                let id = referer[range.upperBound...].prefix { $0 != "/" }
-                if let app = app(String(id), for: device) {
+                candidates.append(String(referer[range.upperBound...].prefix { $0 != "/" }))
+            }
+            if let remembered = request.cookies["orc_app"] { candidates.append(remembered) }
+            for id in candidates {
+                if let app = app(id, for: device) {
                     return await serve(app, subpath: String(request.path.dropFirst()), request: request)
                 }
             }
@@ -387,20 +431,30 @@ final class DeliveryServer: ObservableObject {
             var forward = URLRequest(url: url)
             forward.httpMethod = request.method
             forward.timeoutInterval = 120
-            let skipped: Set<String> = ["host", "cookie", "authorization", "connection", "content-length", "accept-encoding", "upgrade"]
+            // The backend only trusts its own origin, so a phone's origin is rewritten and its referer dropped.
+            let skipped: Set<String> = ["host", "cookie", "authorization", "connection", "content-length", "accept-encoding", "upgrade", "origin", "referer"]
             for (key, value) in request.headers where !skipped.contains(key) { forward.setValue(value, forHTTPHeaderField: key) }
+            if request.header("origin") != nil { forward.setValue("http://127.0.0.1:\(port)", forHTTPHeaderField: "Origin") }
             if !request.body.isEmpty { forward.httpBody = request.body }
-            let (data, response) = try await URLSession.shared.data(for: forward)
-            let http = response as? HTTPURLResponse
+            let (http, chunks) = try await DeliveryUpstream.open(forward)
             var headers: [String: String] = [:]
             let dropped: Set<String> = ["content-length", "transfer-encoding", "connection", "content-encoding", "keep-alive"]
-            for (key, value) in http?.allHeaderFields ?? [:] {
+            for (key, value) in http.allHeaderFields {
                 let name = String(describing: key)
                 if !dropped.contains(name.lowercased()) { headers[name] = String(describing: value) }
             }
-            let isHTML = (http?.value(forHTTPHeaderField: "Content-Type") ?? "").contains("text/html")
+            let isHTML = (http.value(forHTTPHeaderField: "Content-Type") ?? "").contains("text/html")
+            // Pages and small answers are read whole (the bridge is injected into pages). Everything else, such as an
+            // endless audio feed or a big file, is relayed chunk by chunk.
+            let length = http.value(forHTTPHeaderField: "Content-Length").flatMap(Int.init)
+            let bodyless = request.method == "HEAD" || [204, 304].contains(http.statusCode)
+            if !isHTML && !bodyless && (length ?? .max) > Self.bufferedLimit {
+                return DeliveryResponse(status: http.statusCode, headers: headers, stream: chunks)
+            }
+            var data = Data()
+            for try await chunk in chunks { data.append(chunk) }
             let body = injectBridge && isHTML ? Self.injectBridge(into: data, appID: app.id) : data
-            return DeliveryResponse(status: http?.statusCode ?? 502, headers: headers, body: body)
+            return DeliveryResponse(status: http.statusCode, headers: headers, body: body)
         } catch {
             return .error("backend_unavailable", error.localizedDescription, status: 502)
         }
