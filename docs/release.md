@@ -7,10 +7,10 @@ The appcast holds the latest release only.
 
 ## One-time setup
 
-1. `script/release.sh --init-keys` creates the Sparkle key pair. The private key goes into your login
-   Keychain; only the public key is written to `script/sparkle_public_key.txt`. Commit that file.
-2. Back up the private key (`.build/artifacts/sparkle/Sparkle/bin/generate_keys -x orc-sparkle-private.key`)
-   into a password manager. Never commit it. If it is lost, installed copies can no longer be updated
+1. `script/release.sh --init-keys` (run on the Mac that cuts releases) creates an Ed25519 key as a plain
+   file, `~/.config/orc-release/sparkle_ed25519.key` (mode 600, override with `ORC_SPARKLE_KEY_FILE`); no
+   Keychain is used. Only the public key is written to `script/sparkle_public_key.txt`. Commit that file.
+2. Back up the key file into a password manager. Never commit it. If it is lost, installed copies can no longer be updated
    and must be reinstalled by hand.
 3. Create the public releases repo (`gh repo create max-moss-dev/orc-releases --public`).
 

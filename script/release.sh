@@ -13,10 +13,11 @@ usage: script/release.sh [--allow-dirty] [--publish]
   --allow-dirty  Do not require a clean git tree.
   --publish      After building, run 'gh release create v<VERSION>' in \$ORC_RELEASES_REPO
                  (default max-moss-dev/orc-releases) attaching the DMG and appcast.xml.
-  --init-keys    One-time: run Sparkle's generate_keys, write only the PUBLIC key to
-                 script/sparkle_public_key.txt. The private key stays in your login Keychain.
-                 Back it up (Keychain Access, or 'generate_keys -x <file>') and keep it secret:
-                 losing it means installed copies can no longer be updated.
+  --init-keys    One-time, on the Mac that cuts releases: creates an Ed25519 signing key as a plain file
+                 (no Keychain) at $KEY_FILE, mode 600, and writes only the PUBLIC key to
+                 script/sparkle_public_key.txt. Back the key file up in a password manager and never
+                 commit it: losing it means installed copies can no longer be updated.
+                 Override the location with ORC_SPARKLE_KEY_FILE.
 
 The version comes from the VERSION file; the build number is the git commit count.
 The appcast lists the latest release only (it is served from releases/latest/download).
@@ -25,6 +26,7 @@ USAGE
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/script/lib/bundle.sh"
+KEY_FILE="${ORC_SPARKLE_KEY_FILE:-$HOME/.config/orc-release/sparkle_ed25519.key}"
 
 ALLOW_DIRTY=0
 PUBLISH=0
@@ -40,13 +42,20 @@ for arg in "$@"; do
 done
 
 if [[ $INIT_KEYS -eq 1 ]]; then
-  [[ -x "$SPARKLE_BIN/generate_keys" ]] || { echo "Run 'swift package resolve' first (Sparkle tools missing)." >&2; exit 1; }
-  "$SPARKLE_BIN/generate_keys"
-  pub="$("$SPARKLE_BIN/generate_keys" -p)"
-  printf '%s\n' "$pub" >"$SPARKLE_KEY_FILE"
-  echo "Public key written to script/sparkle_public_key.txt. Commit it."
-  echo "BACK UP THE PRIVATE KEY now: Keychain Access > 'Sparkle' / ed25519 item, or '$SPARKLE_BIN/generate_keys -x orc-sparkle-private.key'."
-  echo "Store it somewhere safe and never commit it."
+  [[ ! -e "$KEY_FILE" ]] || { echo "A key already exists at $KEY_FILE; refusing to overwrite it." >&2; exit 1; }
+  resolve_sdk_args
+  KEYGEN_DIR="$(mktemp -d)"
+  SWIFTC_SDK=()
+  [[ ${#SDK_ARGS[@]} -gt 1 ]] && SWIFTC_SDK=(-sdk "${SDK_ARGS[1]}")
+  swiftc ${SWIFTC_SDK[@]+"${SWIFTC_SDK[@]}"} -o "$KEYGEN_DIR/keygen" "$ROOT_DIR/script/lib/ed25519_keygen.swift"
+  umask 077
+  mkdir -p "$(dirname "$KEY_FILE")"
+  "$KEYGEN_DIR/keygen" >"$KEYGEN_DIR/out"
+  sed -n 1p "$KEYGEN_DIR/out" >"$KEY_FILE"
+  sed -n 2p "$KEYGEN_DIR/out" >"$SPARKLE_KEY_FILE"
+  rm -rf "$KEYGEN_DIR"
+  echo "Private key written to $KEY_FILE (mode 600). Public key written to script/sparkle_public_key.txt. Commit the public key."
+  echo "BACK UP $KEY_FILE in a password manager now and never commit it."
   exit 0
 fi
 
@@ -91,15 +100,14 @@ ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 hdiutil verify "$DMG" >/dev/null && echo "dmg: verified"
 
-if [[ -z "$(sparkle_public_key)" || ! -x "$SPARKLE_BIN/sign_update" ]] \
-   || ! "$SPARKLE_BIN/generate_keys" -p >/dev/null 2>&1; then
+if [[ -z "$(sparkle_public_key)" || ! -x "$SPARKLE_BIN/sign_update" || ! -f "$KEY_FILE" ]]; then
   cat <<MSG
 
 No Sparkle signing key available, so the DMG is NOT signed and no appcast.xml was written.
 Create the key once with:
   script/release.sh --init-keys
-It stores the private key in your login Keychain and writes the public key to
-script/sparkle_public_key.txt (commit it, then rebuild). Back up the private key.
+It writes the private key to $KEY_FILE (no Keychain) and the public key to
+script/sparkle_public_key.txt (commit it, then rebuild). Back up the key file.
 MSG
   [[ $PUBLISH -eq 1 ]] && { echo "Refusing to --publish without a signed appcast." >&2; exit 1; }
   echo; ls -l "$OUT_DIR"
@@ -107,7 +115,7 @@ MSG
 fi
 
 echo "==> Signing DMG and writing appcast.xml"
-SIGNATURE_ATTRS="$("$SPARKLE_BIN/sign_update" "$DMG")"   # sparkle:edSignature="..." length="..."
+SIGNATURE_ATTRS="$("$SPARKLE_BIN/sign_update" --ed-key-file "$KEY_FILE" "$DMG")"   # sparkle:edSignature="..." length="..."
 PUB_DATE="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')"
 cat >"$APPCAST" <<XML
 <?xml version="1.0" encoding="UTF-8"?>
