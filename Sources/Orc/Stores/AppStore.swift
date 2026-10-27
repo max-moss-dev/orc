@@ -107,7 +107,6 @@ final class AppStore: ObservableObject {
 
     func deleteMiniApp(_ app: MiniAppDefinition) {
         guard app.kind != "chat", app.source != .builtIn else { return }
-        let manager = FileManager.default
         if let runtimeID = app.runtimeID { MiniAppBackendService.shared.stop(runtimeID: runtimeID) }
         var targets = [backendDataDirectory(for: app), miniAppsRootURL.appendingPathComponent("Presentations/" + app.id.uuidString, isDirectory: true)]
         if let path = app.runtimeFolderPath { targets.append(URL(fileURLWithPath: path, isDirectory: true)) }
@@ -115,15 +114,11 @@ final class AppStore: ObservableObject {
             targets.append(runtimeMiniAppStateURL(for: runtimeID))
             if let manifestPath = runtimeMiniAppManifestFiles[runtimeID] { targets.append(URL(fileURLWithPath: manifestPath)) }
         }
-        let root = miniAppsRootURL.resolvingSymlinksInPath().path + "/"
-        for url in targets where manager.fileExists(atPath: url.path) && url.resolvingSymlinksInPath().path.hasPrefix(root) {
-            do { try manager.trashItem(at: url, resultingItemURL: nil) }
-            catch { NSLog("Failed to move \(url.lastPathComponent) to the Trash: \(error.localizedDescription)") }
-        }
+        AppTrash.shared.move(name: app.name, icon: app.icon, runtimeID: app.runtimeID, paths: targets)
         reloadRuntimeMiniApps(announceInChat: false)
     }
 
-    /// Moves whatever the removed built-in, starter and bundled apps left behind to the Trash. Idempotent, runs every launch.
+    /// Moves whatever the removed built-in, starter and bundled apps left behind into the in-app trash (Settings). Idempotent, runs every launch.
     /// Chat-created app folders are only swept once (they are user content from here on).
     private func trashRemovedMiniAppLeftovers() {
         let manager = FileManager.default
@@ -146,24 +141,27 @@ final class AppStore: ObservableObject {
             "4F8F9B6A-7B4F-4D5D-9A54-0A07F54C8B34", "9D037695-5537-49F9-96D9-351F7D3F17E9", "2A0F70B8-53CB-4C20-A1B6-7990897E89C8",
             "69B86AF2-8C06-4D0E-A359-1C7E9A2FB3C2", "96B4BB7A-2E0B-4A5C-9E7F-E96DEB487DAA", "C3D1E0A2-5B7F-4E8C-9F21-6A4D2B8E7C10"
         ]
-        var targets = ids.flatMap { id in
-            [root.appendingPathComponent("Web/" + id), root.appendingPathComponent("RuntimeState/Backends/" + id),
-             root.appendingPathComponent("RuntimeState/" + id + ".json")]
-        } + extra
-        targets += ["scratchpad", "quick-task"].map { root.appendingPathComponent("Runtime/" + $0 + ".json") }
-        targets += builtInIDs.map { root.appendingPathComponent("Presentations/" + $0) }
-        targets += ["Clipboard", "ImageMinifier", "Music", "Videos"].map { root.appendingPathComponent($0) }
+        var loose: [URL] = extra
+        loose += ["scratchpad", "quick-task"].map { root.appendingPathComponent("Runtime/" + $0 + ".json") }
+        loose += builtInIDs.map { root.appendingPathComponent("Presentations/" + $0) }
+        loose += ["Clipboard", "ImageMinifier", "Music", "Videos"].map { root.appendingPathComponent($0) }
         let stateFiles = (try? manager.contentsOfDirectory(at: root.appendingPathComponent("RuntimeState"), includingPropertiesForKeys: nil)) ?? []
-        targets += stateFiles.filter { name in ["scratchpad", "quick-task"].contains { name.lastPathComponent.contains($0) } }
-        let existing = targets.filter { manager.fileExists(atPath: $0.path) }
-        for id in ids where existing.contains(where: { $0.lastPathComponent == id }) {
-            MiniAppBackendService.shared.stop(runtimeID: id)
-        }
+        loose += stateFiles.filter { name in ["scratchpad", "quick-task"].contains { name.lastPathComponent.contains($0) } }
         var failed = false
-        for url in existing {
-            do { try manager.trashItem(at: url, resultingItemURL: nil) }
-            catch { failed = true; NSLog("Failed to move \(url.lastPathComponent) to the Trash: \(error.localizedDescription)") }
+        for id in ids {
+            let paths = [root.appendingPathComponent("Web/" + id), root.appendingPathComponent("RuntimeState/Backends/" + id),
+                         root.appendingPathComponent("RuntimeState/" + id + ".json")]
+            guard paths.contains(where: { manager.fileExists(atPath: $0.path) }) else { continue }
+            MiniAppBackendService.shared.stop(runtimeID: id)
+            let manifest = (try? Data(contentsOf: paths[0].appendingPathComponent("manifest.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let name = manifest?["name"] as? String ?? id
+            let icon = manifest?["icon"] as? String ?? "app.dashed"
+            if AppTrash.shared.move(name: name, icon: icon, runtimeID: id, paths: paths) == nil { failed = true }
         }
+        if loose.contains(where: { manager.fileExists(atPath: $0.path) }),
+           AppTrash.shared.move(name: "Data of removed apps", icon: "tray.full", paths: loose) == nil { failed = true }
+        AppTrash.shared.purgeExpired()
         if !failed { UserDefaults.standard.set(true, forKey: sweptKey) }
         UserDefaults.standard.removeObject(forKey: "OrcDeletedMiniApps")
     }

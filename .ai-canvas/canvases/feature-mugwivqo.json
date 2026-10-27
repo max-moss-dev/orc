@@ -131,6 +131,12 @@
         "title": "Devices: перенести з апки в Settings (далеке майбутнє)",
         "done": false,
         "note": "Рішення 2026-10-27: Devices більше не мініапка. Панель пристроїв (парування, список, відкликання, перемикач «доступно в мережі») переїде в Settings, секція Devices. Зараз UI Devices видалено разом з вбудованими апками, код `DeliveryServer` лишається. Робити після Launch 1–4, разом з Orc Player (tdeliv3/4).\n\n**Кроки**\n- [ ] Секція Devices у Settings: перемикач сервера, код/QR парування, список пристроїв, відкликання.\n- [ ] Логи `console.*` і Deploy/Reload з пристрою: вирішити, чи лишаються в Settings, чи окремий екран.\n- [ ] Нічого не відновлювати з видаленої `DevicesMiniAppView.swift` без потреби; береться з git-історії."
+      },
+      {
+        "id": "ttrashui",
+        "title": "Корзина апок у Settings",
+        "done": true,
+        "note": "Власна корзина `Trash/` поруч з `MiniApps/` (замість системної): `Services/AppTrash.swift`. Видалення апки і cleanup старих апок кладуть запис з метаданими; в Settings → Trash список з розміром і «days left», Restore, Delete, Empty Trash (з підтвердженням). Запис автоматично зникає через 30 днів. Restore не перезаписує, якщо на місці вже щось є. Тести: `AppTrashTests` (move/restore, конфлікт, шляхи поза MiniApps, purge/empty). Не перевірено вручну в UI."
       }
     ],
     "links": [

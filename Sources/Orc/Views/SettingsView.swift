@@ -6,6 +6,9 @@ struct SettingsView: View {
     @State private var runtimeVersion = "Checking…"
     @ObservedObject private var github = GitHubAccountService.shared
     @State private var tokenInput = ""
+    @ObservedObject private var trash = AppTrash.shared
+    @State private var trashError: String?
+    @State private var confirmEmpty = false
 
     var body: some View {
         ScrollView {
@@ -66,6 +69,44 @@ struct SettingsView: View {
                         }
                     }.padding(8)
                 }
+                GroupBox("Trash") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if trash.entries.isEmpty {
+                            Text("Deleted apps appear here and are removed for good after \(AppTrash.retentionDays) days.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(trash.entries) { entry in
+                                HStack(spacing: 10) {
+                                    Image(systemName: entry.icon).frame(width: 22)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.name)
+                                        Text("\(ByteCountFormatter.string(fromByteCount: entry.sizeBytes, countStyle: .file)) · \(trash.daysLeft(entry)) days left")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button("Restore") {
+                                        do {
+                                            try trash.restore(entry)
+                                            trashError = nil
+                                            store.reloadRuntimeMiniApps(announceInChat: false)
+                                        } catch { trashError = error.localizedDescription }
+                                    }
+                                    Button("Delete", role: .destructive) { trash.delete(entry) }
+                                }
+                            }
+                            HStack {
+                                Text("\(trash.entries.count) item\(trash.entries.count == 1 ? "" : "s") · \(ByteCountFormatter.string(fromByteCount: trash.totalBytes, countStyle: .file))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Empty Trash", role: .destructive) { confirmEmpty = true }
+                            }
+                        }
+                        if let trashError { Text(trashError).font(.caption).foregroundStyle(.red) }
+                    }.padding(8)
+                }
+                .confirmationDialog("Permanently delete everything in the trash?", isPresented: $confirmEmpty) {
+                    Button("Empty Trash", role: .destructive) { trash.empty() }
+                } message: { Text("This cannot be undone.") }
                 Text("⌘K opens the launcher · Control-Tab switches open apps")
                     .font(.caption).foregroundStyle(.secondary)
             }.padding(28)
