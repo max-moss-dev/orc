@@ -3,7 +3,7 @@ import Foundation
 /// An app (or leftover data) removed from Orc and kept until restored, deleted for good, or expired.
 struct TrashedApp: Codable, Identifiable, Equatable {
     struct Item: Codable, Equatable {
-        /// Original location relative to the mini apps folder.
+        /// Original location relative to the Orc folder, such as "Apps/foo" or "Data/foo".
         var relativePath: String
         /// File or folder name inside the entry's `items` directory.
         var stored: String
@@ -30,23 +30,24 @@ enum AppTrashError: LocalizedError {
     }
 }
 
-/// Orc's own trash for apps, so Settings can list, restore and empty it. Lives next to the mini apps folder.
+/// Orc's own trash for apps, so Settings can list, restore and empty it. Lives next to Apps/ and Data/.
 @MainActor
 final class AppTrash: ObservableObject {
     static let retentionDays = 30
     static let shared = AppTrash(
         trashRoot: PersistenceStore().stateURL.deletingLastPathComponent().appendingPathComponent("Trash", isDirectory: true),
-        miniAppsRoot: PersistenceStore().stateURL.deletingLastPathComponent().appendingPathComponent("MiniApps", isDirectory: true)
+        orcRoot: PersistenceStore().stateURL.deletingLastPathComponent()
     )
 
     @Published private(set) var entries: [TrashedApp] = []
     let trashRoot: URL
-    let miniAppsRoot: URL
+    /// The folder holding Apps/ and Data/ (the parent of both), so entries record paths like "Apps/foo".
+    let orcRoot: URL
     private let manager = FileManager.default
 
-    init(trashRoot: URL, miniAppsRoot: URL) {
+    init(trashRoot: URL, orcRoot: URL) {
         self.trashRoot = trashRoot
-        self.miniAppsRoot = miniAppsRoot
+        self.orcRoot = orcRoot
         reload()
     }
 
@@ -60,11 +61,15 @@ final class AppTrash: ObservableObject {
         }.sorted { $0.deletedAt > $1.deletedAt }
     }
 
-    /// Moves the given files (all under the mini apps folder) into one trash entry. Returns nil when none exist.
+    /// Moves the given files (all under Apps/ or Data/) into one trash entry. Returns nil when none exist.
     @discardableResult
     func move(name: String, icon: String = "app.dashed", runtimeID: String? = nil, paths: [URL]) -> TrashedApp? {
-        let root = miniAppsRoot.resolvingSymlinksInPath().path + "/"
-        let sources = paths.filter { manager.fileExists(atPath: $0.path) && $0.resolvingSymlinksInPath().path.hasPrefix(root) }
+        let root = orcRoot.resolvingSymlinksInPath().path + "/"
+        let allowed = [root + "Apps/", root + "Data/"]
+        let sources = paths.filter { url in
+            let path = url.resolvingSymlinksInPath().path
+            return manager.fileExists(atPath: url.path) && allowed.contains { path.hasPrefix($0) }
+        }
         guard !sources.isEmpty else { return nil }
         let id = UUID().uuidString
         let folder = trashRoot.appendingPathComponent(id, isDirectory: true)
@@ -95,11 +100,11 @@ final class AppTrash: ObservableObject {
         guard manager.fileExists(atPath: folder.path) else { throw AppTrashError.missing }
         // Check every destination first so a conflict leaves the entry untouched.
         for item in entry.items {
-            let destination = miniAppsRoot.appendingPathComponent(item.relativePath)
+            let destination = orcRoot.appendingPathComponent(item.relativePath)
             if manager.fileExists(atPath: destination.path) { throw AppTrashError.occupied(destination.lastPathComponent) }
         }
         for item in entry.items {
-            let destination = miniAppsRoot.appendingPathComponent(item.relativePath)
+            let destination = orcRoot.appendingPathComponent(item.relativePath)
             try manager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             try manager.moveItem(at: folder.appendingPathComponent("items/" + item.stored), to: destination)
         }

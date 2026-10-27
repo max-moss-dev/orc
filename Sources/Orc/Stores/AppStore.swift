@@ -8,13 +8,11 @@ import UniformTypeIdentifiers
 final class AppStore: ObservableObject {
     static let shared = AppStore()
     @Published var requestedMiniAppID: UUID?
-    @Published private(set) var miniAppPresentations: [UUID: MiniAppDefinition] = [:]
 
     @Published private(set) var tasks: [PMTask] = []
     @Published private(set) var messages: [ChatMessage] = []
     @Published private(set) var activeApps: [ActiveAppSnapshot] = []
     @Published private(set) var orchestratorMemory: [TaskMemoryEntry] = []
-    @Published private(set) var runtimeMiniApps: [MiniAppDefinition] = []
     @Published private(set) var runtimeWebApps: [MiniAppDefinition] = []
     @Published private(set) var runtimeMiniAppIssues: [RuntimeMiniAppLoadIssue] = []
     @Published private(set) var runtimeMiniAppsStatus: String?
@@ -40,13 +38,12 @@ final class AppStore: ObservableObject {
     private var terminalSessions: [UUID: TerminalSessionRunner] = [:]
     private var terminalSessionSnapshots: [UUID: RuntimeTerminalSessionSnapshot] = [:]
     private var activeAppsTimer: Timer?
-    private var runtimeMiniAppManifestFiles: [String: String] = [:]
     private var runtimeMiniAppsWatcher: DispatchSourceFileSystemObject?
     private var runtimeMiniAppsWatcherDescriptor: Int32 = -1
     private var runtimeMiniAppsReloadWorkItem: DispatchWorkItem?
 
     var runtimeMiniAppsPath: String {
-        miniAppsRootURL.path
+        appsRootURL.path
     }
 
     private init() {
@@ -100,20 +97,21 @@ final class AppStore: ObservableObject {
     }
 
     var allMiniApps: [MiniAppDefinition] {
-        ((settings.miniApps ?? []) + runtimeMiniApps + runtimeWebApps)
-            .map { miniAppPresentations[$0.id] ?? $0 }
+        (settings.miniApps ?? []) + runtimeWebApps
     }
 
     func deleteMiniApp(_ app: MiniAppDefinition) {
         guard app.kind != "chat", app.source != .builtIn else { return }
         if let runtimeID = app.runtimeID { MiniAppBackendService.shared.stop(runtimeID: runtimeID) }
-        var targets = [backendDataDirectory(for: app), miniAppsRootURL.appendingPathComponent("Presentations/" + app.id.uuidString, isDirectory: true)]
+        var targets = [backendDataDirectory(for: app)]
         if let path = app.runtimeFolderPath { targets.append(URL(fileURLWithPath: path, isDirectory: true)) }
-        if let runtimeID = app.runtimeID {
-            targets.append(runtimeMiniAppStateURL(for: runtimeID))
-            if let manifestPath = runtimeMiniAppManifestFiles[runtimeID] { targets.append(URL(fileURLWithPath: manifestPath)) }
-        }
         AppTrash.shared.move(name: app.name, icon: app.icon, runtimeID: app.runtimeID, paths: targets)
+        reloadRuntimeMiniApps(announceInChat: false)
+    }
+
+    /// Sends an app folder that failed to load, and its data folder, to the trash.
+    func trashBrokenApp(_ issue: RuntimeMiniAppLoadIssue) {
+        AppTrash.shared.move(name: issue.folderName, paths: [issue.folderURL, dataDirectoryURL(forFolder: issue.folderName)])
         reloadRuntimeMiniApps(announceInChat: false)
     }
 
@@ -124,16 +122,23 @@ final class AppStore: ObservableObject {
         }
         let target = targetID.flatMap { miniApp(with: $0) }
         if targetID != nil && target == nil { throw ChatMiniAppArtifact.ArtifactError.invalid("The app to update no longer exists.") }
-        let runtimeID = target?.runtimeID ?? "chat-" + UUID().uuidString.lowercased()
+        if target?.source == .builtIn {
+            throw ChatMiniAppArtifact.ArtifactError.invalid("Built-in apps cannot be changed from chat.")
+        }
         let folder: URL
-        if let target, target.source == .builtIn {
-            folder = miniAppsRootURL.appendingPathComponent("Presentations/" + target.id.uuidString, isDirectory: true)
-        } else if let path = target?.runtimeFolderPath {
+        let runtimeID: String
+        if let path = target?.runtimeFolderPath {
             folder = URL(fileURLWithPath: path, isDirectory: true)
-        } else { folder = runtimeWebAppsDirectoryURL.appendingPathComponent(runtimeID, isDirectory: true) }
-        let root = miniAppsRootURL.resolvingSymlinksInPath().path + "/"
+            runtimeID = target?.runtimeID ?? folder.lastPathComponent
+        } else {
+            let folders = (try? FileManager.default.contentsOfDirectory(atPath: appsRootURL.path)) ?? []
+            let taken = Set(folders).union(allMiniApps.compactMap(\.runtimeID)).union(Self.reservedRuntimeIDs)
+            runtimeID = AppFolderName.slug(for: artifact.name, avoiding: taken)
+            folder = appsRootURL.appendingPathComponent(runtimeID, isDirectory: true)
+        }
+        let root = appsRootURL.resolvingSymlinksInPath().path + "/"
         guard folder.resolvingSymlinksInPath().path.hasPrefix(root) else {
-            throw ChatMiniAppArtifact.ArtifactError.invalid("App files must remain inside Orc's miniapps folder.")
+            throw ChatMiniAppArtifact.ArtifactError.invalid("App files must remain inside Orc's Apps folder.")
         }
         let existing = Set(target?.runtimeWebManifest?.permissions ?? [])
         let requested = Set(artifact.permissions ?? [])
@@ -169,7 +174,7 @@ final class AppStore: ObservableObject {
             throw ChatMiniAppArtifact.ArtifactError.invalid("The backend entry file \(backend.entry) is missing. Include it in files.")
         }
         MiniAppBackendService.shared.stop(runtimeID: runtimeID)
-        let backup = miniAppsRootURL.appendingPathComponent("Versions/" + UUID().uuidString, isDirectory: true)
+        let backup = appsRootURL.appendingPathComponent(".backup-" + UUID().uuidString, isDirectory: true)
         let hadOriginal = manager.fileExists(atPath: folder.path)
         if hadOriginal {
             try manager.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -194,33 +199,11 @@ final class AppStore: ObservableObject {
         return installed
     }
 
-    private func loadMiniAppPresentations() {
-        let root = miniAppsRootURL.appendingPathComponent("Presentations", isDirectory: true)
-        let bases = (settings.miniApps ?? []) + runtimeMiniApps + runtimeWebApps
-        var overrides: [UUID: MiniAppDefinition] = [:]
-        for folder in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
-            guard let id = UUID(uuidString: folder.lastPathComponent),
-                  var app = bases.first(where: { $0.id == id }),
-                  let data = try? Data(contentsOf: folder.appendingPathComponent("manifest.json")),
-                  let manifest = try? runtimeJSONDecoder().decode(RuntimeWebAppManifest.self, from: data),
-                  manifest.schemaVersion == 1,
-                  FileManager.default.fileExists(atPath: folder.appendingPathComponent("index.html").path) else { continue }
-            app.name = manifest.name
-            app.details = manifest.details
-            app.icon = manifest.icon
-            app.runtimeID = manifest.id
-            app.runtimeWebManifest = manifest
-            app.runtimeFolderPath = folder.path
-            app.runtimeVersionToken = runtimeFolderVersionToken(at: folder) + String(data.hashValue)
-            overrides[id] = app
-        }
-        miniAppPresentations = overrides
-    }
-
     func miniAppBuilderContext(for app: MiniAppDefinition) -> String {
         var context = "Target app ID: \(app.id.uuidString)\nName: \(app.name)\nKind: \(app.kind)\nDescription: \(app.details)\n"
         if let folder = app.runtimeFolderPath {
             context += "Current app folder: \(folder)\n"
+            context += "App data folder (ORC_APP_DATA, not in git): \(backendDataDirectory(for: app).path)\n"
             let root = URL(fileURLWithPath: folder).resolvingSymlinksInPath()
             let textExtensions: Set<String> = ["html", "css", "js", "mjs", "cjs", "ts", "py", "json", "md", "txt", "svg"]
             let files = (FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])?.allObjects as? [URL] ?? [])
@@ -237,7 +220,7 @@ final class AppStore: ObservableObject {
             }
             context += AppVersionControl.shared.promptSummary(for: app)
         } else {
-            context += "Built-in native app. You CAN redesign it by emitting an update artifact for this ID. Orc installs a web presentation over its existing native services, keeping identity and data. No Swift rebuild or user-provided source is required.\n"
+            context += "Built-in native app without source files; it cannot be changed from chat.\n"
         }
         return context
     }
@@ -386,111 +369,14 @@ final class AppStore: ObservableObject {
     func reloadRuntimeMiniApps(announceInChat: Bool = true) {
         ensureMiniAppDirectories()
 
-        let reservedIDs: Set<String> = ["chat"]
+        let reservedIDs = Self.reservedRuntimeIDs
 
-        var loadedApps: [MiniAppDefinition] = []
         var loadedWebApps: [MiniAppDefinition] = []
         var issues: [RuntimeMiniAppLoadIssue] = []
         var seenIDs = Set<String>()
-        var manifestFilesByRuntimeID: [String: String] = [:]
-
-        let manifestFiles = (try? FileManager.default.contentsOfDirectory(
-            at: runtimeMiniAppsDirectoryURL,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ))?
-            .filter { $0.pathExtension.lowercased() == "json" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
-
-        for fileURL in manifestFiles {
-            do {
-                let data = try Data(contentsOf: fileURL)
-                let manifest = try runtimeJSONDecoder().decode(RuntimeMiniAppManifest.self, from: data)
-                let runtimeID = manifest.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-                guard manifest.schemaVersion == 1 else {
-                    issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: fileURL.lastPathComponent,
-                        message: "Unsupported schemaVersion \(manifest.schemaVersion)."
-                    ))
-                    continue
-                }
-
-                guard !runtimeID.isEmpty else {
-                    issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: fileURL.lastPathComponent,
-                        message: "Manifest id must not be empty."
-                    ))
-                    continue
-                }
-
-                guard !reservedIDs.contains(runtimeID) else {
-                    issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: fileURL.lastPathComponent,
-                        message: "Runtime app id '\(runtimeID)' conflicts with a built-in app."
-                    ))
-                    continue
-                }
-
-                guard seenIDs.insert(runtimeID).inserted else {
-                    issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: fileURL.lastPathComponent,
-                        message: "Duplicate runtime app id '\(runtimeID)'."
-                    ))
-                    continue
-                }
-
-                guard !manifest.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: fileURL.lastPathComponent,
-                        message: "Manifest name must not be empty."
-                    ))
-                    continue
-                }
-
-                guard !manifest.blocks.isEmpty else {
-                    issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: fileURL.lastPathComponent,
-                        message: "Manifest must define at least one block."
-                    ))
-                    continue
-                }
-
-                guard runtimeManifestHasRenderableContent(manifest.blocks) else {
-                    issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: fileURL.lastPathComponent,
-                        message: "Manifest must contain at least one non-container block."
-                    ))
-                    continue
-                }
-
-                let worker = manifest.worker ?? settings.taskWorker ?? settings.preferredWorker
-                manifestFilesByRuntimeID[runtimeID] = fileURL.path
-                loadedApps.append(MiniAppDefinition(
-                    id: Self.runtimeMiniAppUUID(for: runtimeID),
-                    kind: manifest.kind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "runtime" : manifest.kind,
-                    name: manifest.name,
-                    details: manifest.details,
-                    source: .runtime,
-                    icon: manifest.icon,
-                    promptTemplate: "",
-                    worker: worker,
-                    model: manifest.model ?? defaultTaskModel(for: worker),
-                    provider: manifest.provider ?? defaultTaskProvider(for: worker),
-                    projectPath: manifest.projectPath,
-                    runtimeID: runtimeID,
-                    runtimeManifest: manifest
-                ))
-            } catch {
-                issues.append(RuntimeMiniAppLoadIssue(
-                    fileName: fileURL.lastPathComponent,
-                    message: error.localizedDescription
-                ))
-            }
-        }
 
         let webAppFolders = (try? FileManager.default.contentsOfDirectory(
-            at: runtimeWebAppsDirectoryURL,
+            at: appsRootURL,
             includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ))?
@@ -504,8 +390,9 @@ final class AppStore: ObservableObject {
             do {
                 guard FileManager.default.fileExists(atPath: manifestURL.path) else {
                     issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: folderURL.lastPathComponent,
-                        message: "Missing manifest.json"
+                        folderName: folderURL.lastPathComponent,
+                        message: "Missing manifest.json",
+                        folderURL: folderURL
                     ))
                     continue
                 }
@@ -518,48 +405,54 @@ final class AppStore: ObservableObject {
 
                 guard manifest.schemaVersion == 1 else {
                     issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: folderURL.lastPathComponent,
-                        message: "Unsupported web app schemaVersion \(manifest.schemaVersion)."
+                        folderName: folderURL.lastPathComponent,
+                        message: "Unsupported web app schemaVersion \(manifest.schemaVersion).",
+                        folderURL: folderURL
                     ))
                     continue
                 }
 
                 guard !runtimeID.isEmpty else {
                     issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: folderURL.lastPathComponent,
-                        message: "Web app manifest id must not be empty."
+                        folderName: folderURL.lastPathComponent,
+                        message: "Web app manifest id must not be empty.",
+                        folderURL: folderURL
                     ))
                     continue
                 }
 
                 guard !reservedIDs.contains(runtimeID) else {
                     issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: folderURL.lastPathComponent,
-                        message: "Web runtime app id '\(runtimeID)' conflicts with a built-in app."
+                        folderName: folderURL.lastPathComponent,
+                        message: "Web runtime app id '\(runtimeID)' conflicts with a built-in app.",
+                        folderURL: folderURL
                     ))
                     continue
                 }
 
                 guard seenIDs.insert(runtimeID).inserted else {
                     issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: folderURL.lastPathComponent,
-                        message: "Duplicate dynamic app id '\(runtimeID)'."
+                        folderName: folderURL.lastPathComponent,
+                        message: "Duplicate dynamic app id '\(runtimeID)'.",
+                        folderURL: folderURL
                     ))
                     continue
                 }
 
                 guard !manifest.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: folderURL.lastPathComponent,
-                        message: "Web app manifest name must not be empty."
+                        folderName: folderURL.lastPathComponent,
+                        message: "Web app manifest name must not be empty.",
+                        folderURL: folderURL
                     ))
                     continue
                 }
 
                 guard FileManager.default.fileExists(atPath: entryURL.path) else {
                     issues.append(RuntimeMiniAppLoadIssue(
-                        fileName: folderURL.lastPathComponent,
-                        message: "Missing entry file '\(entryURL.lastPathComponent)'."
+                        folderName: folderURL.lastPathComponent,
+                        message: "Missing entry file '\(entryURL.lastPathComponent)'.",
+                        folderURL: folderURL
                     ))
                     continue
                 }
@@ -583,22 +476,16 @@ final class AppStore: ObservableObject {
                 ))
             } catch {
                 issues.append(RuntimeMiniAppLoadIssue(
-                    fileName: folderURL.lastPathComponent,
-                    message: error.localizedDescription
+                    folderName: folderURL.lastPathComponent,
+                    message: error.localizedDescription,
+                    folderURL: folderURL
                 ))
             }
         }
 
-        runtimeMiniApps = loadedApps
         runtimeWebApps = loadedWebApps
-        loadMiniAppPresentations()
         runtimeMiniAppIssues = issues
-        runtimeMiniAppManifestFiles = manifestFilesByRuntimeID
-        runtimeMiniAppsStatus = runtimeMiniAppsSummary(
-            declarativeAppsCount: loadedApps.count,
-            webAppsCount: loadedWebApps.count,
-            issuesCount: issues.count
-        )
+        runtimeMiniAppsStatus = runtimeMiniAppsSummary(appsCount: loadedWebApps.count, issuesCount: issues.count)
 
         if announceInChat, let runtimeMiniAppsStatus {
             messages.append(ChatMessage(role: .system, text: runtimeMiniAppsStatus))
@@ -608,7 +495,7 @@ final class AppStore: ObservableObject {
 
     func openRuntimeMiniAppsFolder() {
         ensureMiniAppDirectories()
-        NSWorkspace.shared.open(miniAppsRootURL)
+        NSWorkspace.shared.open(appsRootURL)
     }
 
     func performRuntimeWebBridgeCall(
@@ -871,107 +758,24 @@ final class AppStore: ObservableObject {
         )
     }
 
-    func loadRuntimeMiniAppState(for miniApp: MiniAppDefinition) -> [String: String] {
-        guard let runtimeID = miniApp.runtimeID else { return [:] }
-        let url = runtimeMiniAppStateURL(for: runtimeID)
-        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
-
-        do {
-            let data = try Data(contentsOf: url)
-            return try runtimeJSONDecoder().decode([String: String].self, from: data)
-        } catch {
-            return [:]
-        }
+    private func appStateURL(for miniApp: MiniAppDefinition) -> URL? {
+        guard miniApp.runtimeFolderPath != nil else { return nil }
+        return backendDataDirectory(for: miniApp).appendingPathComponent("state.json")
     }
 
-    func saveRuntimeMiniAppState(_ state: [String: String], for miniApp: MiniAppDefinition) {
-        guard let runtimeID = miniApp.runtimeID else { return }
-        let url = runtimeMiniAppStateURL(for: runtimeID)
-        do {
-            try FileManager.default.createDirectory(
-                at: runtimeMiniAppStateDirectoryURL,
-                withIntermediateDirectories: true
-            )
-            let data = try runtimeJSONEncoder().encode(state)
-            try data.write(to: url, options: [.atomic])
-        } catch {
-            messages.append(ChatMessage(role: .system, text: "Could not save runtime app state: \(error.localizedDescription)"))
-            persist()
-        }
+    private func loadRuntimeMiniAppState(for miniApp: MiniAppDefinition) -> [String: String] {
+        guard let url = appStateURL(for: miniApp), let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? runtimeJSONDecoder().decode([String: String].self, from: data)) ?? [:]
     }
 
-    func performRuntimeMiniAppAction(
-        _ action: RuntimeMiniAppAction,
-        for miniApp: MiniAppDefinition,
-        values: [String: String]
-    ) {
-        let rendered = renderRuntimeTemplate(action.template, values: values, miniApp: miniApp)
-
-        switch action.type {
-        case .copyToClipboard:
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(rendered, forType: .string)
-            messages.append(ChatMessage(role: .assistant, text: "Copied from \(miniApp.name)."))
+    private func saveRuntimeMiniAppState(_ state: [String: String], for miniApp: MiniAppDefinition) {
+        guard let url = appStateURL(for: miniApp) else { return }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try runtimeJSONEncoder().encode(state).write(to: url, options: [.atomic])
+        } catch {
+            messages.append(ChatMessage(role: .system, text: "Could not save app state: \(error.localizedDescription)"))
             persist()
-        case .submitTask:
-            let taskText = rendered.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !taskText.isEmpty else {
-                messages.append(ChatMessage(role: .assistant, text: "\(miniApp.name) has nothing to send yet."))
-                persist()
-                return
-            }
-            createDirectTask(
-                taskText,
-                projectPath: miniApp.projectPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : miniApp.projectPath,
-                worker: miniApp.worker,
-                model: miniApp.model,
-                provider: miniApp.provider,
-                recordUserMessage: false
-            )
-        case .openURL:
-            guard let url = URL(string: rendered), !rendered.isEmpty else {
-                messages.append(ChatMessage(role: .assistant, text: "\(miniApp.name) produced an invalid URL."))
-                persist()
-                return
-            }
-            NSWorkspace.shared.open(url)
-        case .openApp:
-            let appName = rendered.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !appName.isEmpty else {
-                messages.append(ChatMessage(role: .assistant, text: "\(miniApp.name) needs an app name first."))
-                persist()
-                return
-            }
-            if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appName) {
-                let configuration = NSWorkspace.OpenConfiguration()
-                configuration.activates = true
-                NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { _, error in
-                    if let error {
-                        Task { @MainActor in
-                            self.messages.append(ChatMessage(role: .assistant, text: "Could not open \(appName): \(error.localizedDescription)"))
-                            self.persist()
-                        }
-                    }
-                }
-            } else {
-                NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/Applications/\(appName).app"), configuration: .init()) { _, error in
-                    if let error {
-                        Task { @MainActor in
-                            self.messages.append(ChatMessage(role: .assistant, text: "Could not open \(appName): \(error.localizedDescription)"))
-                            self.persist()
-                        }
-                    }
-                }
-            }
-        case .revealPath:
-            let path = rendered.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !path.isEmpty else {
-                messages.append(ChatMessage(role: .assistant, text: "\(miniApp.name) has no path to reveal."))
-                persist()
-                return
-            }
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         }
     }
 
@@ -1637,61 +1441,44 @@ final class AppStore: ObservableObject {
         return rendered
     }
 
-    func workerGuide(for miniApp: MiniAppDefinition) -> String {
-        if miniApp.runtimeManifest != nil {
-            return runtimeMiniAppsWorkerContract(for: miniApp)
-        }
+    static let reservedRuntimeIDs: Set<String> = ["chat"]
 
-        return """
-        Prompt mini app contract
-        - This mini app creates a worker task from its prompt template.
-        - Use {{input}} in the template where composer text should be inserted.
-        - Keep side effects explicit in the prompt so the worker knows what to change.
-        """
+    private var orcFolderURL: URL {
+        persistence.stateURL.deletingLastPathComponent()
     }
 
-
-    private var miniAppsRootURL: URL {
-        persistence.stateURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("MiniApps", isDirectory: true)
+    /// Apps/<folder>: one git repo per app.
+    var appsRootURL: URL {
+        orcFolderURL.appendingPathComponent("Apps", isDirectory: true)
     }
 
-    private var runtimeMiniAppsDirectoryURL: URL {
-        miniAppsRootURL.appendingPathComponent("Runtime", isDirectory: true)
+    /// Data/<folder>: runtime data of an app (ORC_APP_DATA), never in git.
+    private var dataRootURL: URL {
+        orcFolderURL.appendingPathComponent("Data", isDirectory: true)
     }
 
-    private var runtimeWebAppsDirectoryURL: URL {
-        miniAppsRootURL.appendingPathComponent("Web", isDirectory: true)
+    private func dataDirectoryURL(forFolder folder: String) -> URL {
+        dataRootURL.appendingPathComponent(folder, isDirectory: true)
     }
 
     func backendDataDirectory(for app: MiniAppDefinition) -> URL {
-        runtimeMiniAppStateDirectoryURL.appendingPathComponent("Backends/" + (app.runtimeID ?? app.id.uuidString), isDirectory: true)
-    }
-
-    private var runtimeMiniAppStateDirectoryURL: URL {
-        miniAppsRootURL.appendingPathComponent("RuntimeState", isDirectory: true)
+        let folder = app.runtimeFolderPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? app.runtimeID ?? app.id.uuidString
+        return dataDirectoryURL(forFolder: folder)
     }
 
     private func ensureMiniAppDirectories() {
         do {
-            try FileManager.default.createDirectory(at: runtimeMiniAppsDirectoryURL, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: runtimeWebAppsDirectoryURL, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: runtimeMiniAppStateDirectoryURL, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: appsRootURL, withIntermediateDirectories: true)
         } catch {
-            NSLog("Failed to create Orc mini app directories: \(error.localizedDescription)")
+            NSLog("Failed to create Orc apps directory: \(error.localizedDescription)")
         }
-    }
-
-    private func runtimeMiniAppStateURL(for runtimeID: String) -> URL {
-        runtimeMiniAppStateDirectoryURL.appendingPathComponent("\(runtimeID).json")
     }
 
     private func startRuntimeMiniAppsWatcher() {
         stopRuntimeMiniAppsWatcher()
         ensureMiniAppDirectories()
 
-        let descriptor = open(runtimeMiniAppsDirectoryURL.path, O_EVTONLY)
+        let descriptor = open(appsRootURL.path, O_EVTONLY)
         guard descriptor >= 0 else {
             NSLog("Failed to watch Orc runtime mini app directory")
             return
@@ -1737,11 +1524,6 @@ final class AppStore: ObservableObject {
 
         runtimeMiniAppsReloadWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: workItem)
-    }
-
-    private func runtimeMiniAppManifestPath(for miniApp: MiniAppDefinition) -> String? {
-        guard let runtimeID = miniApp.runtimeID else { return nil }
-        return runtimeMiniAppManifestFiles[runtimeID]
     }
 
     private func ensureRuntimeWebPermission(
@@ -1934,53 +1716,6 @@ final class AppStore: ObservableObject {
         return snapshot
     }
 
-    private func runtimeMiniAppsWorkerContract(for miniApp: MiniAppDefinition? = nil) -> String {
-        let specificPath = miniApp.flatMap(runtimeMiniAppManifestPath(for:))
-        let specificID = miniApp?.runtimeID ?? "<runtime-app-id>"
-        return """
-        Runtime mini app contract
-        - Dynamic apps root lives in: \(runtimeMiniAppsPath)
-        - Declarative manifests live in: \(runtimeMiniAppsDirectoryURL.path)
-        - Web runtime app folders live in: \(runtimeWebAppsDirectoryURL.path)
-        - Orc auto-reloads valid manifest changes from that folder without rebuild/relaunch.
-        - To update an existing runtime app, edit its existing JSON file in place instead of creating a duplicate id.
-        - Existing app id: \(specificID)
-        - Existing manifest path: \(specificPath ?? "Create or update a .json file inside the runtime folder.")
-        - Use JSON with schemaVersion=1.
-        - Supported block types: stack, group, divider, text, input, textarea, button.
-        - Supported action types: submitTask, copyToClipboard, openURL, openApp, revealPath.
-        - Keep ids stable. Do not reuse a built-in app id.
-        - If the app only needs forms/buttons/simple state, prefer runtime manifest editing over native Swift changes.
-        - Use native Swift mini apps only when the runtime schema is clearly insufficient.
-        """
-    }
-
-    private func runtimeWebAppsWorkerContract() -> String {
-        """
-        Runtime web app contract
-        - Web runtime app folders live in: \(runtimeWebAppsDirectoryURL.path)
-        - Each app is a folder with manifest.json plus index.html/main.js/styles.css/assets as needed.
-        - Orc hosts the app inside WKWebView.
-        - First bridge methods available from JS are: createTask, listTasks, getTask, appendTask, copyToClipboard, openURL, reloadApps, runTerminalCommand, startTerminalSession, listTerminalSessions, readTerminalSession, sendTerminalInput, stopTerminalSession.
-        - Permissions must be declared in manifest.json under permissions, including terminal for shell access.
-        - Prefer web runtime for rich UI, preview, canvas, streaming, or complex interactions.
-        - Prefer declarative runtime only for simple forms and small utility tools.
-        """
-    }
-
-    private func renderRuntimeTemplate(
-        _ template: String,
-        values: [String: String],
-        miniApp: MiniAppDefinition
-    ) -> String {
-        var rendered = template
-        for (key, value) in values {
-            rendered = rendered.replacingOccurrences(of: "{{\(key)}}", with: value)
-        }
-        rendered = rendered.replacingOccurrences(of: "{{appName}}", with: miniApp.name)
-        return rendered
-    }
-
     private func runtimeJSONDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -1994,29 +1729,12 @@ final class AppStore: ObservableObject {
         return encoder
     }
 
-    private func runtimeMiniAppsSummary(declarativeAppsCount: Int, webAppsCount: Int, issuesCount: Int) -> String {
-        let total = declarativeAppsCount + webAppsCount
-        let summary = "Reloaded \(total) dynamic app\(total == 1 ? "" : "s") (\(declarativeAppsCount) declarative, \(webAppsCount) web)."
+    private func runtimeMiniAppsSummary(appsCount: Int, issuesCount: Int) -> String {
+        let summary = "Reloaded \(appsCount) app\(appsCount == 1 ? "" : "s")."
         if issuesCount > 0 {
             return "\(summary) Found \(issuesCount) issue\(issuesCount == 1 ? "" : "s")."
         }
         return summary
-    }
-
-    private func runtimeManifestHasRenderableContent(_ blocks: [RuntimeMiniAppBlock]) -> Bool {
-        for block in blocks {
-            switch block.type {
-            case .stack, .group:
-                if runtimeManifestHasRenderableContent(block.blocks) {
-                    return true
-                }
-            case .divider:
-                continue
-            case .text, .input, .textarea, .button:
-                return true
-            }
-        }
-        return false
     }
 
     private func runtimeFolderVersionToken(at folderURL: URL) -> String {

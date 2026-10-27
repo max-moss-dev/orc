@@ -65,7 +65,16 @@ struct SettingsView: View {
                             Button("Reload Apps") { store.reloadRuntimeMiniApps(announceInChat: false) }
                         }
                         ForEach(store.runtimeMiniAppIssues) { issue in
-                            Text("\(issue.fileName): \(issue.message)").font(.caption).foregroundStyle(.secondary)
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(issue.folderName)
+                                    Text(issue.message).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([issue.folderURL]) }
+                                Button("Move to Trash", role: .destructive) { store.trashBrokenApp(issue) }
+                            }
                         }
                     }.padding(8)
                 }

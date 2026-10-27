@@ -232,171 +232,12 @@ struct SemanticVersion: Comparable, Equatable, Sendable {
     static func < (lhs: SemanticVersion, rhs: SemanticVersion) -> Bool { lhs.parts.lexicographicallyPrecedes(rhs.parts) }
 }
 
-enum RuntimeMiniAppBlockType: String, Codable, Equatable, CaseIterable, Sendable {
-    case stack
-    case group
-    case divider
-    case text
-    case input
-    case textarea
-    case button
-}
-
-enum RuntimeMiniAppAxis: String, Codable, Equatable, CaseIterable, Sendable {
-    case vertical
-    case horizontal
-}
-
-enum RuntimeMiniAppActionType: String, Codable, Equatable, CaseIterable, Sendable {
-    case submitTask
-    case copyToClipboard
-    case openURL
-    case openApp
-    case revealPath
-}
-
-struct RuntimeMiniAppAction: Codable, Equatable, Sendable {
-    var type: RuntimeMiniAppActionType
-    var template: String
-
-    init(type: RuntimeMiniAppActionType, template: String = "") {
-        self.type = type
-        self.template = template
-    }
-}
-
-struct RuntimeMiniAppBlock: Identifiable, Codable, Equatable, Sendable {
-    var id: String
-    var type: RuntimeMiniAppBlockType
-    var layout: RuntimeMiniAppAxis
-    var title: String
-    var text: String
-    var placeholder: String
-    var key: String
-    var action: RuntimeMiniAppAction?
-    var blocks: [RuntimeMiniAppBlock]
-
-    init(
-        id: String,
-        type: RuntimeMiniAppBlockType,
-        layout: RuntimeMiniAppAxis = .vertical,
-        title: String = "",
-        text: String = "",
-        placeholder: String = "",
-        key: String = "",
-        action: RuntimeMiniAppAction? = nil,
-        blocks: [RuntimeMiniAppBlock] = []
-    ) {
-        self.id = id
-        self.type = type
-        self.layout = layout
-        self.title = title
-        self.text = text
-        self.placeholder = placeholder
-        self.key = key
-        self.action = action
-        self.blocks = blocks
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case type
-        case layout
-        case title
-        case text
-        case placeholder
-        case key
-        case action
-        case blocks
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        type = try container.decode(RuntimeMiniAppBlockType.self, forKey: .type)
-        layout = try container.decodeIfPresent(RuntimeMiniAppAxis.self, forKey: .layout) ?? .vertical
-        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
-        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
-        placeholder = try container.decodeIfPresent(String.self, forKey: .placeholder) ?? ""
-        key = try container.decodeIfPresent(String.self, forKey: .key) ?? ""
-        action = try container.decodeIfPresent(RuntimeMiniAppAction.self, forKey: .action)
-        blocks = try container.decodeIfPresent([RuntimeMiniAppBlock].self, forKey: .blocks) ?? []
-    }
-}
-
-struct RuntimeMiniAppManifest: Codable, Equatable, Sendable {
-    var schemaVersion: Int
-    var id: String
-    var kind: String
-    var name: String
-    var details: String
-    var icon: String
-    var projectPath: String
-    var worker: WorkerKind?
-    var model: String?
-    var provider: String?
-    var blocks: [RuntimeMiniAppBlock]
-
-    init(
-        schemaVersion: Int = 1,
-        id: String,
-        kind: String = "runtime",
-        name: String,
-        details: String = "",
-        icon: String = "sparkles",
-        projectPath: String = "",
-        worker: WorkerKind? = nil,
-        model: String? = nil,
-        provider: String? = nil,
-        blocks: [RuntimeMiniAppBlock]
-    ) {
-        self.schemaVersion = schemaVersion
-        self.id = id
-        self.kind = kind
-        self.name = name
-        self.details = details
-        self.icon = icon
-        self.projectPath = projectPath
-        self.worker = worker
-        self.model = model
-        self.provider = provider
-        self.blocks = blocks
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case schemaVersion
-        case id
-        case kind
-        case name
-        case details
-        case icon
-        case projectPath
-        case worker
-        case model
-        case provider
-        case blocks
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
-        id = try container.decode(String.self, forKey: .id)
-        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "runtime"
-        name = try container.decode(String.self, forKey: .name)
-        details = try container.decodeIfPresent(String.self, forKey: .details) ?? ""
-        icon = try container.decodeIfPresent(String.self, forKey: .icon) ?? "sparkles"
-        projectPath = try container.decodeIfPresent(String.self, forKey: .projectPath) ?? ""
-        worker = try container.decodeIfPresent(WorkerKind.self, forKey: .worker)
-        model = try container.decodeIfPresent(String.self, forKey: .model)
-        provider = try container.decodeIfPresent(String.self, forKey: .provider)
-        blocks = try container.decodeIfPresent([RuntimeMiniAppBlock].self, forKey: .blocks) ?? []
-    }
-}
-
 struct RuntimeMiniAppLoadIssue: Identifiable, Equatable, Sendable {
     let id = UUID()
-    var fileName: String
+    /// Name of the app folder under Apps/ that failed to load.
+    var folderName: String
     var message: String
+    var folderURL: URL
 }
 
 enum WorkerKind: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -606,7 +447,6 @@ struct MiniAppDefinition: Identifiable, Codable, Equatable, Sendable {
     var provider: String
     var projectPath: String
     var runtimeID: String?
-    var runtimeManifest: RuntimeMiniAppManifest?
     var runtimeWebManifest: RuntimeWebAppManifest?
     var runtimeFolderPath: String?
     var runtimeVersionToken: String?
@@ -624,7 +464,6 @@ struct MiniAppDefinition: Identifiable, Codable, Equatable, Sendable {
         provider: String = "",
         projectPath: String = "",
         runtimeID: String? = nil,
-        runtimeManifest: RuntimeMiniAppManifest? = nil,
         runtimeWebManifest: RuntimeWebAppManifest? = nil,
         runtimeFolderPath: String? = nil,
         runtimeVersionToken: String? = nil
@@ -641,7 +480,6 @@ struct MiniAppDefinition: Identifiable, Codable, Equatable, Sendable {
         self.provider = provider
         self.projectPath = projectPath
         self.runtimeID = runtimeID
-        self.runtimeManifest = runtimeManifest
         self.runtimeWebManifest = runtimeWebManifest
         self.runtimeFolderPath = runtimeFolderPath
         self.runtimeVersionToken = runtimeVersionToken
@@ -660,7 +498,6 @@ struct MiniAppDefinition: Identifiable, Codable, Equatable, Sendable {
         case provider
         case projectPath
         case runtimeID
-        case runtimeManifest
         case runtimeWebManifest
         case runtimeFolderPath
         case runtimeVersionToken
@@ -680,7 +517,6 @@ struct MiniAppDefinition: Identifiable, Codable, Equatable, Sendable {
         provider = try container.decode(String.self, forKey: .provider)
         projectPath = try container.decode(String.self, forKey: .projectPath)
         runtimeID = try container.decodeIfPresent(String.self, forKey: .runtimeID)
-        runtimeManifest = try container.decodeIfPresent(RuntimeMiniAppManifest.self, forKey: .runtimeManifest)
         runtimeWebManifest = try container.decodeIfPresent(RuntimeWebAppManifest.self, forKey: .runtimeWebManifest)
         runtimeFolderPath = try container.decodeIfPresent(String.self, forKey: .runtimeFolderPath)
         runtimeVersionToken = try container.decodeIfPresent(String.self, forKey: .runtimeVersionToken)

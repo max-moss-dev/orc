@@ -444,11 +444,6 @@ private struct MiniAppContent: View {
     private func appContent(_ miniApp: MiniAppDefinition) -> some View {
         if miniApp.runtimeWebManifest != nil {
             RuntimeWebAppHostView(store: store, miniApp: miniApp)
-        } else if miniApp.runtimeManifest != nil {
-            ScrollView {
-                RuntimeMiniAppHostView(store: store, miniApp: miniApp)
-                    .padding(12)
-            }
         } else {
         switch miniApp.kind {
         case "chat":
