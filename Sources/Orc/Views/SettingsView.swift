@@ -61,9 +61,6 @@ struct SettingsView: View {
                             Button("Open Apps Folder") { store.openRuntimeMiniAppsFolder() }
                             Button("Reload Apps") { store.reloadRuntimeMiniApps(announceInChat: false) }
                         }
-                        if !store.deletedMiniAppIDs.isEmpty {
-                            Button("Restore Deleted Apps (\(store.deletedMiniAppIDs.count))") { store.restoreDeletedMiniApps() }
-                        }
                         ForEach(store.runtimeMiniAppIssues) { issue in
                             Text("\(issue.fileName): \(issue.message)").font(.caption).foregroundStyle(.secondary)
                         }

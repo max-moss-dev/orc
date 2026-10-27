@@ -1,1 +1,0 @@
-{"schemaVersion": 1, "id": "memory-monitor", "kind": "runtimeWeb", "name": "System", "details": "Only apps and Docker data over 3 GB, with stop and cleanup actions.", "icon": "gauge.with.dots.needle.67percent", "projectPath": "", "entry": "index.html", "permissions": ["activeAppsRead", "activeAppsControl", "storageRead", "containerTools"]}

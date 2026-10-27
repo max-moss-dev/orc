@@ -1,9 +1,7 @@
 import AppKit
-import AVFoundation
 import CryptoKit
 import Darwin
 import Foundation
-import ImageIO
 import UniformTypeIdentifiers
 
 @MainActor
@@ -11,24 +9,11 @@ final class AppStore: ObservableObject {
     static let shared = AppStore()
     @Published var requestedMiniAppID: UUID?
     @Published private(set) var miniAppPresentations: [UUID: MiniAppDefinition] = [:]
-    @Published private(set) var deletedMiniAppIDs: Set<UUID> = Set(
-        (UserDefaults.standard.stringArray(forKey: "OrcDeletedMiniApps") ?? []).compactMap(UUID.init(uuidString:))
-    )
 
     @Published private(set) var tasks: [PMTask] = []
     @Published private(set) var messages: [ChatMessage] = []
-    @Published private(set) var clipboardHistory: [ClipboardHistoryItem] = []
     @Published private(set) var activeApps: [ActiveAppSnapshot] = []
-    @Published private(set) var activeAppsStatus: String?
-    @Published private(set) var musicTracks: [MusicTrack] = []
     @Published private(set) var orchestratorMemory: [TaskMemoryEntry] = []
-    @Published private(set) var currentMusicTrackID: UUID?
-    @Published private(set) var isMusicPlaying = false
-    @Published private(set) var isMusicDownloading = false
-    @Published private(set) var musicDownloadStatus: String?
-    @Published private(set) var imageMinifierStatus: String?
-    @Published private(set) var isVideoDownloading = false
-    @Published private(set) var videoDownloadStatus: String?
     @Published private(set) var runtimeMiniApps: [MiniAppDefinition] = []
     @Published private(set) var runtimeWebApps: [MiniAppDefinition] = []
     @Published private(set) var runtimeMiniAppIssues: [RuntimeMiniAppLoadIssue] = []
@@ -54,42 +39,11 @@ final class AppStore: ObservableObject {
     private var chatReplySessions: [UUID: ChatReplySession] = [:]
     private var terminalSessions: [UUID: TerminalSessionRunner] = [:]
     private var terminalSessionSnapshots: [UUID: RuntimeTerminalSessionSnapshot] = [:]
-    private var clipboardTimer: Timer?
     private var activeAppsTimer: Timer?
-    private var musicLibraryTimer: Timer?
-    private var pasteboardChangeCount = NSPasteboard.general.changeCount
-    private var audioPlayer: AVAudioPlayer?
-    private var musicDownloadProcess: Process?
-    private var videoDownloadProcess: Process?
-    private var pendingMusicPlaybackTitles: [String] = []
     private var runtimeMiniAppManifestFiles: [String: String] = [:]
     private var runtimeMiniAppsWatcher: DispatchSourceFileSystemObject?
     private var runtimeMiniAppsWatcherDescriptor: Int32 = -1
     private var runtimeMiniAppsReloadWorkItem: DispatchWorkItem?
-
-    var musicLibraryPath: String {
-        musicLibraryURL.path
-    }
-
-    var musicSourcesPath: String {
-        musicSourcesURL.path
-    }
-
-    var imageMinifierOutputPath: String {
-        imageMinifierOutputURL.path
-    }
-
-    var videoDownloadsPath: String {
-        videoDownloadsURL.path
-    }
-
-    var clipboardHistoryExportPath: String {
-        clipboardHistoryExportURL.path
-    }
-
-    var orcSourcePath: String {
-        resolveOrcSourceURL()?.path ?? FileManager.default.currentDirectoryPath
-    }
 
     var runtimeMiniAppsPath: String {
         miniAppsRootURL.path
@@ -109,8 +63,6 @@ final class AppStore: ObservableObject {
                 return recovered
             }
             messages = state.messages
-            clipboardHistory = state.clipboardHistory ?? []
-            musicTracks = state.musicTracks ?? []
             orchestratorMemory = state.orchestratorMemory ?? state.tasks.map(TaskMemoryEntry.init)
             loadedSettings = state.settings
         } else {
@@ -125,13 +77,11 @@ final class AppStore: ObservableObject {
         let normalizedSettings = loadedSettings.normalized
         settings = normalizedSettings
         cliStatus = cliProbe.check(settings: normalizedSettings)
+        trashRemovedMiniAppLeftovers()
         ensureMiniAppDirectories()
         pruneLegacyVersionBackups()
         reloadRuntimeMiniApps(announceInChat: false)
         startRuntimeMiniAppsWatcher()
-        ensureBundledMusicSources()
-        refreshMusicLibraryFromDisk()
-        exportClipboardHistoryForWorkers()
     }
 
     var activeTasks: [PMTask] {
@@ -153,17 +103,68 @@ final class AppStore: ObservableObject {
     var allMiniApps: [MiniAppDefinition] {
         ((settings.miniApps ?? []) + runtimeMiniApps + runtimeWebApps)
             .map { miniAppPresentations[$0.id] ?? $0 }
-            .filter { !deletedMiniAppIDs.contains($0.id) }
     }
 
     func deleteMiniApp(_ app: MiniAppDefinition) {
+        guard app.kind != "chat", app.source != .builtIn else { return }
+        let manager = FileManager.default
         if let runtimeID = app.runtimeID { MiniAppBackendService.shared.stop(runtimeID: runtimeID) }
-        deletedMiniAppIDs.insert(app.id)
-        UserDefaults.standard.set(deletedMiniAppIDs.map(\.uuidString), forKey: "OrcDeletedMiniApps")
+        var targets = [backendDataDirectory(for: app), miniAppsRootURL.appendingPathComponent("Presentations/" + app.id.uuidString, isDirectory: true)]
+        if let path = app.runtimeFolderPath { targets.append(URL(fileURLWithPath: path, isDirectory: true)) }
+        if let runtimeID = app.runtimeID {
+            targets.append(runtimeMiniAppStateURL(for: runtimeID))
+            if let manifestPath = runtimeMiniAppManifestFiles[runtimeID] { targets.append(URL(fileURLWithPath: manifestPath)) }
+        }
+        let root = miniAppsRootURL.resolvingSymlinksInPath().path + "/"
+        for url in targets where manager.fileExists(atPath: url.path) && url.resolvingSymlinksInPath().path.hasPrefix(root) {
+            do { try manager.trashItem(at: url, resultingItemURL: nil) }
+            catch { NSLog("Failed to move \(url.lastPathComponent) to the Trash: \(error.localizedDescription)") }
+        }
+        reloadRuntimeMiniApps(announceInChat: false)
     }
 
-    func restoreDeletedMiniApps() {
-        deletedMiniAppIDs.removeAll()
+    /// Moves whatever the removed built-in, starter and bundled apps left behind to the Trash. Idempotent, runs every launch.
+    /// Chat-created app folders are only swept once (they are user content from here on).
+    private func trashRemovedMiniAppLeftovers() {
+        let manager = FileManager.default
+        let root = miniAppsRootURL
+        let removedIDs = [
+            "bridge-demo-web-runtime", "bridge-console-web-runtime", "bridge-terminal-web-runtime", "backend-demo-runtime",
+            "builtin-active-apps-runtime", "builtin-clipboard-history-runtime", "builtin-image-minifier-runtime",
+            "builtin-music-runtime", "builtin-video-downloader-runtime", "mcp-manager-runtime", "skills-manager-runtime",
+            "youtube-track-finder-runtime", "memory-monitor", "storage-monitor"
+        ]
+        let sweptKey = "OrcLegacyChatAppsTrashed"
+        var ids = removedIDs
+        var extra: [URL] = []
+        if !UserDefaults.standard.bool(forKey: sweptKey) {
+            let webFolders = (try? manager.contentsOfDirectory(at: root.appendingPathComponent("Web"), includingPropertiesForKeys: nil)) ?? []
+            ids += webFolders.map(\.lastPathComponent).filter { $0.hasPrefix("chat-") }
+            extra.append(root.appendingPathComponent("Web/_shared"))
+        }
+        let builtInIDs = [
+            "4F8F9B6A-7B4F-4D5D-9A54-0A07F54C8B34", "9D037695-5537-49F9-96D9-351F7D3F17E9", "2A0F70B8-53CB-4C20-A1B6-7990897E89C8",
+            "69B86AF2-8C06-4D0E-A359-1C7E9A2FB3C2", "96B4BB7A-2E0B-4A5C-9E7F-E96DEB487DAA", "C3D1E0A2-5B7F-4E8C-9F21-6A4D2B8E7C10"
+        ]
+        var targets = ids.flatMap { id in
+            [root.appendingPathComponent("Web/" + id), root.appendingPathComponent("RuntimeState/Backends/" + id),
+             root.appendingPathComponent("RuntimeState/" + id + ".json")]
+        } + extra
+        targets += ["scratchpad", "quick-task"].map { root.appendingPathComponent("Runtime/" + $0 + ".json") }
+        targets += builtInIDs.map { root.appendingPathComponent("Presentations/" + $0) }
+        targets += ["Clipboard", "ImageMinifier", "Music", "Videos"].map { root.appendingPathComponent($0) }
+        let stateFiles = (try? manager.contentsOfDirectory(at: root.appendingPathComponent("RuntimeState"), includingPropertiesForKeys: nil)) ?? []
+        targets += stateFiles.filter { name in ["scratchpad", "quick-task"].contains { name.lastPathComponent.contains($0) } }
+        let existing = targets.filter { manager.fileExists(atPath: $0.path) }
+        for id in ids where existing.contains(where: { $0.lastPathComponent == id }) {
+            MiniAppBackendService.shared.stop(runtimeID: id)
+        }
+        var failed = false
+        for url in existing {
+            do { try manager.trashItem(at: url, resultingItemURL: nil) }
+            catch { failed = true; NSLog("Failed to move \(url.lastPathComponent) to the Trash: \(error.localizedDescription)") }
+        }
+        if !failed { UserDefaults.standard.set(true, forKey: sweptKey) }
         UserDefaults.standard.removeObject(forKey: "OrcDeletedMiniApps")
     }
 
@@ -187,7 +188,7 @@ final class AppStore: ObservableObject {
         }
         let existing = Set(target?.runtimeWebManifest?.permissions ?? [])
         let requested = Set(artifact.permissions ?? [])
-        let supported: Set<RuntimeWebAppPermission> = [.clipboardRead, .clipboard, .activeAppsRead, .activeAppsControl, .storageRead, .containerTools, .openURL]
+        let supported: Set<RuntimeWebAppPermission> = [.clipboard, .activeAppsRead, .activeAppsControl, .storageRead, .containerTools, .openURL]
         guard requested.subtracting(existing).isSubset(of: supported) else {
             throw ChatMiniAppArtifact.ArtifactError.invalid("The app requested an unsupported new native capability.")
         }
@@ -421,16 +422,6 @@ final class AppStore: ObservableObject {
         persist()
     }
 
-    func startClipboardHistoryMonitoring() {
-        clipboardTimer?.invalidate()
-        captureClipboardIfNeeded(force: true)
-        clipboardTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.captureClipboardIfNeeded()
-            }
-        }
-    }
-
     func startActiveAppsMonitoring() {
         activeAppsTimer?.invalidate()
         refreshActiveApps()
@@ -445,538 +436,15 @@ final class AppStore: ObservableObject {
         activeApps = activeAppsService.snapshots()
     }
 
-    func sleepActiveApp(_ app: ActiveAppSnapshot) {
-        do {
-            let processCount = try activeAppsService.suspendApplication(rootPID: app.processID).count
-            activeAppsStatus = "Slept \(app.name) and \(processCount - 1) helper process\(processCount == 2 ? "" : "es")."
-        } catch {
-            activeAppsStatus = error.localizedDescription
-        }
-        refreshActiveApps()
-    }
-
-    func resumeActiveApp(_ app: ActiveAppSnapshot) {
-        do {
-            try activeAppsService.resumeApplication(rootPID: app.processID)
-            activeAppsStatus = "Resumed \(app.name)."
-        } catch {
-            activeAppsStatus = error.localizedDescription
-        }
-        refreshActiveApps()
-    }
-
-    func closeActiveApp(_ app: ActiveAppSnapshot) {
-        do {
-            try activeAppsService.closeApplication(rootPID: app.processID)
-            activeAppsStatus = "Asked \(app.name) to quit."
-        } catch {
-            activeAppsStatus = error.localizedDescription
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            self?.refreshActiveApps()
-        }
-        refreshActiveApps()
-    }
-
-    func focusActiveAppWindow(_ app: ActiveAppSnapshot, windowTitle: String) {
-        NSRunningApplication(processIdentifier: app.processID)?.activate(options: [.activateAllWindows])
-        runWindowScript(app: app, windowTitle: windowTitle, close: false)
-        activeAppsStatus = "Focused \(windowTitle.isEmpty ? app.name : windowTitle)."
-        refreshActiveApps()
-    }
-
-    func closeActiveAppWindow(_ app: ActiveAppSnapshot, windowTitle: String) {
-        runWindowScript(app: app, windowTitle: windowTitle, close: true)
-        activeAppsStatus = "Asked \(windowTitle.isEmpty ? app.name : windowTitle) to close."
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            self?.refreshActiveApps()
-        }
-    }
-
     func resumeAllActiveApps() {
         activeAppsService.resumeAllApplications()
-        activeAppsStatus = "Resumed all apps slept by Orc."
         refreshActiveApps()
-    }
-
-    func startMusicLibraryMonitoring() {
-        musicLibraryTimer?.invalidate()
-        refreshMusicLibraryFromDisk()
-        musicLibraryTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.refreshMusicLibraryFromDisk()
-                self?.playPendingMusicIfAvailable()
-            }
-        }
-    }
-
-    func copyClipboardItem(_ item: ClipboardHistoryItem) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(item.text, forType: .string)
-        pasteboardChangeCount = pasteboard.changeCount
-    }
-
-    func removeClipboardItem(_ item: ClipboardHistoryItem) {
-        clipboardHistory.removeAll { $0.id == item.id }
-        exportClipboardHistoryForWorkers()
-        persist()
-    }
-
-    func clearClipboardHistory() {
-        clipboardHistory.removeAll()
-        exportClipboardHistoryForWorkers()
-        persist()
-    }
-
-    func addMusicTracks() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.audio]
-        panel.prompt = "Add Songs"
-
-        guard panel.runModal() == .OK else { return }
-        let existingPaths = Set(musicTracks.map(\.filePath))
-        let newTracks = panel.urls
-            .compactMap { url -> MusicTrack? in
-                guard let libraryURL = copyAudioFileIntoMusicLibrary(url) else { return nil }
-                guard !existingPaths.contains(libraryURL.path) else { return nil }
-                return MusicTrack(
-                    title: libraryURL.deletingPathExtension().lastPathComponent,
-                    filePath: libraryURL.path
-                )
-            }
-        guard !newTracks.isEmpty else { return }
-        musicTracks.append(contentsOf: newTracks)
-        persist()
-    }
-
-    func addMusicServiceSearch(_ query: String, service: MusicServiceKind, openImmediately: Bool) {
-        let title = normalizedTitle(query)
-        guard !title.isEmpty else { return }
-
-        ensureMiniAppDirectories()
-        var records = loadMusicSourceRecords()
-        let url = musicSearchURL(for: title, service: service)
-
-        if let existing = records.first(where: { tracksMatch($0.title, title) || $0.url == url }) {
-            refreshMusicLibraryFromDisk()
-            if openImmediately,
-               let track = musicTracks.first(where: { $0.sourceURL == existing.url || $0.id == existing.id }) {
-                playMusicTrack(track)
-            }
-            return
-        }
-
-        let record = MusicSourceRecord(
-            title: title,
-            url: url,
-            kind: service.rawValue
-        )
-        records.append(record)
-        saveMusicSourceRecords(records)
-        refreshMusicLibraryFromDisk()
-
-        if openImmediately,
-           let track = musicTracks.first(where: { $0.sourceURL == record.url || $0.id == record.id }) {
-            playMusicTrack(track)
-        }
-    }
-
-    func addYouTubeMusicSearch(_ query: String, openImmediately: Bool) {
-        addMusicServiceSearch(query, service: .youtubeMusic, openImmediately: openImmediately)
-    }
-
-    func minifyImages(quality: Double, maxDimension: Int) {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.image]
-        panel.prompt = "Minify"
-
-        guard panel.runModal() == .OK else { return }
-        ensureMiniAppDirectories()
-
-        var successCount = 0
-        var skippedCount = 0
-        var totalInputBytes: Int64 = 0
-        var totalOutputBytes: Int64 = 0
-        var failures: [String] = []
-        let clampedQuality = min(max(quality, 0.1), 0.9)
-        let clampedMaxDimension = max(maxDimension, 256)
-
-        for sourceURL in panel.urls {
-            do {
-                let inputBytes = try fileSize(at: sourceURL)
-                let outputURL = uniqueFileURL(
-                    in: imageMinifierOutputURL,
-                    baseName: sourceURL.deletingPathExtension().lastPathComponent + "-min",
-                    pathExtension: "jpg"
-                )
-                try writeMinifiedImage(
-                    sourceURL: sourceURL,
-                    outputURL: outputURL,
-                    quality: clampedQuality,
-                    maxDimension: clampedMaxDimension
-                )
-                let outputBytes = try fileSize(at: outputURL)
-                if outputBytes >= inputBytes {
-                    try? FileManager.default.removeItem(at: outputURL)
-                    skippedCount += 1
-                    continue
-                }
-                totalInputBytes += inputBytes
-                totalOutputBytes += outputBytes
-                successCount += 1
-            } catch {
-                failures.append("\(sourceURL.lastPathComponent): \(error.localizedDescription)")
-            }
-        }
-
-        if successCount > 0 {
-            let saved = max(0, totalInputBytes - totalOutputBytes)
-            let skipped = skippedCount > 0 ? " Skipped \(skippedCount) already-optimized image\(skippedCount == 1 ? "" : "s")." : ""
-            imageMinifierStatus = "Minified \(successCount) image\(successCount == 1 ? "" : "s") to \(imageMinifierOutputPath). Saved \(Self.byteCountFormatter.string(fromByteCount: saved)).\(skipped)"
-            NSWorkspace.shared.open(imageMinifierOutputURL)
-        } else if skippedCount > 0 {
-            imageMinifierStatus = "No smaller files were created. \(skippedCount) image\(skippedCount == 1 ? " is" : "s are") already smaller than the compressed output."
-        } else {
-            imageMinifierStatus = failures.first ?? "No images were minified."
-        }
-    }
-
-    func openImageMinifierOutputFolder() {
-        ensureMiniAppDirectories()
-        NSWorkspace.shared.open(imageMinifierOutputURL)
-    }
-
-    func downloadSocialVideo(_ input: String, cookiesBrowser: YouTubeCookiesBrowser = .safari) {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            videoDownloadStatus = "Enter a YouTube or Instagram URL."
-            return
-        }
-
-        guard !isVideoDownloading else {
-            videoDownloadStatus = "A video download is already running."
-            return
-        }
-
-        guard let ytDLPPath = executablePath(candidates: [
-            "/usr/local/bin/yt-dlp",
-            "/opt/homebrew/bin/yt-dlp",
-            "/usr/bin/yt-dlp"
-        ]) else {
-            videoDownloadStatus = "yt-dlp is not installed."
-            return
-        }
-
-        ensureMiniAppDirectories()
-        let process = Process()
-        let outputPipe = Pipe()
-        let errorPipe = Pipe()
-        var lastOutputLines: [String] = []
-        var arguments = [
-            "--no-playlist",
-            "--restrict-filenames",
-            "--newline",
-            "--merge-output-format", "mp4",
-            "--default-search", "ytsearch1",
-            "-o", "%(title)s.%(ext)s",
-            trimmed
-        ]
-
-        if let browser = cookiesBrowser.ytDLPValue {
-            arguments.insert(contentsOf: ["--cookies-from-browser", browser], at: 0)
-        }
-
-        if let ffmpegPath = executablePath(candidates: [
-            "/opt/homebrew/bin/ffmpeg",
-            "/usr/local/bin/ffmpeg",
-            "/usr/bin/ffmpeg"
-        ]) {
-            arguments.insert(contentsOf: ["--ffmpeg-location", URL(fileURLWithPath: ffmpegPath).deletingLastPathComponent().path], at: 0)
-        }
-
-        process.executableURL = URL(fileURLWithPath: ytDLPPath)
-        process.arguments = arguments
-        process.currentDirectoryURL = videoDownloadsURL
-        process.standardOutput = outputPipe
-        process.standardError = errorPipe
-        process.environment = downloadEnvironment()
-
-        let consume: (Data) -> Void = { [weak self] data in
-            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-            Task { @MainActor in
-                let lines = text
-                    .components(separatedBy: .newlines)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                lastOutputLines.append(contentsOf: lines)
-                if lastOutputLines.count > 8 {
-                    lastOutputLines.removeFirst(lastOutputLines.count - 8)
-                }
-                self?.videoDownloadStatus = lines.last
-            }
-        }
-
-        outputPipe.fileHandleForReading.readabilityHandler = { handle in
-            consume(handle.availableData)
-        }
-        errorPipe.fileHandleForReading.readabilityHandler = { handle in
-            consume(handle.availableData)
-        }
-
-        process.terminationHandler = { [weak self] process in
-            outputPipe.fileHandleForReading.readabilityHandler = nil
-            errorPipe.fileHandleForReading.readabilityHandler = nil
-            Task { @MainActor in
-                guard let self else { return }
-                self.videoDownloadProcess = nil
-                self.isVideoDownloading = false
-                if process.terminationStatus == 0 {
-                    self.videoDownloadStatus = "Downloaded to Videos."
-                } else {
-                    let detail = lastOutputLines.last ?? "No error output."
-                    self.videoDownloadStatus = "yt-dlp failed: \(detail)"
-                }
-            }
-        }
-
-        do {
-            isVideoDownloading = true
-            videoDownloadStatus = "Starting yt-dlp..."
-            videoDownloadProcess = process
-            try process.run()
-        } catch {
-            isVideoDownloading = false
-            videoDownloadProcess = nil
-            videoDownloadStatus = "Could not start yt-dlp: \(error.localizedDescription)"
-        }
-    }
-
-    func cancelVideoDownload() {
-        videoDownloadProcess?.terminate()
-        videoDownloadProcess = nil
-        isVideoDownloading = false
-        videoDownloadStatus = "Download stopped."
-    }
-
-    func openVideoDownloadsFolder() {
-        ensureMiniAppDirectories()
-        NSWorkspace.shared.open(videoDownloadsURL)
-    }
-
-    func downloadYouTubeAudio(_ input: String, cookiesBrowser: YouTubeCookiesBrowser = .safari) {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        let downloadTarget: String
-        if let url = URL(string: trimmed), isSupportedYouTubeURL(url) {
-            downloadTarget = url.absoluteString
-        } else if !trimmed.isEmpty {
-            downloadTarget = trimmed
-        } else {
-            musicDownloadStatus = "Enter a YouTube URL or search."
-            return
-        }
-
-        guard !isMusicDownloading else {
-            musicDownloadStatus = "A download is already running."
-            return
-        }
-
-        guard let ytDLPPath = executablePath(candidates: [
-            "/usr/local/bin/yt-dlp",
-            "/opt/homebrew/bin/yt-dlp",
-            "/usr/bin/yt-dlp"
-        ]) else {
-            musicDownloadStatus = "yt-dlp is not installed."
-            return
-        }
-
-        ensureMiniAppDirectories()
-        let process = Process()
-        let outputPipe = Pipe()
-        let errorPipe = Pipe()
-        var lastOutputLines: [String] = []
-        var arguments = [
-            "--no-playlist",
-            "--restrict-filenames",
-            "--newline",
-            "--default-search", "ytsearch1",
-            "-x",
-            "--audio-format", "mp3",
-            "--audio-quality", "0",
-            "-o", "%(title)s.%(ext)s",
-            downloadTarget
-        ]
-
-        if let browser = cookiesBrowser.ytDLPValue {
-            arguments.insert(contentsOf: ["--cookies-from-browser", browser], at: 0)
-        }
-
-        if let ffmpegPath = executablePath(candidates: [
-            "/opt/homebrew/bin/ffmpeg",
-            "/usr/local/bin/ffmpeg",
-            "/usr/bin/ffmpeg"
-        ]) {
-            arguments.insert(contentsOf: ["--ffmpeg-location", URL(fileURLWithPath: ffmpegPath).deletingLastPathComponent().path], at: 0)
-        }
-
-        process.executableURL = URL(fileURLWithPath: ytDLPPath)
-        process.arguments = arguments
-        process.currentDirectoryURL = musicLibraryURL
-        process.standardOutput = outputPipe
-        process.standardError = errorPipe
-        process.environment = downloadEnvironment()
-
-        let consume: (Data) -> Void = { [weak self] data in
-            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-            Task { @MainActor in
-                let lines = text
-                    .components(separatedBy: .newlines)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                lastOutputLines.append(contentsOf: lines)
-                if lastOutputLines.count > 8 {
-                    lastOutputLines.removeFirst(lastOutputLines.count - 8)
-                }
-                self?.musicDownloadStatus = lines.last
-            }
-        }
-
-        outputPipe.fileHandleForReading.readabilityHandler = { handle in
-            consume(handle.availableData)
-        }
-        errorPipe.fileHandleForReading.readabilityHandler = { handle in
-            consume(handle.availableData)
-        }
-
-        process.terminationHandler = { [weak self] process in
-            outputPipe.fileHandleForReading.readabilityHandler = nil
-            errorPipe.fileHandleForReading.readabilityHandler = nil
-            Task { @MainActor in
-                guard let self else { return }
-                self.musicDownloadProcess = nil
-                self.isMusicDownloading = false
-                self.refreshMusicLibraryFromDisk()
-                if process.terminationStatus == 0 {
-                    self.musicDownloadStatus = "Downloaded to Music."
-                } else {
-                    let detail = lastOutputLines.last ?? "No error output."
-                    self.musicDownloadStatus = "yt-dlp failed: \(detail)"
-                }
-            }
-        }
-
-        do {
-            isMusicDownloading = true
-            musicDownloadStatus = "Starting yt-dlp..."
-            musicDownloadProcess = process
-            try process.run()
-        } catch {
-            isMusicDownloading = false
-            musicDownloadProcess = nil
-            musicDownloadStatus = "Could not start yt-dlp: \(error.localizedDescription)"
-        }
-    }
-
-    func cancelMusicDownload() {
-        musicDownloadProcess?.terminate()
-        musicDownloadProcess = nil
-        isMusicDownloading = false
-        musicDownloadStatus = "Download stopped."
-    }
-
-    func playMusicTrack(_ track: MusicTrack) {
-        guard !track.filePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            playMusicSource(track)
-            return
-        }
-
-        do {
-            audioPlayer?.stop()
-            audioPlayer = try AVAudioPlayer(contentsOf: URL(fileURLWithPath: track.filePath))
-            audioPlayer?.prepareToPlay()
-            audioPlayer?.play()
-            currentMusicTrackID = track.id
-            isMusicPlaying = true
-        } catch {
-            messages.append(ChatMessage(
-                role: .system,
-                text: "Could not play \(track.title): \(error.localizedDescription)"
-            ))
-            persist()
-        }
-    }
-
-    func toggleMusicPlayback() {
-        guard let audioPlayer else {
-            if let first = musicTracks.first {
-                playMusicTrack(first)
-            }
-            return
-        }
-
-        if audioPlayer.isPlaying {
-            audioPlayer.pause()
-            isMusicPlaying = false
-        } else {
-            audioPlayer.play()
-            isMusicPlaying = true
-        }
-    }
-
-    func stopMusic() {
-        audioPlayer?.stop()
-        audioPlayer = nil
-        isMusicPlaying = false
-        currentMusicTrackID = nil
-    }
-
-    func removeMusicTrack(_ track: MusicTrack) {
-        if currentMusicTrackID == track.id {
-            stopMusic()
-        }
-        if isInMusicLibrary(track.filePath) {
-            try? FileManager.default.removeItem(atPath: track.filePath)
-        }
-        if let sourceURL = track.sourceURL {
-            var records = loadMusicSourceRecords()
-            records.removeAll { $0.url == sourceURL || $0.id == track.id }
-            saveMusicSourceRecords(records)
-        }
-        musicTracks.removeAll { $0.id == track.id }
-        persist()
-    }
-
-    func addMiniApp() {
-        var updated = settings
-        var miniApps = updated.miniApps ?? []
-        miniApps.append(MiniAppDefinition(
-            name: "New Prompt App",
-            details: "Creates a worker task from reusable prompt text.",
-            source: .runtime,
-            promptTemplate: "Task:\n{{input}}",
-            worker: updated.taskWorker ?? updated.preferredWorker,
-            model: defaultTaskModel(for: updated.taskWorker ?? updated.preferredWorker),
-            provider: defaultTaskProvider(for: updated.taskWorker ?? updated.preferredWorker),
-            projectPath: updated.selectedProjectPath ?? ""
-        ))
-        updated.miniApps = miniApps
-        settings = updated
     }
 
     func reloadRuntimeMiniApps(announceInChat: Bool = true) {
         ensureMiniAppDirectories()
-        ensureStarterRuntimeMiniApps()
-        ensureStarterRuntimeWebApps()
 
-        let reservedIDs = Set((settings.miniApps ?? [])
-            .filter { $0.source == .builtIn }
-            .map { $0.kind.lowercased() })
+        let reservedIDs: Set<String> = ["chat", "clipboardhistory", "activeapps", "musicplayer", "imageminifier", "socialdownloader", "devices", "mcpmanager", "skillsmanager"]
 
         var loadedApps: [MiniAppDefinition] = []
         var loadedWebApps: [MiniAppDefinition] = []
@@ -1213,20 +681,6 @@ final class AppStore: ObservableObject {
         switch method {
         case "getCapabilities":
             return runtimeWebSuccessPayload(message: "Native capabilities", extra: ["permissions": manifest.permissions.map(\.rawValue)])
-        case "getClipboardHistory":
-            try ensureRuntimeWebPermission(.clipboardRead, in: manifest)
-            return runtimeWebSuccessPayload(message: "Live macOS clipboard history", extra: [
-                "items": clipboardHistory.map { ["id": $0.id.uuidString, "text": $0.text, "copiedAt": ISO8601DateFormatter().string(from: $0.copiedAt)] },
-                "changeCount": NSPasteboard.general.changeCount
-            ])
-        case "removeClipboardItem":
-            try ensureRuntimeWebPermission(.clipboard, in: manifest)
-            guard let raw = params["id"] as? String, let id = UUID(uuidString: raw),
-                  let item = clipboardHistory.first(where: { $0.id == id }) else {
-                throw RuntimeWebBridgeError.invalidParameters("Clipboard item no longer exists")
-            }
-            removeClipboardItem(item)
-            return runtimeWebSuccessPayload(message: "Clipboard history item removed")
         case "getLargeContainerUsage", "getContainerUsage", "getContainerDiskUsage", "performContainerAction":
             try ensureRuntimeWebPermission(.containerTools, in: manifest)
             return runtimeWebSuccessPayload(message: "Container capability authorized")
@@ -1339,7 +793,6 @@ final class AppStore: ObservableObject {
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
-            pasteboardChangeCount = pasteboard.changeCount
             messages.append(ChatMessage(role: .assistant, text: "Copied from \(miniApp.name)."))
             persist()
             return runtimeWebSuccessPayload(message: "Copied to clipboard.")
@@ -1443,21 +896,6 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func removeMiniApp(_ miniApp: MiniAppDefinition) {
-        var updated = settings
-        updated.miniApps = (updated.miniApps ?? []).filter { $0.id != miniApp.id }
-        settings = updated
-    }
-
-    func updateMiniApp(_ miniApp: MiniAppDefinition) {
-        var updated = settings
-        var miniApps = updated.miniApps ?? []
-        guard let index = miniApps.firstIndex(where: { $0.id == miniApp.id }) else { return }
-        miniApps[index] = miniApp
-        updated.miniApps = miniApps
-        settings = updated
-    }
-
     func runMiniApp(_ miniApp: MiniAppDefinition, input: String = "") {
         guard !runningMiniAppIDs.contains(miniApp.id) else { return }
         let appID = miniApp.id
@@ -1532,7 +970,6 @@ final class AppStore: ObservableObject {
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             pasteboard.setString(rendered, forType: .string)
-            pasteboardChangeCount = pasteboard.changeCount
             messages.append(ChatMessage(role: .assistant, text: "Copied from \(miniApp.name)."))
             persist()
         case .submitTask:
@@ -1682,10 +1119,6 @@ final class AppStore: ObservableObject {
         }
 
         if handleChatSettingsCommand(cleanInput) {
-            return
-        }
-
-        if handleMiniAppCommand(cleanInput) {
             return
         }
 
@@ -2195,9 +1628,6 @@ final class AppStore: ObservableObject {
                 if let projectPath = projectPath(for: miniApp) {
                     parts.append("  Project: \(projectPath)")
                 }
-                if isNativeOrcMiniApp(miniApp) {
-                    parts.append("  This is a built-in native Orc mini app. Edit Orc source for changes to it.")
-                }
                 return parts.joined(separator: "\n")
             }
             sections.append("Selected or mentioned app context:\n\(lines.joined(separator: "\n"))")
@@ -2219,29 +1649,11 @@ final class AppStore: ObservableObject {
 
     private func projectPath(for miniApp: MiniAppDefinition) -> String? {
         let explicit = miniApp.projectPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !explicit.isEmpty {
-            return explicit
-        }
-        if isNativeOrcMiniApp(miniApp) {
-            return orcSourcePath
-        }
-        return nil
+        return explicit.isEmpty ? nil : explicit
     }
 
     private func projectReason(for miniApp: MiniAppDefinition) -> String {
-        if isNativeOrcMiniApp(miniApp) {
-            return "selected Orc mini app"
-        }
-        return "selected app context"
-    }
-
-    private func isNativeOrcMiniApp(_ miniApp: MiniAppDefinition) -> Bool {
-        switch miniApp.kind {
-        case "clipboardHistory", "activeApps", "musicPlayer", "imageMinifier", "socialDownloader", "devices":
-            return true
-        default:
-            return false
-        }
+        "selected app context"
     }
 
     func mentionToken(for miniApp: MiniAppDefinition) -> String {
@@ -2270,20 +1682,7 @@ final class AppStore: ObservableObject {
         if !explicit.isEmpty {
             return explicit
         }
-        switch miniApp.kind {
-        case "clipboardHistory":
-            return "doc.on.clipboard"
-        case "activeApps":
-            return "macwindow.badge.plus"
-        case "musicPlayer":
-            return "music.note"
-        case "imageMinifier":
-            return "photo"
-        case "socialDownloader":
-            return "arrow.down.circle"
-        default:
-            return "sparkles"
-        }
+        return "sparkles"
     }
 
     private func renderedPrompt(for miniApp: MiniAppDefinition, input: String) -> String {
@@ -2301,162 +1700,19 @@ final class AppStore: ObservableObject {
             return runtimeMiniAppsWorkerContract(for: miniApp)
         }
 
-        switch miniApp.kind {
-        case "musicPlayer":
-            return """
-            Music worker contract
-            - Put real playable audio files in:
-              \(musicLibraryPath)
-            - Supported files: \(supportedAudioExtensions.sorted().joined(separator: ", ")).
-            - The filename becomes the song title in Orc. Prefer "Artist - Title.ext" when possible.
-            - If no local file is available, add a source link to:
-              \(musicSourcesPath)
-            - Do not fake songs by editing state.json. Orc scans the folder and sources file above.
-            """
-        case "clipboardHistory":
-            return """
-            Clipboard worker contract
-            - Clipboard History is read-only unless the user asks for cleanup.
-            - Read the exported JSON here:
-              \(clipboardHistoryExportPath)
-            - Treat clipboard content as sensitive. Summarize or use exact entries only when the user asked for it.
-            """
-        default:
-            return """
-            Prompt mini app contract
-            - This mini app creates a worker task from its prompt template.
-            - Use {{input}} in the template where composer text should be inserted.
-            - Keep side effects explicit in the prompt so the worker knows what to change.
-            """
-        }
+        return """
+        Prompt mini app contract
+        - This mini app creates a worker task from its prompt template.
+        - Use {{input}} in the template where composer text should be inserted.
+        - Keep side effects explicit in the prompt so the worker knows what to change.
+        """
     }
 
-
-    private func handleMiniAppCommand(_ input: String) -> Bool {
-        guard let command = MiniAppCommand.parse(input) else {
-            return false
-        }
-
-        messages.append(ChatMessage(role: .user, text: input))
-
-        switch command {
-        case .addMusic(let title):
-            queueMusicWorkerTask(songTitle: title, shouldPlayWhenReady: false)
-        case .playMusic(let title):
-            if !playExistingMusicTrack(matching: title) {
-                queueMusicWorkerTask(songTitle: title, shouldPlayWhenReady: true)
-            }
-        }
-
-        persist()
-        return true
-    }
-
-    private func queueMusicWorkerTask(songTitle title: String, shouldPlayWhenReady: Bool) {
-        let cleanTitle = normalizedTitle(title)
-        guard !cleanTitle.isEmpty else {
-            messages.append(ChatMessage(role: .assistant, text: "Tell me which song to add to Music."))
-            return
-        }
-
-        refreshMusicLibraryFromDisk()
-        if !shouldPlayWhenReady,
-           let existing = musicTracks.first(where: { tracksMatch($0.title, cleanTitle) && !$0.filePath.isEmpty }) {
-            messages.append(ChatMessage(role: .assistant, text: "\"\(existing.title)\" is already in Music."))
-            return
-        }
-
-        ensureMiniAppDirectories()
-        if shouldPlayWhenReady {
-            pendingMusicPlaybackTitles.append(cleanTitle)
-        }
-
-        let prompt = musicWorkerPrompt(songTitle: cleanTitle, shouldPlayWhenReady: shouldPlayWhenReady)
-        let title = shouldPlayWhenReady ? "Add and play \(cleanTitle) in Music" : "Add \(cleanTitle) to Music"
-        enqueueTask(
-            title: title,
-            prompt: prompt,
-            projectPath: musicLibraryPath,
-            reason: "Music mini app workspace",
-            worker: settings.taskWorker ?? settings.preferredWorker,
-            model: defaultTaskModel(for: settings.taskWorker ?? settings.preferredWorker),
-            provider: defaultTaskProvider(for: settings.taskWorker ?? settings.preferredWorker),
-            rememberProject: false
-        )
-    }
-
-    private func playExistingMusicTrack(matching query: String) -> Bool {
-        let cleanQuery = normalizedTitle(query)
-        guard !cleanQuery.isEmpty else {
-            messages.append(ChatMessage(role: .assistant, text: "Tell me which song to play."))
-            return true
-        }
-
-        if let existingIndex = musicTracks.firstIndex(where: { tracksMatch($0.title, cleanQuery) && !$0.filePath.isEmpty }) {
-            let track = musicTracks[existingIndex]
-            playMusicTrack(track)
-            messages.append(ChatMessage(role: .assistant, text: "Playing \"\(track.title)\" in Music."))
-            return true
-        }
-
-        refreshMusicLibraryFromDisk()
-        if let refreshed = musicTracks.first(where: { tracksMatch($0.title, cleanQuery) && canOpenMusicTrack($0) }) {
-            playMusicTrack(refreshed)
-            if !refreshed.filePath.isEmpty {
-                messages.append(ChatMessage(role: .assistant, text: "Playing \"\(refreshed.title)\" in Music."))
-            }
-            return true
-        }
-
-        return false
-    }
-
-    private func normalizedTitle(_ title: String) -> String {
-        var clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        clean = clean.trimmingCharacters(in: CharacterSet(charactersIn: "\"'`"))
-        let fillerPhrases = [
-            "and add it to music",
-            "add it to music",
-            "to music miniapps",
-            "to music miniapp",
-            "music miniapps",
-            "music miniapp",
-            "to mini apps",
-            "to mini app",
-            "to miniapps",
-            "to miniapp",
-            "tominiapps",
-            "tominiapp",
-            "mini apps",
-            "mini app",
-            "miniapps",
-            "miniapp",
-            "to music",
-            "in music",
-            "у музику",
-            "в музику",
-            "до музики"
-        ]
-        for phrase in fillerPhrases {
-            clean = clean.replacingOccurrences(of: phrase, with: "", options: [.caseInsensitive])
-        }
-        return clean.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func tracksMatch(_ lhs: String, _ rhs: String) -> Bool {
-        let first = lhs.lowercased()
-        let second = rhs.lowercased()
-        return first == second || first.contains(second) || second.contains(first)
-    }
 
     private var miniAppsRootURL: URL {
         persistence.stateURL
             .deletingLastPathComponent()
             .appendingPathComponent("MiniApps", isDirectory: true)
-    }
-
-    private var musicLibraryURL: URL {
-        miniAppsRootURL.appendingPathComponent("Music", isDirectory: true)
     }
 
     private var runtimeMiniAppsDirectoryURL: URL {
@@ -2475,42 +1731,11 @@ final class AppStore: ObservableObject {
         miniAppsRootURL.appendingPathComponent("RuntimeState", isDirectory: true)
     }
 
-    private var musicSourcesURL: URL {
-        musicLibraryURL.appendingPathComponent("sources.json")
-    }
-
-    private var imageMinifierOutputURL: URL {
-        miniAppsRootURL.appendingPathComponent("ImageMinifier", isDirectory: true)
-    }
-
-    private var videoDownloadsURL: URL {
-        miniAppsRootURL.appendingPathComponent("Videos", isDirectory: true)
-    }
-
-    private var clipboardDirectoryURL: URL {
-        miniAppsRootURL.appendingPathComponent("Clipboard", isDirectory: true)
-    }
-
-    private var clipboardHistoryExportURL: URL {
-        clipboardDirectoryURL.appendingPathComponent("history.json")
-    }
-
-    private var supportedAudioExtensions: Set<String> {
-        ["aac", "aiff", "caf", "flac", "m4a", "mp3", "wav"]
-    }
-
     private func ensureMiniAppDirectories() {
         do {
-            try FileManager.default.createDirectory(at: musicLibraryURL, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: clipboardDirectoryURL, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: imageMinifierOutputURL, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: videoDownloadsURL, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: runtimeMiniAppsDirectoryURL, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: runtimeWebAppsDirectoryURL, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: runtimeMiniAppStateDirectoryURL, withIntermediateDirectories: true)
-            if !FileManager.default.fileExists(atPath: musicSourcesURL.path) {
-                try Data("[]".utf8).write(to: musicSourcesURL, options: [.atomic])
-            }
         } catch {
             NSLog("Failed to create Orc mini app directories: \(error.localizedDescription)")
         }
@@ -2852,72 +2077,6 @@ final class AppStore: ObservableObject {
         return false
     }
 
-    private func ensureStarterRuntimeMiniApps() {
-        ensureMiniAppDirectories()
-        let starterFiles: [(String, String)] = [
-            ("scratchpad.json", Self.starterScratchpadManifest),
-            ("quick-task.json", Self.starterQuickTaskManifest)
-        ]
-
-        for (fileName, content) in starterFiles {
-            let url = runtimeMiniAppsDirectoryURL.appendingPathComponent(fileName)
-            guard !FileManager.default.fileExists(atPath: url.path) else { continue }
-            do {
-                try Data(content.utf8).write(to: url, options: [.atomic])
-            } catch {
-                NSLog("Failed to write starter runtime mini app \(fileName): \(error.localizedDescription)")
-            }
-        }
-    }
-
-    private func ensureStarterRuntimeWebApps() {
-        ensureMiniAppDirectories()
-        do {
-            let starters: [(folder: String, files: [(String, String)])] = [
-                (
-                    "bridge-demo-web-runtime",
-                    [
-                        ("manifest.json", Self.starterRuntimeWebManifest),
-                        ("index.html", Self.starterRuntimeWebHTML),
-                        ("styles.css", Self.starterRuntimeWebCSS),
-                        ("main.js", Self.starterRuntimeWebJS)
-                    ]
-                ),
-                (
-                    "bridge-console-web-runtime",
-                    [
-                        ("manifest.json", Self.starterRuntimeWebConsoleManifest),
-                        ("index.html", Self.starterRuntimeWebConsoleHTML),
-                        ("styles.css", Self.starterRuntimeWebCSS),
-                        ("main.js", Self.starterRuntimeWebConsoleJS)
-                    ]
-                ),
-                (
-                    "bridge-terminal-web-runtime",
-                    [
-                        ("manifest.json", Self.starterRuntimeWebTerminalManifest),
-                        ("index.html", Self.starterRuntimeWebTerminalHTML),
-                        ("styles.css", Self.starterRuntimeWebCSS),
-                        ("main.js", Self.starterRuntimeWebTerminalJS)
-                    ]
-                )
-            ]
-
-            for starter in starters {
-                let folderURL = runtimeWebAppsDirectoryURL.appendingPathComponent(starter.folder, isDirectory: true)
-                try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
-
-                for (name, content) in starter.files {
-                    let fileURL = folderURL.appendingPathComponent(name)
-                    guard !FileManager.default.fileExists(atPath: fileURL.path) else { continue }
-                    try Data(content.utf8).write(to: fileURL, options: [.atomic])
-                }
-            }
-        } catch {
-            NSLog("Failed to write starter runtime web app: \(error.localizedDescription)")
-        }
-    }
-
     private func runtimeFolderVersionToken(at folderURL: URL) -> String {
         guard let enumerator = FileManager.default.enumerator(
             at: folderURL,
@@ -2943,358 +2102,6 @@ final class AppStore: ObservableObject {
         }
 
         return latestDate == .distantPast ? UUID().uuidString : ISO8601DateFormatter().string(from: latestDate)
-    }
-
-    private func refreshMusicLibraryFromDisk() {
-        ensureMiniAppDirectories()
-        guard let enumerator = FileManager.default.enumerator(
-            at: musicLibraryURL,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) else {
-            return
-        }
-
-        var discovered: [URL] = []
-        for case let url as URL in enumerator {
-            if supportedAudioExtensions.contains(url.pathExtension.lowercased()) {
-                discovered.append(url)
-            }
-        }
-
-        var changed = false
-        let discoveredPaths = Set(discovered.map(\.path))
-        let sourceRecords = loadMusicSourceRecords()
-        let sourceURLs = Set(sourceRecords.map(\.url))
-        musicTracks.removeAll { track in
-            guard track.filePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return false
-            }
-            guard track.sourceURL == nil || !sourceURLs.contains(track.sourceURL ?? "") else {
-                return false
-            }
-            changed = true
-            return true
-        }
-        musicTracks.removeAll { track in
-            guard isInMusicLibrary(track.filePath), !discoveredPaths.contains(track.filePath) else {
-                return false
-            }
-            changed = true
-            return true
-        }
-
-        let existingPaths = Set(musicTracks.map(\.filePath))
-        for url in discovered.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where !existingPaths.contains(url.path) {
-            musicTracks.append(MusicTrack(
-                title: url.deletingPathExtension().lastPathComponent,
-                filePath: url.path
-            ))
-            changed = true
-        }
-
-        let existingSourceURLs = Set(musicTracks.compactMap(\.sourceURL))
-        for record in sourceRecords where !existingSourceURLs.contains(record.url) {
-            musicTracks.append(MusicTrack(
-                id: record.id,
-                title: record.title,
-                artist: record.artist,
-                sourceURL: record.url,
-                sourceKind: record.kind,
-                addedAt: record.addedAt
-            ))
-            changed = true
-        }
-
-        if changed {
-            persist()
-        }
-    }
-
-    private func loadMusicSourceRecords() -> [MusicSourceRecord] {
-        ensureMiniAppDirectories()
-        guard FileManager.default.fileExists(atPath: musicSourcesURL.path) else {
-            return []
-        }
-
-        do {
-            let data = try Data(contentsOf: musicSourcesURL)
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            return try decoder.decode([MusicSourceRecord].self, from: data)
-        } catch {
-            NSLog("Failed to read Orc music sources: \(error.localizedDescription)")
-            return []
-        }
-    }
-
-    private func saveMusicSourceRecords(_ records: [MusicSourceRecord]) {
-        ensureMiniAppDirectories()
-        do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(records)
-            try data.write(to: musicSourcesURL, options: [.atomic])
-        } catch {
-            messages.append(ChatMessage(
-                role: .system,
-                text: "Could not update Music sources: \(error.localizedDescription)"
-            ))
-        }
-    }
-
-    private func copyAudioFileIntoMusicLibrary(_ sourceURL: URL) -> URL? {
-        ensureMiniAppDirectories()
-        guard supportedAudioExtensions.contains(sourceURL.pathExtension.lowercased()) else {
-            return nil
-        }
-
-        let destination = uniqueDestinationURL(for: sourceURL.lastPathComponent, in: musicLibraryURL)
-        do {
-            if sourceURL.path != destination.path {
-                try FileManager.default.copyItem(at: sourceURL, to: destination)
-            }
-            return destination
-        } catch {
-            messages.append(ChatMessage(
-                role: .system,
-                text: "Could not add \(sourceURL.lastPathComponent) to Music: \(error.localizedDescription)"
-            ))
-            return nil
-        }
-    }
-
-    private func uniqueDestinationURL(for filename: String, in directory: URL) -> URL {
-        let baseURL = directory.appendingPathComponent(filename)
-        guard FileManager.default.fileExists(atPath: baseURL.path) else {
-            return baseURL
-        }
-
-        let name = baseURL.deletingPathExtension().lastPathComponent
-        let ext = baseURL.pathExtension
-        var counter = 2
-        while true {
-            let candidateName = ext.isEmpty ? "\(name) \(counter)" : "\(name) \(counter).\(ext)"
-            let candidate = directory.appendingPathComponent(candidateName)
-            if !FileManager.default.fileExists(atPath: candidate.path) {
-                return candidate
-            }
-            counter += 1
-        }
-    }
-
-    private func isInMusicLibrary(_ path: String) -> Bool {
-        path.hasPrefix(musicLibraryURL.path + "/")
-    }
-
-    private func canOpenMusicTrack(_ track: MusicTrack) -> Bool {
-        !track.filePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !(track.sourceURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private func playMusicSource(_ track: MusicTrack) {
-        guard let source = track.sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines),
-              let url = URL(string: source),
-              !source.isEmpty else {
-            currentMusicTrackID = track.id
-            isMusicPlaying = false
-            messages.append(ChatMessage(
-                role: .assistant,
-                text: "\"\(track.title)\" is in Music, but it does not have a local audio file or source link yet."
-            ))
-            persist()
-            return
-        }
-
-        openMusicSource(url, for: track)
-        currentMusicTrackID = track.id
-        isMusicPlaying = false
-        persist()
-    }
-
-    private func openMusicSource(_ url: URL, for track: MusicTrack) {
-        let service = MusicServiceKind(rawValue: track.sourceKind ?? "")
-        switch service {
-        case .spotify:
-            openSourceURL(url, appBundleID: "com.spotify.client", appName: "Spotify", title: track.title)
-        case .appleMusic:
-            openSourceURL(url, appBundleID: "com.apple.Music", appName: "Music", title: track.title)
-        case .youtubeMusic:
-            messages.append(ChatMessage(
-                role: .assistant,
-                text: "YouTube Music has no native macOS app integration here. Use Spotify or Apple Music for non-browser playback."
-            ))
-        case .none:
-            messages.append(ChatMessage(
-                role: .assistant,
-                text: "\"\(track.title)\" has an unknown music source. Add it again with Spotify or Apple Music."
-            ))
-        }
-    }
-
-    private func openSourceURL(_ url: URL, appBundleID: String, appName: String, title: String) {
-        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appBundleID) else {
-            messages.append(ChatMessage(
-                role: .assistant,
-                text: "\(appName) is not installed, so I did not open \"\(title)\" in a browser."
-            ))
-            return
-        }
-
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: configuration) { [weak self] _, error in
-            guard let self else { return }
-            Task { @MainActor in
-                if let error {
-                    self.messages.append(ChatMessage(
-                        role: .assistant,
-                        text: "Could not open \"\(title)\" in \(appName): \(error.localizedDescription)"
-                    ))
-                } else {
-                    self.messages.append(ChatMessage(role: .assistant, text: "Opened \"\(title)\" in \(appName)."))
-                }
-                self.persist()
-            }
-        }
-    }
-
-    private func musicSearchURL(for title: String, service: MusicServiceKind) -> String {
-        switch service {
-        case .spotify:
-            return "spotify:search:\(spotifyQuery(for: title))"
-        case .appleMusic:
-            return "https://music.apple.com/search?term=\(youtubeMusicQuery(for: title))"
-        case .youtubeMusic:
-            return "https://music.youtube.com/search?q=\(youtubeMusicQuery(for: title))"
-        }
-    }
-
-    private func exportClipboardHistoryForWorkers() {
-        ensureMiniAppDirectories()
-        do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(clipboardHistory)
-            try data.write(to: clipboardHistoryExportURL, options: [.atomic])
-        } catch {
-            NSLog("Failed to export Orc clipboard history: \(error.localizedDescription)")
-        }
-    }
-
-    private func musicWorkerPrompt(songTitle: String, shouldPlayWhenReady: Bool) -> String {
-        """
-        You are working for Orc's Music mini app. Do not edit Orc state.json and do not create placeholder rows.
-
-        User request:
-        \(shouldPlayWhenReady ? "Add and prepare to play" : "Add") "\(songTitle)" in the Music mini app.
-
-        Music mini app contract:
-        - The app scans this folder for playable audio:
-          \(musicLibraryPath)
-        - Put the real audio file there. Supported extensions: \(supportedAudioExtensions.sorted().joined(separator: ", ")).
-        - The filename becomes the title in Orc. Prefer "Artist - Title.ext" if you know the artist.
-        - If a real local audio file is unavailable, add or update this JSON file instead:
-          \(musicSourcesPath)
-        - Preferred source integrations are Spotify and Apple Music because they open native macOS apps.
-        - JSON format:
-          [
-            {
-              "id": "\(UUID())",
-              "title": "\(songTitle)",
-              "artist": "",
-              "url": "spotify:search:\(spotifyQuery(for: songTitle))",
-              "kind": "spotify",
-              "addedAt": "\(ISO8601DateFormatter().string(from: Date()))"
-            }
-          ]
-        - If the user asks for Apple Music, use music://music.apple.com/search?term=\(youtubeMusicQuery(for: songTitle)) and kind appleMusic.
-        - Use YouTube Music only when the user explicitly asks for it or no native app service is acceptable.
-        - If no exact URL is available, a service search URL is acceptable; do not claim it is an exact playable file.
-        - If the file already exists there, report that instead of duplicating it.
-        - If you need to download or access the network, ask for approval through the normal CLI approval flow.
-        - If you cannot legally/source a real playable audio file, ask the user to provide the audio file. Do not fake success.
-
-        Completion:
-        - Reply with the final file path you created or reused.
-        - If blocked, ask one clear question.
-        """
-    }
-
-    private func playPendingMusicIfAvailable() {
-        guard !pendingMusicPlaybackTitles.isEmpty else { return }
-        for title in pendingMusicPlaybackTitles {
-            if let track = musicTracks.first(where: { tracksMatch($0.title, title) && canOpenMusicTrack($0) }) {
-                playMusicTrack(track)
-                pendingMusicPlaybackTitles.removeAll { $0 == title }
-                persist()
-                return
-            }
-        }
-    }
-
-    private func youtubeMusicQuery(for title: String) -> String {
-        title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? title
-    }
-
-    private func spotifyQuery(for title: String) -> String {
-        title.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? title
-    }
-
-    private func isSupportedYouTubeURL(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else {
-            return false
-        }
-        return host == "youtu.be"
-            || host == "youtube.com"
-            || host.hasSuffix(".youtube.com")
-            || host == "music.youtube.com"
-    }
-
-    private func executablePath(candidates: [String]) -> String? {
-        candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
-    private func downloadEnvironment() -> [String: String] {
-        var environment = ProcessInfo.processInfo.environment
-        let extraPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        if let existingPath = environment["PATH"], !existingPath.isEmpty {
-            environment["PATH"] = "\(extraPath):\(existingPath)"
-        } else {
-            environment["PATH"] = extraPath
-        }
-        return environment
-    }
-
-    private func runWindowScript(app: ActiveAppSnapshot, windowTitle: String, close: Bool) {
-        let processName = appleScriptEscaped(app.name)
-        let title = appleScriptEscaped(windowTitle)
-        let action = close ? "click button 1 of targetWindow" : "perform action \"AXRaise\" of targetWindow"
-        let script = """
-        tell application "System Events"
-            if exists process "\(processName)" then
-                tell process "\(processName)"
-                    if "\(title)" is not "" and exists window "\(title)" then
-                        set targetWindow to window "\(title)"
-                    else if (count of windows) > 0 then
-                        set targetWindow to window 1
-                    else
-                        return
-                    end if
-                    \(action)
-                end tell
-            end if
-        end tell
-        """
-        NSAppleScript(source: script)?.executeAndReturnError(nil)
-    }
-
-    private func appleScriptEscaped(_ value: String) -> String {
-        value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
     }
 
     private func taskTitle(from input: String) -> String {
@@ -3348,665 +2155,6 @@ final class AppStore: ObservableObject {
                         bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
                 ))
         }
-
-        private static let starterScratchpadManifest = #"""
-        {
-            "schemaVersion": 1,
-            "id": "scratchpad-runtime",
-            "kind": "runtime",
-            "name": "Scratchpad",
-            "details": "Quick local notes without rebuilding Orc.",
-            "icon": "note.text",
-            "blocks": [
-                {
-                    "id": "main",
-                    "type": "group",
-                    "title": "Scratchpad",
-                    "blocks": [
-                        {
-                            "id": "intro",
-                            "type": "text",
-                            "text": "This runtime mini app hot-reloads from App Support. Edit the JSON and save."
-                        },
-                        {
-                            "id": "divider-1",
-                            "type": "divider"
-                        },
-                        {
-                            "id": "notes",
-                            "type": "textarea",
-                            "title": "Notes",
-                            "placeholder": "Write anything here...",
-                            "key": "notes"
-                        },
-                        {
-                            "id": "actions",
-                            "type": "stack",
-                            "layout": "horizontal",
-                            "blocks": [
-                                {
-                                    "id": "copy",
-                                    "type": "button",
-                                    "title": "Copy Notes",
-                                    "action": {
-                                        "type": "copyToClipboard",
-                                        "template": "{{notes}}"
-                                    }
-                                }
-                            ]
-                        }
-                    ]
-                }
-            ]
-        }
-        """#
-
-        private static let starterQuickTaskManifest = #"""
-        {
-            "schemaVersion": 1,
-            "id": "quick-task-runtime",
-            "kind": "runtime",
-            "name": "Quick Task",
-            "details": "Compose a task prompt and send it to the selected worker without writing Swift code.",
-            "icon": "bolt.badge.clock",
-            "blocks": [
-                {
-                    "id": "main",
-                    "type": "group",
-                    "title": "Task Form",
-                    "blocks": [
-                        {
-                            "id": "intro",
-                            "type": "text",
-                            "text": "Fill the fields and create a new Orc task from this runtime manifest."
-                        },
-                        {
-                            "id": "divider-1",
-                            "type": "divider"
-                        },
-                        {
-                            "id": "goal",
-                            "type": "input",
-                            "title": "Goal",
-                            "placeholder": "What should Orc do?",
-                            "key": "goal"
-                        },
-                        {
-                            "id": "details",
-                            "type": "textarea",
-                            "title": "Details",
-                            "placeholder": "Extra instructions, acceptance criteria, links...",
-                            "key": "details"
-                        },
-                        {
-                            "id": "actions",
-                            "type": "stack",
-                            "layout": "horizontal",
-                            "blocks": [
-                                {
-                                    "id": "submit",
-                                    "type": "button",
-                                    "title": "Create Task",
-                                    "action": {
-                                        "type": "submitTask",
-                                        "template": "Goal: {{goal}}\n\nDetails:\n{{details}}"
-                                    }
-                                },
-                                {
-                                    "id": "copy",
-                                    "type": "button",
-                                    "title": "Copy Prompt",
-                                    "action": {
-                                        "type": "copyToClipboard",
-                                        "template": "Goal: {{goal}}\n\nDetails:\n{{details}}"
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            ]
-        }
-        """#
-
-                private static let starterRuntimeWebManifest = #"""
-                {
-                        "schemaVersion": 1,
-                    "id": "bridge-demo-web-runtime",
-                        "kind": "runtimeWeb",
-                    "name": "Bridge Demo",
-                    "details": "Starter runtime web app hosted inside Orc with a live JS bridge.",
-                        "icon": "globe",
-                        "entry": "index.html",
-                    "permissions": ["tasks", "clipboard", "openURL", "reloadApps"]
-                }
-                """#
-
-                private static let starterRuntimeWebHTML = #"""
-                <!doctype html>
-                <html lang="en">
-                <head>
-                    <meta charset="utf-8" />
-                    <meta name="viewport" content="width=device-width, initial-scale=1" />
-                      <title>Bridge Demo Runtime</title>
-                    <link rel="stylesheet" href="styles.css" />
-                </head>
-                <body>
-                    <main class="app-shell">
-                        <p class="eyebrow">Orc runtime web app</p>
-                        <h1>Bridge Demo</h1>
-                        <p>Edit these files in App Support and use the Orc bridge without rebuilding Orc.</p>
-                        <div class="actions">
-                            <button id="task">Create demo task</button>
-                            <button id="list">List tasks</button>
-                            <button id="append">Append to latest</button>
-                            <button id="copy">Copy message</button>
-                              <button id="open">Open GitHub</button>
-                            <button id="refresh">Reload page</button>
-                        </div>
-                        <pre id="info"></pre>
-                    </main>
-                    <script src="main.js"></script>
-                </body>
-                </html>
-                """#
-
-                private static let starterRuntimeWebCSS = #"""
-                :root {
-                    color-scheme: dark;
-                    font-family: Inter, system-ui, sans-serif;
-                }
-
-                body {
-                    margin: 0;
-                    padding: 24px;
-                    background: #111315;
-                    color: #f3f5f7;
-                }
-
-                .app-shell {
-                    max-width: 720px;
-                    padding: 24px;
-                    border: 1px solid rgba(255,255,255,0.08);
-                    border-radius: 18px;
-                    background: linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01));
-                }
-
-                .eyebrow {
-                    text-transform: uppercase;
-                    letter-spacing: 0.12em;
-                    color: #7ea6ff;
-                    font-size: 12px;
-                }
-
-                button {
-                    margin-top: 12px;
-                    border: 0;
-                    border-radius: 10px;
-                    padding: 10px 14px;
-                    background: #2d6cff;
-                    color: white;
-                    font: inherit;
-                    cursor: pointer;
-                }
-
-                .actions {
-                    display: flex;
-                    gap: 10px;
-                    flex-wrap: wrap;
-                }
-
-                pre {
-                    margin-top: 16px;
-                    padding: 12px;
-                    border-radius: 12px;
-                    background: rgba(255,255,255,0.05);
-                    color: #cfd6dd;
-                    white-space: pre-wrap;
-                }
-                """#
-
-                private static let starterRuntimeWebJS = #"""
-                const info = document.getElementById('info');
-                const refresh = document.getElementById('refresh');
-                const task = document.getElementById('task');
-                const list = document.getElementById('list');
-                const append = document.getElementById('append');
-                const copy = document.getElementById('copy');
-                const open = document.getElementById('open');
-
-                const payload = {
-                    userAgent: navigator.userAgent,
-                    bridge: typeof window.orc !== 'undefined' ? Object.keys(window.orc) : [],
-                    permissions: window.orc?.environment?.permissions ?? [],
-                    loadedAt: new Date().toISOString()
-                };
-
-                info.textContent = JSON.stringify(payload, null, 2);
-
-                refresh?.addEventListener('click', () => {
-                    window.location.reload();
-                });
-
-                task?.addEventListener('click', async () => {
-                    try {
-                        await window.orc.createTask({
-                            prompt: 'Create a tiny demo task from the runtime web bridge.'
-                        });
-                        info.textContent = 'Demo task created via Orc bridge.';
-                    } catch (error) {
-                        info.textContent = String(error);
-                    }
-                });
-
-                list?.addEventListener('click', async () => {
-                    try {
-                        const result = await window.orc.listTasks({ limit: 5 });
-                        info.textContent = JSON.stringify(result, null, 2);
-                    } catch (error) {
-                        info.textContent = String(error);
-                    }
-                });
-
-                append?.addEventListener('click', async () => {
-                    try {
-                        const result = await window.orc.listTasks({ limit: 1 });
-                        const latest = result.tasks?.[0];
-                        if (!latest) {
-                            info.textContent = 'No tasks available to append to.';
-                            return;
-                        }
-                        await window.orc.appendTask({
-                            taskID: latest.id,
-                            text: 'Follow-up from Bridge Demo web app.'
-                        });
-                        const updated = await window.orc.getTask({ taskID: latest.id });
-                        info.textContent = JSON.stringify(updated, null, 2);
-                    } catch (error) {
-                        info.textContent = String(error);
-                    }
-                });
-
-                copy?.addEventListener('click', async () => {
-                    try {
-                        await window.orc.copyToClipboard({
-                            text: 'Copied from Hello Web runtime app.'
-                        });
-                        info.textContent = 'Copied text via Orc bridge.';
-                    } catch (error) {
-                        info.textContent = String(error);
-                    }
-                });
-
-                open?.addEventListener('click', async () => {
-                    try {
-                        await window.orc.openURL({
-                            url: 'https://github.com/'
-                        });
-                        info.textContent = 'Opened URL via Orc bridge.';
-                    } catch (error) {
-                        info.textContent = String(error);
-                    }
-                });
-                """#
-
-                private static let starterRuntimeWebConsoleManifest = #"""
-                {
-                        "schemaVersion": 1,
-                        "id": "bridge-console-web-runtime",
-                        "kind": "runtimeWeb",
-                        "name": "Bridge Console",
-                        "details": "Starter runtime web app with task bridge controls.",
-                        "icon": "terminal",
-                        "entry": "index.html",
-                    "permissions": ["tasks", "clipboard", "openURL", "reloadApps", "terminal"]
-                }
-                """#
-
-                private static let starterRuntimeWebConsoleHTML = #"""
-                <!doctype html>
-                <html lang="en">
-                <head>
-                    <meta charset="utf-8" />
-                    <meta name="viewport" content="width=device-width, initial-scale=1" />
-                    <title>Bridge Console</title>
-                    <link rel="stylesheet" href="styles.css" />
-                </head>
-                <body>
-                    <main class="app-shell">
-                        <p class="eyebrow">Orc runtime web app</p>
-                        <h1>Bridge Console</h1>
-                        <p>Use the first Orc task bridge methods directly from a runtime web app.</p>
-                        <div class="actions">
-                            <button id="task">Create demo task</button>
-                            <button id="list">List tasks</button>
-                            <button id="append">Append to latest</button>
-                            <button id="copy">Copy message</button>
-                            <button id="open">Open GitHub</button>
-                            <button id="refresh">Reload page</button>
-                        </div>
-                        <pre id="info"></pre>
-                    </main>
-                    <script src="main.js"></script>
-                </body>
-                </html>
-                """#
-
-                private static let starterRuntimeWebConsoleJS = #"""
-                const info = document.getElementById('info');
-                const refresh = document.getElementById('refresh');
-                const task = document.getElementById('task');
-                const list = document.getElementById('list');
-                const append = document.getElementById('append');
-                const copy = document.getElementById('copy');
-                const open = document.getElementById('open');
-
-                const payload = {
-                    userAgent: navigator.userAgent,
-                    bridge: typeof window.orc !== 'undefined' ? Object.keys(window.orc) : [],
-                    permissions: window.orc?.environment?.permissions ?? [],
-                    loadedAt: new Date().toISOString()
-                };
-
-                info.textContent = JSON.stringify(payload, null, 2);
-
-                refresh?.addEventListener('click', () => {
-                    window.location.reload();
-                });
-
-                task?.addEventListener('click', async () => {
-                    try {
-                        await window.orc.createTask({
-                            prompt: 'Create a tiny demo task from the runtime web bridge.'
-                        });
-                        info.textContent = 'Demo task created via Orc bridge.';
-                    } catch (error) {
-                        info.textContent = String(error);
-                    }
-                });
-
-                list?.addEventListener('click', async () => {
-                    try {
-                        const result = await window.orc.listTasks({ limit: 5 });
-                        info.textContent = JSON.stringify(result, null, 2);
-                    } catch (error) {
-                        info.textContent = String(error);
-                    }
-                });
-
-                append?.addEventListener('click', async () => {
-                    try {
-                        const result = await window.orc.listTasks({ limit: 1 });
-                        const latest = result.tasks?.[0];
-                        if (!latest) {
-                            info.textContent = 'No tasks available to append to.';
-                            return;
-                        }
-                        await window.orc.appendTask({
-                            taskID: latest.id,
-                            text: 'Follow-up from Bridge Console web app.'
-                        });
-                        const updated = await window.orc.getTask({ taskID: latest.id });
-                        info.textContent = JSON.stringify(updated, null, 2);
-                    } catch (error) {
-                        info.textContent = String(error);
-                    }
-                });
-
-                copy?.addEventListener('click', async () => {
-                    try {
-                        await window.orc.copyToClipboard({
-                            text: 'Copied from Bridge Console runtime app.'
-                        });
-                        info.textContent = 'Copied text via Orc bridge.';
-                    } catch (error) {
-                        info.textContent = String(error);
-                    }
-                });
-
-                open?.addEventListener('click', async () => {
-                    try {
-                        await window.orc.openURL({
-                            url: 'https://github.com/'
-                        });
-                        info.textContent = 'Opened URL via Orc bridge.';
-                    } catch (error) {
-                        info.textContent = String(error);
-                    }
-                });
-                """#
-
-                private static let starterRuntimeWebTerminalManifest = #"""
-                {
-                        "schemaVersion": 1,
-                        "id": "bridge-terminal-web-runtime",
-                        "kind": "runtimeWeb",
-                        "name": "Terminal Bridge",
-                        "details": "Starter runtime web app for permissioned Orc terminal sessions.",
-                        "icon": "terminal.fill",
-                        "entry": "index.html",
-                        "permissions": ["terminal", "reloadApps"]
-                }
-                """#
-
-                private static let starterRuntimeWebTerminalHTML = #"""
-                <!doctype html>
-                <html lang="en">
-                <head>
-                    <meta charset="utf-8" />
-                    <meta name="viewport" content="width=device-width, initial-scale=1" />
-                    <title>Terminal Bridge</title>
-                    <link rel="stylesheet" href="styles.css" />
-                </head>
-                <body>
-                    <main class="app-shell">
-                        <p class="eyebrow">Orc runtime web app</p>
-                        <h1>Terminal Bridge</h1>
-                        <p>Start a terminal session through Orc, then poll output without leaving the app shell.</p>
-                        <div class="actions">
-                            <button id="pwd">Run pwd</button>
-                            <button id="list">Run ls</button>
-                            <button id="sleep">Run sleep 20</button>
-                            <button id="poll">Poll output</button>
-                            <button id="stop">Stop session</button>
-                        </div>
-                        <pre id="info"></pre>
-                    </main>
-                    <script src="main.js"></script>
-                </body>
-                </html>
-                """#
-
-                private static let starterRuntimeWebTerminalJS = #"""
-                const info = document.getElementById('info');
-                const pwd = document.getElementById('pwd');
-                const list = document.getElementById('list');
-                const sleep = document.getElementById('sleep');
-                const poll = document.getElementById('poll');
-                const stop = document.getElementById('stop');
-
-                let activeSessionID = null;
-                let offset = 0;
-
-                function render(value) {
-                    info.textContent = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-                }
-
-                async function start(command) {
-                    const result = await window.orc.startTerminalSession({ command });
-                    activeSessionID = result.session?.id ?? null;
-                    offset = result.session?.nextOffset ?? 0;
-                    render(result);
-                }
-
-                async function pollSession() {
-                    if (!activeSessionID) {
-                        render('No active session. Start one first.');
-                        return;
-                    }
-                    const result = await window.orc.readTerminalSession({ sessionID: activeSessionID, offset });
-                    offset = result.session?.nextOffset ?? offset;
-                    render(result);
-                }
-
-                pwd?.addEventListener('click', async () => {
-                    try {
-                        await start('pwd');
-                    } catch (error) {
-                        render(String(error));
-                    }
-                });
-
-                list?.addEventListener('click', async () => {
-                    try {
-                        await start('ls');
-                    } catch (error) {
-                        render(String(error));
-                    }
-                });
-
-                sleep?.addEventListener('click', async () => {
-                    try {
-                        await start('echo started && sleep 20 && echo finished');
-                    } catch (error) {
-                        render(String(error));
-                    }
-                });
-
-                poll?.addEventListener('click', async () => {
-                    try {
-                        await pollSession();
-                    } catch (error) {
-                        render(String(error));
-                    }
-                });
-
-                stop?.addEventListener('click', async () => {
-                    if (!activeSessionID) {
-                        render('No active session to stop.');
-                        return;
-                    }
-                    try {
-                        const result = await window.orc.stopTerminalSession({ sessionID: activeSessionID });
-                        render(result);
-                    } catch (error) {
-                        render(String(error));
-                    }
-                });
-
-                render({
-                    bridge: Object.keys(window.orc ?? {}),
-                    permissions: window.orc?.environment?.permissions ?? []
-                });
-                """#
-
-    private static let byteCountFormatter: ByteCountFormatter = {
-        let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useKB, .useMB, .useGB]
-        formatter.countStyle = .file
-        return formatter
-    }()
-
-    private func fileSize(at url: URL) throws -> Int64 {
-        let values = try url.resourceValues(forKeys: [.fileSizeKey])
-        return Int64(values.fileSize ?? 0)
-    }
-
-    private func uniqueFileURL(in directory: URL, baseName: String, pathExtension: String) -> URL {
-        let safeBaseName = baseName
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/", with: "-")
-        let fallbackName = safeBaseName.isEmpty ? "image-min" : safeBaseName
-        var candidate = directory.appendingPathComponent(fallbackName).appendingPathExtension(pathExtension)
-        var suffix = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = directory.appendingPathComponent("\(fallbackName)-\(suffix)").appendingPathExtension(pathExtension)
-            suffix += 1
-        }
-        return candidate
-    }
-
-    private func writeMinifiedImage(sourceURL: URL, outputURL: URL, quality: Double, maxDimension: Int) throws {
-        guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil) else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxDimension
-        ]
-
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-            ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
-        else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-
-        guard let destination = CGImageDestinationCreateWithURL(
-            outputURL as CFURL,
-            UTType.jpeg.identifier as CFString,
-            1,
-            nil
-        ) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-
-        let destinationOptions: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: quality
-        ]
-        CGImageDestinationAddImage(destination, image, destinationOptions as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-    }
-
-    private func resolveOrcSourceURL() -> URL? {
-        let bundleURL = Bundle.main.bundleURL
-        if bundleURL.pathExtension == "app" {
-            let distURL = bundleURL.deletingLastPathComponent()
-            let workspaceURL = distURL.deletingLastPathComponent()
-            if distURL.lastPathComponent == "dist", isOrcSourceRoot(workspaceURL) {
-                return workspaceURL
-            }
-        }
-
-        let currentURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        if isOrcSourceRoot(currentURL) {
-            return currentURL
-        }
-
-        return nil
-    }
-
-    private func isOrcSourceRoot(_ url: URL) -> Bool {
-        FileManager.default.fileExists(atPath: url.appendingPathComponent("Package.swift").path)
-            && FileManager.default.fileExists(atPath: url.appendingPathComponent("Sources/Orc/App/OrcApp.swift").path)
-    }
-
-    private func captureClipboardIfNeeded(force: Bool = false) {
-        let pasteboard = NSPasteboard.general
-        guard force || pasteboard.changeCount != pasteboardChangeCount else { return }
-        pasteboardChangeCount = pasteboard.changeCount
-
-        guard let text = pasteboard.string(forType: .string)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty else {
-            return
-        }
-
-        if clipboardHistory.first?.text == text {
-            return
-        }
-
-        clipboardHistory.removeAll { $0.text == text }
-        clipboardHistory.insert(ClipboardHistoryItem(text: text), at: 0)
-        if clipboardHistory.count > 50 {
-            clipboardHistory.removeLast(clipboardHistory.count - 50)
-        }
-        exportClipboardHistoryForWorkers()
-        persist()
-    }
 
     private func defaultModel(for worker: WorkerKind) -> String {
         switch worker {
@@ -4183,8 +2331,6 @@ final class AppStore: ObservableObject {
             persist()
         case .completed(let finalOutput):
             sessions[taskID] = nil
-            refreshMusicLibraryFromDisk()
-            playPendingMusicIfAvailable()
             let summary = summarize(finalOutput)
             updateTask(taskID) { task in
                 task.status = .review
@@ -4236,8 +2382,6 @@ final class AppStore: ObservableObject {
             tasks: tasks,
             messages: messages,
             settings: settings,
-            clipboardHistory: clipboardHistory,
-            musicTracks: musicTracks,
             orchestratorMemory: orchestratorMemory
         ))
     }
@@ -4254,47 +2398,6 @@ final class AppStore: ObservableObject {
         }
         if orchestratorMemory.count > 500 {
             orchestratorMemory.removeFirst(orchestratorMemory.count - 500)
-        }
-    }
-
-    private func ensureBundledMusicSources() {
-        let bundledSources = [
-            MusicSourceRecord(
-                id: UUID(uuidString: "4B63AF29-8018-4490-8C41-6455CFF0133B")!,
-                title: "Let Me Be",
-                url: "https://music.youtube.com/search?q=let%20me%20be",
-                kind: "youtubeMusic",
-                addedAt: Date(timeIntervalSince1970: 0)
-            )
-        ]
-
-        var sourceRecords = loadMusicSourceRecords()
-        var changed = false
-
-        for source in bundledSources {
-            let sourceTitle = normalizedTitle(source.title)
-            let alreadyExists = sourceRecords.contains { record in
-                record.id == source.id
-                    || record.url == source.url
-                    || tracksMatch(normalizedTitle(record.title), sourceTitle)
-            }
-
-            if !alreadyExists {
-                sourceRecords.append(source)
-                changed = true
-            }
-        }
-
-        guard changed else { return }
-
-        do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(sourceRecords)
-            try data.write(to: musicSourcesURL, options: [.atomic])
-        } catch {
-            NSLog("Failed to write Orc music sources: \(error.localizedDescription)")
         }
     }
 
@@ -4328,113 +2431,6 @@ final class AppStore: ObservableObject {
             || lowercased.contains("\"input_tokens\"")
             || lowercased.contains("codex_mcp::rmcp_client")
             || lowercased.contains("codex_core_plugins::manifest")
-    }
-}
-
-private enum MiniAppCommand {
-    case addMusic(String)
-    case playMusic(String)
-
-    static func parse(_ input: String) -> MiniAppCommand? {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lowercased = trimmed.lowercased()
-
-        if isAddMusicCommand(lowercased),
-           let title = extractedTitle(from: trimmed, commandPrefixes: ["add", "download", "dowlonad", "save", "додай", "добав", "добавь"]) {
-            return .addMusic(title)
-        }
-
-        if isPlayMusicCommand(lowercased),
-           let title = extractedTitle(from: trimmed, commandPrefixes: ["play", "увімкни", "включи", "заграй", "програй"]) {
-            return .playMusic(title)
-        }
-
-        return nil
-    }
-
-    private static func isAddMusicCommand(_ lowercased: String) -> Bool {
-        let hasAddVerb = lowercased.contains("add")
-            || lowercased.contains("download")
-            || lowercased.contains("dowlonad")
-            || lowercased.contains("save")
-            || lowercased.contains("додай")
-            || lowercased.contains("добав")
-        let mentionsMusic = lowercased.contains("music")
-            || lowercased.contains("музик")
-        let mentionsMiniAppDestination = lowercased.contains("to mini app")
-            || lowercased.contains("to miniapp")
-            || lowercased.contains("tominiapp")
-            || lowercased.contains("to mini apps")
-            || lowercased.contains("to miniapps")
-            || lowercased.contains("tominiapps")
-        return hasAddVerb && (mentionsMusic || mentionsMiniAppDestination)
-    }
-
-    private static func isPlayMusicCommand(_ lowercased: String) -> Bool {
-        lowercased.hasPrefix("play ")
-            || lowercased.hasPrefix("увімкни ")
-            || lowercased.hasPrefix("включи ")
-            || lowercased.hasPrefix("заграй ")
-            || lowercased.hasPrefix("програй ")
-    }
-
-    private static func extractedTitle(from input: String, commandPrefixes: [String]) -> String? {
-        if let quoted = quotedText(in: input), !quoted.isEmpty {
-            return quoted
-        }
-
-        var title = input
-        for prefix in commandPrefixes {
-            if let range = title.range(of: prefix, options: [.caseInsensitive, .anchored]) {
-                title.removeSubrange(range)
-                break
-            }
-        }
-
-        let connectorPhrases = [
-            "and add it to music",
-            "add it to music",
-            "to music miniapps",
-            "to music miniapp",
-            "music miniapps",
-            "music miniapp",
-            "to mini apps",
-            "to mini app",
-            "to miniapps",
-            "to miniapp",
-            "tominiapps",
-            "tominiapp",
-            "mini apps",
-            "mini app",
-            "miniapps",
-            "miniapp",
-            "to music",
-            "in music",
-            "song",
-            "у музику",
-            "в музику",
-            "до музики"
-        ]
-        for phrase in connectorPhrases {
-            title = title.replacingOccurrences(of: phrase, with: "", options: [.caseInsensitive])
-        }
-
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private static func quotedText(in input: String) -> String? {
-        let pairs = [("\"", "\""), ("'", "'"), ("“", "”"), ("«", "»")]
-        for (opening, closing) in pairs {
-            guard let start = input.range(of: opening) else { continue }
-            guard let end = input[start.upperBound...].range(of: closing) else { continue }
-            let quoted = input[start.upperBound..<end.lowerBound]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !quoted.isEmpty {
-                return quoted
-            }
-        }
-        return nil
     }
 }
 

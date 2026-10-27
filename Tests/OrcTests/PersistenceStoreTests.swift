@@ -44,4 +44,30 @@ import Testing
         try text.write(to: store.stateURL, atomically: true, encoding: .utf8)
         #expect(store.load() == nil)
     }
+
+    @Test func oldStateWithRemovedAppsStillDecodesAndDropsThem() throws {
+        var settings = AppSettings.defaults
+        let chatID = UUID(uuidString: "41D73278-E4C2-4690-901F-A96642DAE531")!
+        settings.miniApps = [
+            MiniAppDefinition(id: UUID(uuidString: "4F8F9B6A-7B4F-4D5D-9A54-0A07F54C8B34")!, kind: "clipboardHistory", name: "Clipboard History", source: .builtIn),
+            MiniAppDefinition(id: UUID(uuidString: "9D037695-5537-49F9-96D9-351F7D3F17E9")!, kind: "activeApps", name: "Active Apps", source: .builtIn),
+            MiniAppDefinition(id: chatID, kind: "chat", name: "Chat", source: .builtIn),
+            MiniAppDefinition(name: "Old prompt app", source: .runtime)
+        ]
+        store.save(PersistedState(schemaVersion: nil, tasks: [], messages: [], settings: settings))
+        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store.stateURL)) as? [String: Any])
+        object["clipboardHistory"] = [["id": UUID().uuidString, "text": "hi", "copiedAt": "2026-01-01T00:00:00Z"]]
+        object["musicTracks"] = [["id": UUID().uuidString, "title": "Song", "filePath": "/tmp/a.mp3"]]
+        try JSONSerialization.data(withJSONObject: object).write(to: store.stateURL)
+        let loaded = try #require(store.load())
+        #expect(loaded.settings.miniApps?.count == 4)
+        let apps = try #require(loaded.settings.normalized.miniApps)
+        #expect(apps.map(\.kind) == ["chat"])
+        #expect(apps.first?.id == chatID)
+    }
+
+    @Test func missingChatAppIsRecreated() throws {
+        let apps = try #require(AppSettings.defaults.normalized.miniApps)
+        #expect(apps.map(\.kind) == ["chat"])
+    }
 }

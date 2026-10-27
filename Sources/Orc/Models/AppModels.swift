@@ -685,215 +685,6 @@ struct MiniAppDefinition: Identifiable, Codable, Equatable, Sendable {
         runtimeFolderPath = try container.decodeIfPresent(String.self, forKey: .runtimeFolderPath)
         runtimeVersionToken = try container.decodeIfPresent(String.self, forKey: .runtimeVersionToken)
     }
-
-    static let clipboardHistory = MiniAppDefinition(
-        id: UUID(uuidString: "4F8F9B6A-7B4F-4D5D-9A54-0A07F54C8B34")!,
-        kind: "clipboardHistory",
-        name: "Clipboard History",
-        details: "Recent text copied on this Mac.",
-        source: .builtIn,
-        icon: "doc.on.clipboard",
-        promptTemplate: "",
-        worker: .codex
-    )
-
-    static let devices = MiniAppDefinition(
-        id: UUID(uuidString: "C3D1E0A2-5B7F-4E8C-9F21-6A4D2B8E7C10")!,
-        kind: "devices",
-        name: "Devices",
-        details: "Open your apps on phones and browsers on the same Wi-Fi.",
-        source: .builtIn,
-        icon: "iphone.and.arrow.forward",
-        promptTemplate: "",
-        worker: .codex
-    )
-
-    static let activeApps = MiniAppDefinition(
-        id: UUID(uuidString: "9D037695-5537-49F9-96D9-351F7D3F17E9")!,
-        kind: "activeApps",
-        name: "Active Apps",
-        details: "Sleep and resume running Mac apps.",
-        source: .builtIn,
-        icon: "macwindow.badge.plus",
-        promptTemplate: "",
-        worker: .codex
-    )
-
-    static let musicPlayer = MiniAppDefinition(
-        id: UUID(uuidString: "2A0F70B8-53CB-4C20-A1B6-7990897E89C8")!,
-        kind: "musicPlayer",
-        name: "Music",
-        details: "Local songs player.",
-        source: .builtIn,
-        icon: "music.note",
-        promptTemplate: "",
-        worker: .codex
-    )
-
-    static let imageMinifier = MiniAppDefinition(
-        id: UUID(uuidString: "69B86AF2-8C06-4D0E-A359-1C7E9A2FB3C2")!,
-        kind: "imageMinifier",
-        name: "Image Minifier",
-        details: "Compress and resize image files.",
-        source: .builtIn,
-        icon: "photo",
-        promptTemplate: "",
-        worker: .codex
-    )
-
-    static let socialDownloader = MiniAppDefinition(
-        id: UUID(uuidString: "96B4BB7A-2E0B-4A5C-9E7F-E96DEB487DAA")!,
-        kind: "socialDownloader",
-        name: "Video Downloader",
-        details: "Download YouTube or Instagram videos with yt-dlp.",
-        source: .builtIn,
-        icon: "arrow.down.circle",
-        promptTemplate: "",
-        worker: .codex
-    )
-}
-
-struct ClipboardHistoryItem: Identifiable, Codable, Equatable, Sendable {
-    var id: UUID
-    var text: String
-    var copiedAt: Date
-
-    init(id: UUID = UUID(), text: String, copiedAt: Date = Date()) {
-        self.id = id
-        self.text = text
-        self.copiedAt = copiedAt
-    }
-}
-
-struct MusicTrack: Identifiable, Codable, Equatable, Sendable {
-    var id: UUID
-    var title: String
-    var artist: String
-    var filePath: String
-    var sourceURL: String?
-    var sourceKind: String?
-    var addedAt: Date
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case title
-        case artist
-        case filePath
-        case sourceURL
-        case sourceKind
-        case addedAt
-    }
-
-    init(
-        id: UUID = UUID(),
-        title: String,
-        artist: String = "",
-        filePath: String = "",
-        sourceURL: String? = nil,
-        sourceKind: String? = nil,
-        addedAt: Date = Date()
-    ) {
-        self.id = id
-        self.title = title
-        self.artist = artist
-        self.filePath = filePath
-        self.sourceURL = sourceURL
-        self.sourceKind = sourceKind
-        self.addedAt = addedAt
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(UUID.self, forKey: .id)
-        title = try container.decode(String.self, forKey: .title)
-        artist = try container.decodeIfPresent(String.self, forKey: .artist) ?? ""
-        filePath = try container.decodeIfPresent(String.self, forKey: .filePath) ?? ""
-        sourceURL = try container.decodeIfPresent(String.self, forKey: .sourceURL)
-        sourceKind = try container.decodeIfPresent(String.self, forKey: .sourceKind)
-        addedAt = try container.decode(Date.self, forKey: .addedAt)
-    }
-}
-
-struct MusicSourceRecord: Identifiable, Codable, Equatable, Sendable {
-    var id: UUID
-    var title: String
-    var artist: String
-    var url: String
-    var kind: String
-    var addedAt: Date
-
-    init(
-        id: UUID = UUID(),
-        title: String,
-        artist: String = "",
-        url: String,
-        kind: String = "youtubeMusic",
-        addedAt: Date = Date()
-    ) {
-        self.id = id
-        self.title = title
-        self.artist = artist
-        self.url = url
-        self.kind = kind
-        self.addedAt = addedAt
-    }
-}
-
-enum MusicServiceKind: String, CaseIterable, Identifiable, Sendable {
-    case spotify
-    case appleMusic
-    case youtubeMusic
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .spotify: "Spotify"
-        case .appleMusic: "Apple Music"
-        case .youtubeMusic: "YouTube Music"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .spotify: "dot.radiowaves.left.and.right"
-        case .appleMusic: "music.note"
-        case .youtubeMusic: "play.rectangle"
-        }
-    }
-}
-
-enum YouTubeCookiesBrowser: String, CaseIterable, Identifiable, Sendable {
-    case none
-    case safari
-    case chrome
-    case brave
-    case firefox
-    case edge
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .none: "No Cookies"
-        case .safari: "Safari"
-        case .chrome: "Chrome"
-        case .brave: "Brave"
-        case .firefox: "Firefox"
-        case .edge: "Edge"
-        }
-    }
-
-    var ytDLPValue: String? {
-        switch self {
-        case .none: nil
-        case .safari: "safari"
-        case .chrome: "chrome"
-        case .brave: "brave"
-        case .firefox: "firefox"
-        case .edge: "edge"
-        }
-    }
 }
 
 struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
@@ -1041,27 +832,8 @@ struct AppSettings: Codable, Equatable, Sendable {
         copy.taskProvider = normalizedTaskWorker.providerName
         copy.chatModel = Self.normalizedModel(copy.chatModel, for: normalizedChatWorker, purpose: .chat)
         copy.taskModel = Self.normalizedModel(copy.taskModel, for: normalizedTaskWorker, purpose: .task)
-        var miniApps = (copy.miniApps ?? []).map(Self.normalizedMiniApp)
-        miniApps.removeAll { $0.kind == "webApp" }
-        if !miniApps.contains(where: { $0.kind == "clipboardHistory" }) {
-            miniApps.insert(.clipboardHistory, at: 0)
-        }
-        if !miniApps.contains(where: { $0.kind == "activeApps" }) {
-            let insertionIndex = min(1, miniApps.count)
-            miniApps.insert(.activeApps, at: insertionIndex)
-        }
-        if !miniApps.contains(where: { $0.kind == "musicPlayer" }) {
-            miniApps.append(.musicPlayer)
-        }
-        if !miniApps.contains(where: { $0.kind == "imageMinifier" }) {
-            miniApps.append(.imageMinifier)
-        }
-        if !miniApps.contains(where: { $0.kind == "socialDownloader" }) {
-            miniApps.append(.socialDownloader)
-        }
-        if !miniApps.contains(where: { $0.kind == "devices" }) {
-            miniApps.append(.devices)
-        }
+        var miniApps = (copy.miniApps ?? [])
+        miniApps.removeAll { $0.kind != "chat" }
         if !miniApps.contains(where: { $0.kind == "chat" }) {
             miniApps.insert(MiniAppDefinition(
                 id: UUID(uuidString: "41D73278-E4C2-4690-901F-A96642DAE531")!,
@@ -1070,33 +842,6 @@ struct AppSettings: Codable, Equatable, Sendable {
             ), at: 0)
         }
         copy.miniApps = miniApps
-        return copy
-    }
-
-    private static func normalizedMiniApp(_ miniApp: MiniAppDefinition) -> MiniAppDefinition {
-        var copy = miniApp
-        switch copy.kind {
-        case "clipboardHistory":
-            copy.source = .builtIn
-            if copy.icon.isEmpty { copy.icon = "doc.on.clipboard" }
-        case "activeApps":
-            copy.source = .builtIn
-            if copy.icon.isEmpty { copy.icon = "macwindow.badge.plus" }
-        case "musicPlayer":
-            copy.source = .builtIn
-            if copy.icon.isEmpty { copy.icon = "music.note" }
-        case "imageMinifier":
-            copy.source = .builtIn
-            if copy.icon.isEmpty { copy.icon = "photo" }
-        case "socialDownloader":
-            copy.source = .builtIn
-            if copy.icon.isEmpty { copy.icon = "arrow.down.circle" }
-        case "devices":
-            copy.source = .builtIn
-            if copy.icon.isEmpty { copy.icon = "iphone.and.arrow.forward" }
-        default:
-            copy.source = .runtime
-        }
         return copy
     }
 
@@ -1153,7 +898,5 @@ struct PersistedState: Codable {
     var tasks: [PMTask]
     var messages: [ChatMessage]
     var settings: AppSettings
-    var clipboardHistory: [ClipboardHistoryItem]?
-    var musicTracks: [MusicTrack]?
     var orchestratorMemory: [TaskMemoryEntry]?
 }
