@@ -31,10 +31,10 @@ struct RuntimeWebAppHostView: View {
                 reloadToken: miniApp.runtimeVersionToken ?? ""
             )
         } else {
-            ContentUnavailableView(
-                "Web App Unavailable",
+            CompatEmptyState(
+                title: "Web App Unavailable",
                 systemImage: "exclamationmark.triangle",
-                description: Text("This runtime web app folder or entry file is missing.")
+                description: "This runtime web app folder or entry file is missing."
             )
         }
     }

@@ -118,10 +118,10 @@ struct FloatingPanelView: View {
             restorePinned()
             versionControl.startMonitoring(apps: { store.allMiniApps }, reload: { store.reloadRuntimeMiniApps(announceInChat: false) })
         }
-        .onChange(of: selectedID) { _, _ in
+        .onChangeCompat(of: selectedID) { _ in
             if let app = selectedApp { Task { await versionControl.refresh(app) } }
         }
-        .onChange(of: store.allMiniApps.map(\.id)) { _, ids in
+        .onChangeCompat(of: store.allMiniApps.map(\.id)) { ids in
             restorePinned()
             let before = openedTabs.count
             openedTabs.removeAll { !ids.contains($0.appID) }
@@ -129,7 +129,7 @@ struct FloatingPanelView: View {
             appChatOpenIDs.formIntersection(openedTabs.map(\.id))
             if let selectedID, !openedTabs.contains(where: { $0.id == selectedID }) { showLauncher() }
         }
-        .onChange(of: store.requestedMiniAppID) { _, id in
+        .onChangeCompat(of: store.requestedMiniAppID) { id in
             if let app = store.miniApp(with: id) { open(app, forceNew: false) }
             store.requestedMiniAppID = nil
         }
@@ -188,7 +188,7 @@ struct FloatingPanelView: View {
                     }
                     .padding(.vertical, 3)
                 }
-                .onChange(of: selectedID) { _, id in
+                .onChangeCompat(of: selectedID) { id in
                     if let id { proxy.scrollTo(id, anchor: .center) }
                     else { proxy.scrollTo("new-tab-button", anchor: .trailing) }
                 }
@@ -220,7 +220,7 @@ struct FloatingPanelView: View {
             .help(selectedApp.map { "Chat about \($0.name)" } ?? "Open an app to start its dedicated chat")
             .accessibilityLabel("Toggle app chat")
             Menu {
-                SettingsLink { Text("Configuration…") }
+                CompatSettingsLink { Text("Configuration…") }
                 Divider()
                 Button("Reload Apps") { store.reloadRuntimeMiniApps(announceInChat: false) }
                 Button("Open Apps Folder") { store.openRuntimeMiniAppsFolder() }
@@ -257,7 +257,7 @@ struct FloatingPanelView: View {
                 .padding(16).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
                 .frame(maxWidth: 460)
                 if filteredApps.isEmpty {
-                    ContentUnavailableView(store.allMiniApps.isEmpty ? "No apps yet" : "No matching apps", systemImage: "square.grid.2x2", description: Text(store.allMiniApps.isEmpty ? "Open the apps folder to add an app." : "Try another name."))
+                    CompatEmptyState(title: store.allMiniApps.isEmpty ? "No apps yet" : "No matching apps", systemImage: "square.grid.2x2", description: store.allMiniApps.isEmpty ? "Open the apps folder to add an app." : "Try another name.")
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 20)], spacing: 16) {
                         ForEach(filteredApps) { app in

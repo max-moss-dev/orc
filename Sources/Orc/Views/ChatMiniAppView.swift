@@ -116,9 +116,9 @@ struct ChatMiniAppView: View {
                 .padding(.horizontal, miniApp == nil ? 32 : 16).padding(.top, 20).padding(.bottom, 28)
                 .frame(maxWidth: 900).frame(maxWidth: .infinity)
             }
-            .defaultScrollAnchor(.bottom)
-            .onChange(of: chat.current?.messages.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
-            .onChange(of: chat.selectedID) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            .compatDefaultScrollAnchorBottom()
+            .onChangeCompat(of: chat.current?.messages.count) { _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChangeCompat(of: chat.selectedID) { _ in proxy.scrollTo("bottom", anchor: .bottom) }
         }
     }
 
@@ -432,7 +432,7 @@ private struct ChatActivityLog: View {
                 }
                 .frame(maxHeight: 260)
                 .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
-                .onChange(of: steps.count) { _, _ in proxy.scrollTo(running ? "live" : steps.last?.id, anchor: .bottom) }
+                .onChangeCompat(of: steps.count) { _ in proxy.scrollTo(running ? "live" : steps.last?.id, anchor: .bottom) }
             }
         }
     }

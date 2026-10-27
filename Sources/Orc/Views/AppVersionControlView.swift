@@ -92,7 +92,7 @@ struct AppVersionControlView: View {
                     }.disabled(state.busy)
                 } else {
                     Text("Connect your GitHub account in Configuration to create one.").font(.caption).foregroundStyle(.secondary)
-                    SettingsLink { Text("Open Configuration") }
+                    CompatSettingsLink { Text("Open Configuration") }
                 }
                 HStack {
                     TextField("or link an existing repo URL", text: $remoteURL).textFieldStyle(.roundedBorder)

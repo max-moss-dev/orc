@@ -5,7 +5,7 @@ import PackageDescription
 let package = Package(
     name: "Orc",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v13)
     ],
     products: [
         .executable(name: "Orc", targets: ["Orc"])

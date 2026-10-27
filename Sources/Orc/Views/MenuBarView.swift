@@ -9,7 +9,7 @@ struct MenuBarView: View {
             FloatingPanelController.shared.show(store: store)
         }
         .keyboardShortcut(.space, modifiers: [.control, .option])
-        SettingsLink { Text("Configuration…") }
+        CompatSettingsLink { Text("Configuration…") }
         Divider()
         Button("Quit Orc") { NSApp.terminate(nil) }
     }
