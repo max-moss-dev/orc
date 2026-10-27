@@ -293,12 +293,14 @@ final class ChatStore: ObservableObject {
                     self.conversations[i].messages[j].text = "The app could not be installed. Ask me to regenerate it."
                 }
                 if let command = git?.command {
-                    let target = (command.targetAppID ?? scopedApp?.id).flatMap { AppStore.shared.miniApp(with: $0) }
+                    let resolved = ChatGitCommand.resolveTarget(commandTarget: command.targetAppID, scopedApp: scopedApp) { AppStore.shared.miniApp(with: $0) }
                     let messageID = reply.id
                     Task { @MainActor in
                         let note: String
-                        if let target { note = await AppVersionControl.shared.execute(command, on: target) }
-                        else { note = "Tell me which app this git request is for." }
+                        switch resolved {
+                        case .success(let target): note = await AppVersionControl.shared.execute(command, on: target)
+                        case .failure(let error): note = error.message
+                        }
                         guard let i = self.conversations.firstIndex(where: { $0.id == chatID }),
                               let j = self.conversations[i].messages.firstIndex(where: { $0.id == messageID }) else { return }
                         let existing = self.conversations[i].messages[j].text

@@ -1,0 +1,133 @@
+import Foundation
+
+/// Filesystem sandboxing through macOS `sandbox-exec` (SBPL).
+///
+/// SBPL evaluates rules in order and the LAST matching rule wins for an operation, so every profile is built as
+/// `(allow default)`, a broad deny, then narrower re-allows. Network and everything else stays allowed.
+enum AppSandbox {
+    static let executablePath = "/usr/bin/sandbox-exec"
+
+    static var isAvailable: Bool { FileManager.default.isExecutableFile(atPath: executablePath) }
+
+    /// Writable everywhere a process legitimately needs scratch space and devices (never the home folder).
+    static let tempWritePaths = ["/private/tmp", "/private/var/folders", "/private/var/tmp", "/dev"]
+
+    /// Builds the profile.
+    /// - home: folder whose contents are unreadable unless re-allowed.
+    /// - readOnly: subpaths inside (or outside) home that may be read.
+    /// - readWrite: subpaths that may be read and written.
+    /// - writeOnly: extra subpaths that may be written (temp dirs are always added).
+    static func profile(home: String, readOnly: [String], readWrite: [String], extraWritable: [String] = []) -> String {
+        let home = canonical(home)
+        let reads = unique(readOnly.map(canonical) + readWrite.map(canonical))
+        let writes = unique(readWrite.map(canonical) + extraWritable.map(canonical) + tempWritePaths)
+        // Runtimes lstat every ancestor of a path while resolving it, so those folders (and only those) stay stat-able.
+        let ancestors = unique(([home] + reads.flatMap { ancestorFolders(of: $0, below: home) }))
+        var lines = [
+            "(version 1)",
+            "(allow default)",
+            "(deny file-read* (subpath \(quote(home))))",
+            "(allow file-read-metadata" + ancestors.map { " (literal \(quote($0)))" }.joined() + ")",
+        ]
+        for path in reads { lines.append("(allow file-read* (subpath \(quote(path))))") }
+        lines.append("(deny file-write* (subpath \"/\"))")
+        for path in writes { lines.append("(allow file-write* (subpath \(quote(path))))") }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Profile for a mini app backend: reads its folder, data folder and runtime tree; writes only the data folder.
+    static func backendProfile(home: String = NSHomeDirectory(), appFolder: String, dataFolder: String, executable: String) -> String {
+        profile(home: home, readOnly: [appFolder] + runtimeRoots(forExecutable: executable, home: home), readWrite: [dataFolder])
+    }
+
+    /// Profile for a Codex chat reply: reads the working tree, the CLI install and `~/.codex`; writes only `~/.codex` and temp.
+    /// `extraReadable` covers attached files outside the working tree; `workingDirectoryWritable` is only for a user-chosen workspace-write chat.
+    static func codexChatProfile(home: String = NSHomeDirectory(), workingDirectory: String, executable: String,
+                                 extraReadable: [String] = [], workingDirectoryWritable: Bool = false) -> String {
+        let codexHome = ProcessInfo.processInfo.environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? home + "/.codex"
+        return profile(home: home,
+                       readOnly: [workingDirectory] + extraReadable + runtimeRoots(forExecutable: executable, home: home),
+                       readWrite: [codexHome] + (workingDirectoryWritable ? [workingDirectory] : []))
+    }
+
+    /// Returns `/usr/bin/sandbox-exec -p <profile> <executable> <arguments...>`.
+    static func wrap(executable: String, arguments: [String], profile: String) -> (executable: String, arguments: [String]) {
+        (executablePath, ["-p", profile, executable] + arguments)
+    }
+
+    /// Install prefixes of a runtime inside the home folder: both the path as found and its resolved target
+    /// (`~/.nvm/versions/node/v22/bin/codex` links into `lib/node_modules`), plus the node it needs.
+    static func runtimeRoots(forExecutable executable: String, home: String = NSHomeDirectory()) -> [String] {
+        var roots: [String] = []
+        for path in [executable, canonical(executable)] {
+            roots.append(installPrefix(of: path))
+        }
+        // Scripts such as codex start with `#!/usr/bin/env node`, so the node beside them must be readable.
+        let directory = URL(fileURLWithPath: canonical(executable)).deletingLastPathComponent().path
+        roots.append(installPrefix(of: directory + "/node"))
+        // Outside the home folder reads are already allowed; a prefix of `/` or the home itself must never be re-allowed.
+        let home = canonical(home)
+        return unique(roots.map(canonical).filter { $0.hasPrefix(home + "/") })
+    }
+
+    /// `/x/y/bin/tool` gives `/x/y`; a binary that does not sit in a `bin` folder gives its own folder.
+    static func installPrefix(of executable: String) -> String {
+        let url = URL(fileURLWithPath: executable)
+        let directory = url.deletingLastPathComponent()
+        if directory.lastPathComponent == "bin" || directory.lastPathComponent == "sbin" {
+            return directory.deletingLastPathComponent().path
+        }
+        return directory.path
+    }
+
+    /// Resolves symlinks (`/var` to `/private/var`, linked nvm folders) even for paths that do not exist yet.
+    static func canonical(_ path: String) -> String {
+        var url = URL(fileURLWithPath: path)
+        var tail: [String] = []
+        while !FileManager.default.fileExists(atPath: url.path), url.path != "/" {
+            tail.insert(url.lastPathComponent, at: 0)
+            url.deleteLastPathComponent()
+        }
+        // realpath, not resolvingSymlinksInPath: Foundation rewrites /private/var back to /var, which SBPL does not match.
+        var resolved = url.path.withCString { pointer -> String in
+            guard let result = realpath(pointer, nil) else { return url.path }
+            defer { free(result) }
+            return String(cString: result)
+        }
+        for component in tail { resolved += (resolved == "/" ? "" : "/") + component }
+        return resolved
+    }
+
+    /// SBPL string literal: wrap in quotes, escape backslashes and quotes, drop control characters.
+    static func quote(_ value: String) -> String {
+        var out = "\""
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "\\": out += "\\\\"
+            case "\"": out += "\\\""
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default: if scalar.value >= 0x20 { out.unicodeScalars.append(scalar) }
+            }
+        }
+        return out + "\""
+    }
+
+    /// Folders strictly between `home` and `path` (exclusive of both), outermost first.
+    static func ancestorFolders(of path: String, below home: String) -> [String] {
+        guard path.hasPrefix(home + "/") else { return [] }
+        var result: [String] = []
+        var url = URL(fileURLWithPath: path).deletingLastPathComponent()
+        while url.path.hasPrefix(home + "/") {
+            result.insert(url.path, at: 0)
+            url.deleteLastPathComponent()
+        }
+        return result
+    }
+
+    private static func unique(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        return values.filter { seen.insert($0).inserted }
+    }
+}

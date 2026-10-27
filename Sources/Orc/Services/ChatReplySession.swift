@@ -68,8 +68,26 @@ final class ChatReplySession {
             imagePaths: imagePaths
         )
 
-        process.executableURL = URL(fileURLWithPath: command.executable)
-        process.arguments = command.arguments
+        var launchExecutable = command.executable
+        var launchArguments = command.arguments
+        if chatOnly, worker == .codex {
+            // Codex's own read-only sandbox still lets it read the whole disk; confine reads to the working tree, its install and ~/.codex.
+            guard AppSandbox.isAvailable else {
+                Task { @MainActor in
+                    self.eventHandler(.failed("Chat replies run inside the macOS sandbox, but /usr/bin/sandbox-exec is missing. The reply was not started."))
+                }
+                return
+            }
+            let profile = AppSandbox.codexChatProfile(
+                workingDirectory: command.currentDirectory ?? NSHomeDirectory(),
+                executable: command.executable,
+                extraReadable: imagePaths.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path },
+                workingDirectoryWritable: sandbox == "workspace-write"
+            )
+            (launchExecutable, launchArguments) = AppSandbox.wrap(executable: command.executable, arguments: command.arguments, profile: profile)
+        }
+        process.executableURL = URL(fileURLWithPath: launchExecutable)
+        process.arguments = launchArguments
         process.environment = CLIEnvironment.build(forExecutableAtPath: command.executable)
         if let currentDirectory = command.currentDirectory, !currentDirectory.isEmpty {
             process.currentDirectoryURL = URL(fileURLWithPath: currentDirectory, isDirectory: true)
@@ -149,7 +167,7 @@ final class ChatReplySession {
         - activeAppsControl: performActiveAppAction({pid,action}) with pause, resume, activate or quit. Only on explicit user clicks; confirm quit. Never perform automatic process control.
         - openURL: openURL({url}).
         - No permission needed: getCapabilities() returns permissions; getAppState() returns {values:{string:string}}; setAppState({values:{string:string}}) saves isolated per-app state up to 1 MB. localStorage also supported.
-        Backend: anything the list above cannot do (internet APIs, YouTube or other web services, reading or writing files, running commands, databases, long-running work, scraping, OS tools) goes in a per-app backend. Add "backend": {"runtime": "node"|"python3"|"bun"|"deno", "entry": "server.js", "args": [], "servesUI": true|false} and put the entry file and any modules in files. On updates, files you omit keep their current content, so send only the files you change (plus the complete html) and keep the existing backend field unchanged unless the change needs it. Orc starts it on demand after the user approves it, with full user permissions and network. It MUST start an HTTP server on 127.0.0.1 at port process.env.ORC_APP_PORT (also PORT). Other env: ORC_APP_DIR (app folder), ORC_APP_DATA (persistent writable data folder; store data there, not in the app folder). Use only the runtime's standard library (node: http, fs, child_process, global fetch; python3: http.server, urllib, json, subprocess, sqlite3); no npm/pip installs. Respond to GET / quickly so Orc can detect readiness. Log errors to stderr.
+        Backend: anything the list above cannot do (internet APIs, YouTube or other web services, reading or writing files, running commands, databases, long-running work, scraping, OS tools) goes in a per-app backend. Add "backend": {"runtime": "node"|"python3"|"bun"|"deno", "entry": "server.js", "args": [], "servesUI": true|false} and put the entry file and any modules in files. On updates, files you omit keep their current content, so send only the files you change (plus the complete html) and keep the existing backend field unchanged unless the change needs it. Orc starts it on demand after the user approves it, in a macOS sandbox: it can read ORC_APP_DIR (read only) and read and write ORC_APP_DATA, plus temp folders, and use the network; it cannot read the rest of the home folder or write anywhere else, and helper programs outside the runtime's own install folder (for example Homebrew tools) are not guaranteed to work. It MUST start an HTTP server on 127.0.0.1 at port process.env.ORC_APP_PORT (also PORT). Other env: ORC_APP_DIR (app folder), ORC_APP_DATA (persistent writable data folder; store data there, not in the app folder). Use only the runtime's standard library (node: http, fs, child_process, global fetch; python3: http.server, urllib, json, subprocess, sqlite3); no npm/pip installs. Respond to GET / quickly so Orc can detect readiness. Log errors to stderr.
         - servesUI false: the page stays index.html and calls the backend with await window.orc.backend.fetch('/api/x', {method, headers, body}) which returns {status, ok, headers, text(), json()}; body may be a string or object (sent as JSON). Bypasses CORS.
         - servesUI true: the webview loads http://127.0.0.1:PORT/ from the backend, so the backend must serve index.html (read it from ORC_APP_DIR) and its own API; the page can use plain fetch('/api/...'). Use this when the page needs a real http origin, for example YouTube/iframe embeds or media players. window.orc stays available.
         - window.orc.backend.status(), .logs(), .restart() help show backend state and errors in the UI.

@@ -34,7 +34,7 @@ struct AppRepoState: Equatable {
     var updateAvailable: Bool { behind > 0 }
 }
 
-private struct GitFailure: LocalizedError {
+struct GitFailure: LocalizedError {
     let message: String
     var errorDescription: String? { message }
 }
@@ -200,15 +200,14 @@ final class AppVersionControl: ObservableObject {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         await perform(app, success: nil) { folder, _ in
             guard !text.isEmpty else { throw GitFailure(message: "Write a short description of the change.") }
-            _ = try Self.git(["add", "-A"], in: folder)
-            _ = try Self.git(Self.identityArguments(in: folder) + ["commit", "-m", text], in: folder)
+            try Self.commitScanned(in: folder, message: text)
         }
     }
 
     func push(_ app: MiniAppDefinition) async {
         await perform(app, success: nil) { folder, token in
             guard token != nil else { throw GitHubError.notConnected }
-            _ = try Self.git(["push", "-u", "origin", "HEAD"], in: folder, token: token)
+            try Self.pushScanned(in: folder, token: token)
         }
     }
 
@@ -267,6 +266,28 @@ final class AppVersionControl: ObservableObject {
 
     // MARK: git
 
+    /// Stages everything and commits, unless the staged diff looks like it contains secrets. Then nothing stays staged.
+    nonisolated static func commitScanned(in folder: URL, message: String) throws {
+        _ = try git(["add", "-A"], in: folder)
+        let diff = try git(["-c", "core.quotepath=false", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-renames", "-U0"], in: folder)
+        let findings = SecretScanner.scan(diff: diff)
+        guard findings.isEmpty else {
+            _ = try? git(["reset", "-q"], in: folder)
+            throw GitFailure(message: SecretScanner.message(for: findings, action: "commit"))
+        }
+        _ = try git(identityArguments(in: folder) + ["commit", "-m", message], in: folder)
+    }
+
+    /// Pushes HEAD after scanning what the remote does not have yet (the whole tree when there is no upstream).
+    nonisolated static func pushScanned(in folder: URL, token: String?) throws {
+        let base = (try? git(["rev-parse", "--verify", "-q", "@{u}"], in: folder)).flatMap { $0.isEmpty ? nil : "@{u}" }
+            ?? "4b825dc642cb6eb9a060e54bf8d69288fbee4904" // the empty tree
+        let diff = try git(["-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", "-U0", base, "HEAD"], in: folder)
+        let findings = SecretScanner.scan(diff: diff)
+        guard findings.isEmpty else { throw GitFailure(message: SecretScanner.message(for: findings, action: "push")) }
+        _ = try git(["push", "-u", "origin", "HEAD"], in: folder, token: token)
+    }
+
     nonisolated private static func slug(_ name: String) -> String {
         let lowered = name.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined()
         let collapsed = lowered.split(separator: "-", omittingEmptySubsequences: true).joined(separator: "-")
@@ -290,7 +311,7 @@ final class AppVersionControl: ObservableObject {
         }
     }
 
-    nonisolated private static func identityArguments(in folder: URL) -> [String] {
+    nonisolated static func identityArguments(in folder: URL) -> [String] {
         let name = (try? git(["config", "user.name"], in: folder)) ?? ""
         let email = (try? git(["config", "user.email"], in: folder)) ?? ""
         var arguments: [String] = []
@@ -320,7 +341,7 @@ final class AppVersionControl: ObservableObject {
     }
 
     /// Runs git in `folder`. The token is passed as a one-off header for github.com and never written to the remote URL.
-    nonisolated private static func git(_ arguments: [String], in folder: URL, token: String? = nil) throws -> String {
+    nonisolated static func git(_ arguments: [String], in folder: URL, token: String? = nil) throws -> String {
         var full = ["-C", folder.path]
         if let token, !token.isEmpty {
             let credentials = Data("x-access-token:\(token)".utf8).base64EncodedString()

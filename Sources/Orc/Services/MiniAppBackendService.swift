@@ -15,6 +15,7 @@ final class MiniAppBackendService {
         case declined
         case exited(String)
         case notReady(String)
+        case sandboxUnavailable
         case invalidRequest(String)
 
         var errorDescription: String? {
@@ -25,6 +26,7 @@ final class MiniAppBackendService {
             case .exited(let logs): "The app backend stopped.\n" + logs
             case .notReady(let logs): "The app backend did not start listening in time.\n" + logs
             case .invalidRequest(let message): message
+            case .sandboxUnavailable: "App backends only run inside the macOS sandbox, but /usr/bin/sandbox-exec is missing. The backend was not started."
             }
         }
     }
@@ -112,17 +114,22 @@ final class MiniAppBackendService {
               let executable = Self.resolveExecutable(backend.runtime) else {
             throw BackendError.runtimeNotFound(backend.runtime)
         }
+        guard AppSandbox.isAvailable else { throw BackendError.sandboxUnavailable }
         try approveIfNeeded(app: app, runtimeID: runtimeID, folder: folder, backend: backend, executable: executable)
 
         try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
         let port = try Self.freePort()
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
         // Deno can scope the app: files only in its own folder and data directory, no subprocesses or FFI.
         let denoFlags = ["run", "--allow-net", "--allow-env",
                          "--allow-read=\(folder.path),\(dataDirectory.path)",
                          "--allow-write=\(dataDirectory.path)"]
-        process.arguments = (backend.runtime == "deno" ? denoFlags : []) + [backend.entry] + backend.args
+        let runtimeArguments = (backend.runtime == "deno" ? denoFlags : []) + [backend.entry] + backend.args
+        // Reads limited to the app folder, data folder and the runtime's install tree; writes only to the data folder and temp.
+        let profile = AppSandbox.backendProfile(appFolder: folder.path, dataFolder: dataDirectory.path, executable: executable)
+        let wrapped = AppSandbox.wrap(executable: executable, arguments: runtimeArguments, profile: profile)
+        process.executableURL = URL(fileURLWithPath: wrapped.executable)
+        process.arguments = wrapped.arguments
         process.currentDirectoryURL = folder
         var environment = CLIEnvironment.build(forExecutableAtPath: executable)
         environment["ORC_APP_PORT"] = String(port)
@@ -219,7 +226,7 @@ final class MiniAppBackendService {
         let alert = NSAlert()
         alert.messageText = "Allow “\(app.name)” to run its backend?"
         alert.informativeText = """
-        This app includes a local program that runs with your user permissions: it can read and change your files, use the network and start other programs (Deno apps are limited to their own folder and data).
+        This app includes a local program. It runs in a sandbox that limits file access to its own folder (read only) and its data folder (read and write); the rest of your home folder is off limits. It can use the network.
 
         Command: \(executable) \(backend.entry) \(backend.args.joined(separator: " "))
         Folder: \(folder.path)
