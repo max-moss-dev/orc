@@ -77,9 +77,8 @@ final class AppStore: ObservableObject {
         let normalizedSettings = loadedSettings.normalized
         settings = normalizedSettings
         cliStatus = cliProbe.check(settings: normalizedSettings)
-        trashRemovedMiniAppLeftovers()
         ensureMiniAppDirectories()
-        pruneLegacyVersionBackups()
+        AppTrash.shared.purgeExpired()
         reloadRuntimeMiniApps(announceInChat: false)
         startRuntimeMiniAppsWatcher()
     }
@@ -116,51 +115,6 @@ final class AppStore: ObservableObject {
         }
         AppTrash.shared.move(name: app.name, icon: app.icon, runtimeID: app.runtimeID, paths: targets)
         reloadRuntimeMiniApps(announceInChat: false)
-    }
-
-    /// Moves whatever the removed built-in, starter and bundled apps left behind into the in-app trash (Settings). Idempotent, runs every launch.
-    /// Chat-created app folders are only swept once (they are user content from here on).
-    private func trashRemovedMiniAppLeftovers() {
-        let sweptKey = "OrcLegacyChatAppsTrashed"
-        UserDefaults.standard.removeObject(forKey: "OrcDeletedMiniApps")
-        AppTrash.shared.purgeExpired()
-        guard !UserDefaults.standard.bool(forKey: sweptKey) else { return }
-        let manager = FileManager.default
-        let root = miniAppsRootURL
-        let removedIDs = [
-            "bridge-demo-web-runtime", "bridge-console-web-runtime", "bridge-terminal-web-runtime", "backend-demo-runtime",
-            "builtin-active-apps-runtime", "builtin-clipboard-history-runtime", "builtin-image-minifier-runtime",
-            "builtin-music-runtime", "builtin-video-downloader-runtime", "mcp-manager-runtime", "skills-manager-runtime",
-            "youtube-track-finder-runtime", "memory-monitor", "storage-monitor"
-        ]
-        let webFolders = (try? manager.contentsOfDirectory(at: root.appendingPathComponent("Web"), includingPropertiesForKeys: nil)) ?? []
-        let ids = removedIDs + webFolders.map(\.lastPathComponent).filter { $0.hasPrefix("chat-") }
-        let extra = [root.appendingPathComponent("Web/_shared")]
-        let builtInIDs = [
-            "4F8F9B6A-7B4F-4D5D-9A54-0A07F54C8B34", "9D037695-5537-49F9-96D9-351F7D3F17E9", "2A0F70B8-53CB-4C20-A1B6-7990897E89C8",
-            "69B86AF2-8C06-4D0E-A359-1C7E9A2FB3C2", "96B4BB7A-2E0B-4A5C-9E7F-E96DEB487DAA", "C3D1E0A2-5B7F-4E8C-9F21-6A4D2B8E7C10"
-        ]
-        var loose: [URL] = extra
-        loose += ["scratchpad", "quick-task"].map { root.appendingPathComponent("Runtime/" + $0 + ".json") }
-        loose += builtInIDs.map { root.appendingPathComponent("Presentations/" + $0) }
-        loose += ["Clipboard", "ImageMinifier", "Music", "Videos"].map { root.appendingPathComponent($0) }
-        let stateFiles = (try? manager.contentsOfDirectory(at: root.appendingPathComponent("RuntimeState"), includingPropertiesForKeys: nil)) ?? []
-        loose += stateFiles.filter { name in ["scratchpad", "quick-task"].contains { name.lastPathComponent.contains($0) } }
-        var failed = false
-        for id in ids {
-            let paths = [root.appendingPathComponent("Web/" + id), root.appendingPathComponent("RuntimeState/Backends/" + id),
-                         root.appendingPathComponent("RuntimeState/" + id + ".json")]
-            guard paths.contains(where: { manager.fileExists(atPath: $0.path) }) else { continue }
-            MiniAppBackendService.shared.stop(runtimeID: id)
-            let manifest = (try? Data(contentsOf: paths[0].appendingPathComponent("manifest.json")))
-                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let name = manifest?["name"] as? String ?? id
-            let icon = manifest?["icon"] as? String ?? "app.dashed"
-            if AppTrash.shared.move(name: name, icon: icon, runtimeID: id, paths: paths) == nil { failed = true }
-        }
-        if loose.contains(where: { manager.fileExists(atPath: $0.path) }),
-           AppTrash.shared.move(name: "Data of removed apps", icon: "tray.full", paths: loose) == nil { failed = true }
-        if !failed { UserDefaults.standard.set(true, forKey: sweptKey) }
     }
 
     func installChatMiniApp(_ artifact: ChatMiniAppArtifact, scopedApp: MiniAppDefinition? = nil) throws -> MiniAppDefinition {
@@ -238,13 +192,6 @@ final class AppStore: ObservableObject {
         if hadOriginal { try? manager.removeItem(at: backup) }
         Task { await AppVersionControl.shared.refresh(installed) }
         return installed
-    }
-
-    /// Removes leftover pre-git backups from earlier Orc builds.
-    private func pruneLegacyVersionBackups() {
-        let versions = miniAppsRootURL.appendingPathComponent("Versions", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: versions.path) else { return }
-        try? FileManager.default.removeItem(at: versions)
     }
 
     private func loadMiniAppPresentations() {
@@ -439,7 +386,7 @@ final class AppStore: ObservableObject {
     func reloadRuntimeMiniApps(announceInChat: Bool = true) {
         ensureMiniAppDirectories()
 
-        let reservedIDs: Set<String> = ["chat", "clipboardhistory", "activeapps", "musicplayer", "imageminifier", "socialdownloader", "devices", "mcpmanager", "skillsmanager"]
+        let reservedIDs: Set<String> = ["chat"]
 
         var loadedApps: [MiniAppDefinition] = []
         var loadedWebApps: [MiniAppDefinition] = []
