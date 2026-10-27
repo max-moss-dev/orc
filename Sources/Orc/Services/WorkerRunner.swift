@@ -142,7 +142,7 @@ final class WorkerSession {
     private func command(for task: PMTask, settings: AppSettings) -> (executable: String, arguments: [String], standardInput: String?) {
         switch task.worker {
         case .codex:
-            let sandboxMode = (settings.codexSandboxMode ?? .dangerFullAccess).cliValue
+            let sandboxMode = (settings.codexSandboxMode ?? .workspaceWrite).cliValue
             return (
                 settings.codexPath,
                 [
@@ -165,12 +165,6 @@ final class WorkerSession {
                 ] + claudeModelArguments(task) + [task.prompt],
                 nil
             )
-        case .gemini:
-            return (
-                settings.geminiPath ?? AppSettings.defaultGeminiPath,
-                geminiArguments(task),
-                nil
-            )
         }
     }
 
@@ -188,15 +182,6 @@ final class WorkerSession {
 
     private func claudeModelArguments(_ task: PMTask) -> [String] {
         task.model.isEmpty ? [] : ["--model", task.model]
-    }
-
-    private func geminiArguments(_ task: PMTask) -> [String] {
-        var arguments: [String] = []
-        if !task.model.isEmpty {
-            arguments += ["-m", task.model]
-        }
-        arguments += ["-p", task.prompt]
-        return arguments
     }
 
     private static func looksLikeQuestion(_ line: String) -> Bool {

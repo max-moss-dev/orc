@@ -5,7 +5,7 @@
   "icon": "rocket",
   "order": 10,
   "createdAt": "2026-09-25T11:52:47.684Z",
-  "updatedAt": "2026-10-17T17:16:02.139Z",
+  "updatedAt": "2026-10-27T13:00:00.000Z",
   "data": {
     "summary": "",
     "context": "Оркестратор (LLM-класифікатор намірів answer/task/orcDevelopment/nativeMiniApp/musicAdd/musicPlay) видалено. Sources/Orc/Services/Orchestrator.swift видалений. submitUserInput тепер завжди йде напряму в ChatReplySession (claude/codex/gemini CLI) як звичайний чат, без прихованого створення тасків. Explicit шляхи створення тасків (@ mention -> createDirectTask, mini app submitTask action) лишились без змін. Deterministic /music команди (handleMiniAppCommand) підключені напряму в submitUserInput замість LLM-роутингу. Прибрані orchestratorWorker/Model/Provider з AppSettings і SettingsView, команда /manager видалена. swift build проходить чисто. Кастомні апки тепер можуть мати власний backend-процес (manifest.backend, MiniAppBackendService), який чат-білдер генерує через files{} + backend в orc-miniapp артефакті; запуск лише після апруву користувача. Клік по іконці в доці після закриття вікна хрестиком знову показує головне вікно (applicationShouldHandleReopen). Білд тільки через script/build_and_run.sh (SDK 26.5). Delivery (план, ще не реалізовано): мініапки (web-бандли) доставляються на пристрої в 7 фаз tdeliv0–tdeliv6: протокол і targets, LAN-сервер + QR + панель Devices, PWA, Orc Player iOS, Android/Android TV, Apple TV, експорт через Capacitor. Ризики і питання — в секціях risks / open-questions. Пріоритет: спершу телефон (iPhone, потім Android); телевізори, PWA і експорт пізніше. Вся робота над Delivery в окремій вітці feature/device-delivery. Delivery 1 зроблено: targets у маніфесті, спек docs/delivery.md. Delivery 2 зроблено: LAN-сервер, парування, панель Devices, browser target. Для телефону треба дозволити Orc у фаєрволі macOS. Відео на телефон: Варта вже має backend з ffmpeg (MJPEG + PCM). План tdelivrtc: 1) виправити проксі (стрімінг, Origin, Referer), 2) WebRTC у backend через ffmpeg RTP + werift, 3) екран, 4) тест.",
@@ -95,6 +95,36 @@
         "title": "Delivery: відео з Mac на телефон (Варта, WebRTC)",
         "done": false,
         "note": "Задача: показати відео з Mac (камера Варти, потім екран) на телефоні наживо. Варта вже має backend: ffmpeg (avfoundation) дає MJPEG-кадри (`/api/frame`, опитування) і PCM-звук (`/api/audio`, нескінченний fetch). Delivery-проксі (`Sources/Orc/Services/Delivery/DeliveryServer.swift`) це зараз ламає.\n\n**Крок 1. Варта на телефоні без WebRTC (проксі, ~1 захід)**\n- Проксі збирає відповідь цілком (`URLSession.data`). `/api/audio` нескінченний, тому зависає до таймауту 120 с. Перейти на `bytes(for:)` і віддавати чанками (chunked) у `NWConnection`, не закриваючи його.\n- Backend Варти відхиляє `Origin` не з 127.0.0.1 (403 на POST). Проксі має переписувати `Origin` і `Referer` на адресу backend.\n- Відповіді backend мають `Referrer-Policy: no-referrer`, тому `fetch('/api/...')` без Referer потрапляє у 404. Для `servesUI` апок маршрутизувати абсолютні шляхи за cookie або префіксом `/apps/<id>/`, а не за Referer.\n- Перевірка: телефон у браузері бачить кімнату і кадри. Це робочий fallback, якщо WebRTC не вийде.\n\n**Крок 2. WebRTC у backend Варти (ffmpeg, без Orc-нативу)**\n- ffmpeg пише H.264 baseline (`-tune zerolatency`, `-g` ~ 1 с) і Opus у RTP на localhost UDP.\n- Node-бібліотека (`werift`, чистий TS) приймає RTP і пересилає глядачам без перекодування. Одна пара RTP-потоків на кімнату.\n- Signaling через існуючий HTTP: `POST /api/rtc/offer` -> answer, без WebSocket. Працює через проксі після кроку 1.\n- Глядач (Safari/Chrome): `RTCPeerConnection` recvonly, `<video playsinline autoplay muted>`; звук вмикається по кліку.\n- ICE: Mac віддає LAN-адреси як host candidates. Orc передає backend змінну `ORC_LAN_ADDRESSES` (з `DeliveryNetwork.lanAddresses()`), STUN не потрібен.\n- Підтримка до 8 глядачів: кожному окремий PeerConnection, один ffmpeg.\n- Fallback: якщо ICE не піднявся за ~5 с, повертатись на MJPEG з кроку 1.\n\n**Крок 3. Екран Mac**\n- Джерело ffmpeg `-f avfoundation -i \"<screen index>\"` у вибірі пристроїв Варти. Дозвіл Screen Recording потрібен процесу, що запускає ffmpeg (Orc).\n- Додати опцію «Екран» в UI Варти і окрему підказку про системний дозвіл.\n\n**Крок 4. Тест**\n- iPhone Safari і Android Chrome на тому ж Wi-Fi: затримка (ціль до 500 мс), звук, перепідключення, 2-3 глядачі, обрив Wi-Fi.\n- Orc Player (tdeliv3) використовує той самий `<video>`; WKWebView підтримує WebRTC-приймання.\n\n**Готово, коли** телефон бачить камеру Варти з затримкою до 0,5 с і звуком, а при збої WebRTC падає на MJPEG.\n\n**Статус кроку 1 (код готовий, не закомічено)**\n- `DeliveryUpstream.swift`: запит до backend з відповіддю чанками. `DeliveryServer.proxy` читає цілком лише HTML і відповіді до 4 МБ із Content-Length; решту (аудіо, великі файли) віддає chunked (`relay`).\n- Origin переписується на `http://127.0.0.1:<port>`, Referer не передається.\n- Cookie `orc_app` запам'ятовує апку, тож `fetch('/api/x')` знаходить її без Referer (Варта шле `Referrer-Policy: no-referrer`).\n- Перевірено через loopback: сторінка Варти, `/api/info`, `/api/devices`, POST з чужим Origin. Не перевірено: живий кадр і аудіо-стрім (потрібна камера), доступ по LAN-IP (фаєрвол macOS).\n- Варті в manifest додано `targets: [mac, web]` (в Application Support, не в репо)."
+      },
+      {
+        "id": "t9c65416913",
+        "title": "зроби щоб esc ніколи не закрив апку чи робив вихід з повноеранного режиму апки",
+        "done": false,
+        "note": "зроби щоб esc ніколи не закрив апку чи робив вихід з повноеранного режиму апки"
+      },
+      {
+        "id": "tlaunch1",
+        "title": "Launch 1: безпека, легасі, маніфест v2",
+        "done": false,
+        "note": "Фундамент перед публічним релізом. Робиться першою, решта залежить від маніфесту v2.\n\n**Зроблено**\n- [x] Codex за замовчуванням `workspace-write` (`AppModels.swift`, `WorkerRunner.swift`). Збережений користувачем `danger-full-access` не чіпається. `--skip-git-repo-check` лишено: без нього codex exec не працює в папках без git, захищає sandbox.\n- [x] Жорсткі шляхи `/Users/vlad/...` прибрано. Новий `Services/CLILocator.swift` шукає codex/claude/gemini у PATH, brew, nvm, bun, Codex.app; збережений шлях, якого немає, замінюється знайденим.\n- [x] Deno backend: замість `--allow-all` — `--allow-net --allow-env`, читання лише в папці апки і data, запис лише в data.\n- [x] Persistence: `state.json.bak` (не частіше ніж раз на 10 хв), нечитабельний файл переміщується в `state.unreadable-<час>.json`, фолбек на `.bak`, `schemaVersion`, новіша схема не завантажується, помилки в `AppLog`.\n- [x] Маніфест v2: опціональні `version`, `repo`, `minOrcVersion`, `install`, `feedback`; `SemanticVersion`; schema 1 вантажиться як раніше.\n- [x] Легасі `Versions/`: бекап прибирається після успішної інсталяції, стара папка видаляється при старті. Git для кожної апки створює `AppVersionControl.refresh`.\n- [x] Тести (Swift Testing, `script/test.sh`): persistence, маніфест, semver, `isSafeRelativePath`. 9 тестів зелені, `swift build` чистий.\n\n**Лишилось**\n- [ ] Тести pairing і rate-limit у `DeliveryServer`.\n- [ ] Дублі builtin-апок: Swift-версії в `settings.miniApps` і `builtin-*-runtime` у `Web/` (потрібне рішення, що лишати).\n- [ ] Прибрати `chatWorker`/`WorkerKind.gemini`, якщо вирішено, що Gemini не підтримуємо.\n- [ ] Перевірити в UI: старий збережений state, апка без `/Users/vlad`.\n\n**Готово, коли** свіжий Mac без `/Users/vlad` запускає Orc, state не губиться, `swift build` і тести зелені."
+      },
+      {
+        "id": "tlaunch2",
+        "title": "Launch 2: вибір Codex / Claude Code і випуск апки",
+        "done": false,
+        "note": "**Кроки**\n- [ ] Протокол `AgentEngine`: виявлення CLI, моделі, effort, режим доступу, resume, парсер стріму.\n- [ ] Onboarding: знайшов claude/codex, вибір двигуна, перемикач у Settings; прибрати хардкод моделі.\n- [ ] `release.sh`: Developer ID підпис, hardened runtime, entitlements, DMG, notarytool, staple.\n- [ ] Версії в Info.plist, універсальний бінарник.\n- [ ] Sparkle 2 + appcast, GitHub Actions (build, test, sign, notarize, release).\n- [ ] README, LICENSE, SECURITY, PRIVACY.\n\n**Готово, коли** підписаний DMG ставиться на чистий Mac без Gatekeeper-попереджень і сам оновлюється."
+      },
+      {
+        "id": "tlaunch3",
+        "title": "Launch 3: оновлення, реєстр, клони мініапок",
+        "done": false,
+        "note": "**Кроки**\n- [ ] Оновлення апок: теги/semver, перевірка `requires.orc`, повторний approve при зміні файлів, відкат на тег.\n- [ ] Реєстр: репо `orc-registry` з `index.json` (id, repo, тег, SHA, permissions, автор); інсталяція через git clone на тег/SHA.\n- [ ] Публікація сторонніх апок: PR у реєстр, CI валідує маніфест, розмір і заборонені permissions; verified-бейдж після рев'ю.\n- [ ] Клонування: `origin` = форк користувача, `upstream` = оригінал.\n- [ ] Злиття оновлень з оригіналу: fetch upstream + merge/rebase замість `--ff-only`, конфлікти резолвить агент у чаті; дані в `RuntimeState` поза git.\n- [ ] UI магазину: каталог, permissions, встановити/оновити/клонувати.\n\n**Готово, коли** сторонню апку можна знайти, встановити, склонувати, змінити і підтягнути оригінальне оновлення без перезбірки Orc."
+      },
+      {
+        "id": "tlaunch4",
+        "title": "Launch 4: фідбек, голос, дизайн чату і налаштувань",
+        "done": false,
+        "note": "**Кроки**\n- [ ] Фідбек Orc: «Send feedback» відкриває GitHub Issue з префілом (версія, ОС, діагностика).\n- [ ] Фідбек мініапок: поле `feedback` у маніфесті, дефолт issues репо апки.\n- [ ] Голос: `DictationService` винести з чату в окремий модуль/мініапку з permission `dictation`; виправити вильоти, мову, зникнення тексту на Stop.\n- [ ] Редизайн Settings: секції Agent, Security, Apps, Devices, Updates.\n- [ ] Редизайн чату; розбити `FloatingPanelView` і `AppStore`.\n\n**Готово, коли** голос працює стабільно окремо від чату, Settings структуровані, фідбек доходить в GitHub."
       }
     ],
     "links": [
@@ -116,6 +146,11 @@
       {
         "label": "Chat: відео з Mac на телефон (Варта)",
         "url": "vscode://anthropic.claude-code/open?session=ebe0552e-3ff2-40c8-bd23-1e794ee271da",
+        "kind": "chat"
+      },
+      {
+        "label": "Chat: аналіз і launch plan",
+        "url": "vscode://anthropic.claude-code/open?session=91688169-9e66-42de-b0ed-bd620ac90937",
         "kind": "chat"
       }
     ],
@@ -163,7 +198,16 @@
         "data": {
           "source": "- **werift і SHA256-апрув**: `node_modules` у теці апки змінює хеш і вимагає повторного апруву; зафіксувати версію і вендорити.\n- **UDP і фаєрвол**: WebRTC іде UDP напряму Mac -> телефон. Фаєрвол macOS питає окремо для `node`. Ad-hoc підпис Orc скидає дозвіл після перезбірки.\n- **Дозволи камери/екрана**: ffmpeg запускає Orc, тож TCC-дозвіл видається Orc. Після перезбірки (новий cdhash) може просити знову.\n- **Затримка і H.264**: апаратного кодека немає у ffmpeg-збірці за замовчуванням; `h264_videotoolbox` швидший, але перевірити параметри низької затримки.\n- **Wi-Fi ізоляція клієнтів**: на гостьових мережах телефон не побачить Mac ні по HTTP, ні по UDP.\n- **Безпека**: потік бачить кожен спарений пристрій; кімнати Варти мають код, але парування Orc єдина межа в LAN."
         }
+      },
+      {
+        "id": "launch-plan",
+        "title": "Launch plan: факти і пріоритети",
+        "type": "markdown",
+        "data": {
+          "source": "# Факти (аналіз 2026-10-27)\n\n- Код бекенду мініапки (`server.js`) лежить у папці апки; дані в `RuntimeState/Backends/<id>` поза git.\n- Git-репо мають 8 з 23 папок `MiniApps/Web` (чат-апки, memory/storage-monitor). `ensureRepository` викликається лише коли чат змінює апку або відкрита панель версій.\n- `.gitignore` апок: `node_modules/`; кроку `install` у маніфесті немає.\n- Сторонні апки без перезбірки Orc можливі: web-бандл + бекенд на node/python3/bun/deno. Обмеження: інтерпретатор на Mac, вендорені залежності, лише bridge-permissions, довіра до коду (права користувача).\n\n# Пріоритети\n- P0: безпека, вибір Codex/Claude, легасі, маніфест v2\n- P1: оновлення Orc (Sparkle), оновлення апок, реєстр, клони і злиття\n- P2: фідбек, голос окремо, дизайн чату і Settings\n\n# Порядок\nLaunch 1 → 2 → 3 → 4.\n"
+        }
       }
-    ]
+    ],
+    "managerChatId": "8515363d-313a-492a-aaaf-a80b5e0e7f9f"
   }
 }

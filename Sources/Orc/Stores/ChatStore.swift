@@ -58,6 +58,7 @@ struct LocalChatMessage: Codable, Identifiable {
     var attachments: [String]?
     var attachmentPaths: [String]?
     var createdAppID: UUID?
+    var activity: [ChatActivity]?
 }
 
 struct LocalConversation: Codable, Identifiable {
@@ -66,13 +67,34 @@ struct LocalConversation: Codable, Identifiable {
     var messages: [LocalChatMessage] = []
     var model: String?
     var effort: String?
-    var access: String?
 }
 
 @MainActor
 final class ChatStore: ObservableObject {
     static let shared = ChatStore()
     private static var appSessions: [UUID: ChatStore] = [:]
+
+    private static var tabStores: [UUID: ChatStore] = [:]
+    private static var sharedTab: UUID?
+
+    /// The first Chat tab uses the shared store; further tabs get their own store and a fresh conversation.
+    static func forTab(_ tabID: UUID) -> ChatStore {
+        if let store = tabStores[tabID] { return store }
+        let store: ChatStore
+        if sharedTab == nil || sharedTab == tabID {
+            sharedTab = tabID
+            store = .shared
+        } else {
+            store = ChatStore(freshTab: true)
+        }
+        tabStores[tabID] = store
+        return store
+    }
+
+    static func releaseTab(_ tabID: UUID) {
+        tabStores[tabID] = nil
+        if sharedTab == tabID { sharedTab = nil }
+    }
 
     static func forMiniApp(_ app: MiniAppDefinition) -> ChatStore {
         if let session = appSessions[app.id] {
@@ -88,10 +110,20 @@ final class ChatStore: ObservableObject {
     @Published var pendingAttachments: [URL] = []
     @Published var conversations: [LocalConversation] = []
     @Published var selectedID: UUID?
-    @Published private(set) var running = false
+    /// Conversations this store has opened. Only these are written back, so stores sharing a file never clobber each other.
+    private var touched: Set<UUID> = []
+    @Published private(set) var runningIDs: Set<UUID> = []
+    @Published private(set) var queued: [UUID: [String]] = [:]
     @Published private(set) var error: String?
-    private var session: ChatReplySession?
-    private var generation: UUID?
+    private final class Run {
+        let token = UUID()
+        var session: ChatReplySession?
+    }
+    /// One run per conversation, so several chats can work at the same time.
+    private var runs: [UUID: Run] = [:]
+    private var queuedFiles: [UUID: [[URL]]] = [:]
+    var running: Bool { selectedID.map(runningIDs.contains) ?? false }
+    var queuedMessages: [String] { selectedID.flatMap { queued[$0] } ?? [] }
     private var miniApp: MiniAppDefinition?
     private let directory: URL
     private let file: URL
@@ -102,12 +134,10 @@ final class ChatStore: ObservableObject {
 
     var reasoningLevels: [String] { models.first { $0.id == selectedModel }?.efforts ?? ["low", "medium", "high"] }
     var effort: String { current?.effort.flatMap { reasoningLevels.contains($0) ? $0 : nil } ?? (reasoningLevels.contains("medium") ? "medium" : reasoningLevels.first ?? "low") }
-    var access: String { current?.access ?? "read-only" }
 
-    func configure(effort: String? = nil, access: String? = nil) {
+    func configure(effort: String) {
         guard !running, let i = conversations.firstIndex(where: { $0.id == selectedID }) else { return }
-        if let effort, reasoningLevels.contains(effort) { conversations[i].effort = effort }
-        if let access, ["read-only", "workspace-write", "danger-full-access"].contains(access) { conversations[i].access = access }
+        if reasoningLevels.contains(effort) { conversations[i].effort = effort }
         save()
     }
 
@@ -127,7 +157,7 @@ final class ChatStore: ObservableObject {
 
     var current: LocalConversation? { conversations.first { $0.id == selectedID } }
 
-    private init(miniApp: MiniAppDefinition? = nil) {
+    private init(miniApp: MiniAppDefinition? = nil, freshTab: Bool = false) {
         self.miniApp = miniApp
         directory = miniApp.map {
             ChatConfiguration.directory.appendingPathComponent("AppSessions", isDirectory: true)
@@ -148,39 +178,57 @@ final class ChatStore: ObservableObject {
                 conversations[i].messages[j].finishedAt = Date()
             }
         }
-        selectedID = conversations.first?.id
-        if conversations.isEmpty { newChat() }
+        selectedID = freshTab ? nil : conversations.first?.id
+        if let selectedID { touched.insert(selectedID) }
+        if conversations.isEmpty || freshTab { newChat(forceNew: freshTab) }
         else { save() }
     }
 
-    func newChat() {
-        stop()
-        if let empty = conversations.first(where: { $0.messages.isEmpty }) {
-            selectedID = empty.id
-        } else {
-            let chat = LocalConversation()
-            conversations.insert(chat, at: 0)
-            selectedID = chat.id
-            save()
-        }
+    func newChat(forceNew: Bool = false) {
+        if !forceNew, let current, current.messages.isEmpty { return }
+        let chat = LocalConversation()
+        conversations.insert(chat, at: 0)
+        selectedID = chat.id
+        touched.insert(chat.id)
+        save()
+    }
+
+    /// Picks up conversations other stores created or changed.
+    func reloadHistory() {
+        guard let disk = try? JSONDecoder().decode([LocalConversation].self, from: Data(contentsOf: file)) else { return }
+        let mine = Dictionary(uniqueKeysWithValues: conversations.map { ($0.id, $0) })
+        let diskIDs = Set(disk.map(\.id))
+        conversations = disk.map { touched.contains($0.id) ? (mine[$0.id] ?? $0) : $0 }
+            + conversations.filter { !diskIDs.contains($0.id) }
     }
 
     func select(_ id: UUID) {
-        stop()
+        touched.insert(id)
         selectedID = id
     }
 
+    func isRunning(_ id: UUID) -> Bool { runningIDs.contains(id) }
+
+    /// Sends now, or queues behind the reply that is still being generated in this conversation.
     func send(_ text: String, files: [URL] = []) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !running,
-              let index = conversations.firstIndex(where: { $0.id == selectedID }) else { return }
+        guard !text.isEmpty, let chatID = selectedID else { return }
+        if runningIDs.contains(chatID) {
+            queued[chatID, default: []].append(text)
+            queuedFiles[chatID, default: []].append(files)
+            return
+        }
+        start(text, files: files, chatID: chatID)
+    }
+
+    private func start(_ text: String, files: [URL], chatID: UUID) {
+        guard let index = conversations.firstIndex(where: { $0.id == chatID }) else { return }
         error = nil
         guard FileManager.default.isExecutableFile(atPath: ChatConfiguration.executable) else {
             error = "Install Codex and sign in with ChatGPT, then try again. See Configuration for details."
             return
         }
         let scopedApp = miniApp
-        let chatID = conversations[index].id
         if conversations[index].messages.isEmpty { conversations[index].title = String(text.prefix(48)) }
         var input = text
         var imagePaths: [String] = []
@@ -202,25 +250,36 @@ final class ChatStore: ObservableObject {
         let context = conversations[index].messages.suffix(24).map {
             "\($0.isUser ? "User" : "Assistant"):\n\($0.text)"
         }.joined(separator: "\n\n")
-        let reply = LocalChatMessage(isUser: false, text: "", startedAt: Date(), model: selectedModel)
+        let reply = LocalChatMessage(isUser: false, text: "", startedAt: Date(), model: conversations[index].model ?? ChatConfiguration.model)
         conversations[index].messages.append(reply)
+        let model = conversations[index].model ?? ChatConfiguration.model
+        let levels = models.first { $0.id == model }?.efforts ?? ["low", "medium", "high"]
+        let effort = conversations[index].effort.flatMap { levels.contains($0) ? $0 : nil }
+            ?? (levels.contains("medium") ? "medium" : levels.first ?? "low")
         save()
-        running = true
-        let token = UUID()
-        generation = token
+        let run = Run()
+        runs[chatID] = run
+        runningIDs.insert(chatID)
         var settings = AppSettings.defaults
         settings.codexPath = ChatConfiguration.executable
         let session = ChatReplySession { [weak self] event in
-            guard let self, self.generation == token,
+            guard let self, self.runs[chatID]?.token == run.token,
                   let i = self.conversations.firstIndex(where: { $0.id == chatID }),
                   let j = self.conversations[i].messages.firstIndex(where: { $0.id == reply.id }) else { return }
             switch event {
             case .started: break
+            case .activity(let step):
+                var steps = self.conversations[i].messages[j].activity ?? []
+                if let k = steps.firstIndex(where: { $0.id == step.id }) { steps[k] = step } else { steps.append(step) }
+                self.conversations[i].messages[j].activity = Array(steps.suffix(300))
             case .updated(let text):
-                let visible = text.components(separatedBy: ChatMiniAppArtifact.marker).first ?? text
+                let visible = text.components(separatedBy: ChatMiniAppArtifact.marker).first?
+                    .components(separatedBy: ChatGitCommand.marker).first ?? text
                 self.conversations[i].messages[j].text = visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Building miniapp…" : visible
             case .completed(let text):
                 self.conversations[i].messages[j].finishedAt = Date()
+                let git = ChatGitCommand.extract(from: text)
+                let text = git?.visibleText ?? text
                 do {
                     if let result = try ChatMiniAppArtifact.extract(from: text) {
                         let app = try AppStore.shared.installChatMiniApp(result.artifact, scopedApp: scopedApp)
@@ -233,51 +292,81 @@ final class ChatStore: ObservableObject {
                     self.error = "Could not install miniapp: \(error.localizedDescription)"
                     self.conversations[i].messages[j].text = "The app could not be installed. Ask me to regenerate it."
                 }
-                self.finish()
+                if let command = git?.command {
+                    let target = (command.targetAppID ?? scopedApp?.id).flatMap { AppStore.shared.miniApp(with: $0) }
+                    let messageID = reply.id
+                    Task { @MainActor in
+                        let note: String
+                        if let target { note = await AppVersionControl.shared.execute(command, on: target) }
+                        else { note = "Tell me which app this git request is for." }
+                        guard let i = self.conversations.firstIndex(where: { $0.id == chatID }),
+                              let j = self.conversations[i].messages.firstIndex(where: { $0.id == messageID }) else { return }
+                        let existing = self.conversations[i].messages[j].text
+                        self.conversations[i].messages[j].text = (existing.isEmpty ? "" : existing + "\n\n") + note
+                        self.save()
+                    }
+                }
+                self.finish(chatID)
             case .failed(let message):
                 self.conversations[i].messages[j].finishedAt = Date()
                 self.error = message
                 if self.conversations[i].messages[j].text.isEmpty {
                     self.conversations[i].messages.remove(at: j)
                 }
-                self.finish()
+                self.finish(chatID)
             }
         }
-        self.session = session
+        run.session = session
         let appContext: String
         if let scopedApp {
             appContext = "This is a dedicated app conversation. Update this app in place for changes, fixes, or redesigns.\n" + AppStore.shared.miniAppBuilderContext(for: scopedApp)
         } else {
-            appContext = "Installed app catalog (reuse targetAppID for updates):\n" + AppStore.shared.allMiniApps.map { "\($0.id.uuidString): \($0.name)" }.joined(separator: "\n")
+            appContext = "Installed app catalog (reuse targetAppID for updates):\n" + AppStore.shared.allMiniApps.map { "\($0.id.uuidString): \($0.name)" + AppVersionControl.shared.catalogSuffix(for: $0) }.joined(separator: "\n")
         }
         session.start(input: appContext + "\n" + context, projectPath: miniApp?.runtimeFolderPath ?? directory.path,
-                      worker: .codex, model: selectedModel, settings: settings, memory: [], chatOnly: true, reasoningEffort: effort, sandbox: access, imagePaths: imagePaths)
+                      worker: .codex, model: model, settings: settings, memory: [], chatOnly: true, reasoningEffort: effort, sandbox: "read-only", imagePaths: imagePaths)
     }
 
-    func stop() {
-        guard running else { return }
-        generation = nil
-        session?.terminate()
-        if let i = conversations.firstIndex(where: { $0.id == selectedID }),
-           conversations[i].messages.last?.text.isEmpty == true {
-            conversations[i].messages.removeLast()
-        }
-        if let i = conversations.firstIndex(where: { $0.id == selectedID }), let j = conversations[i].messages.indices.last,
-           !conversations[i].messages[j].isUser {
-            conversations[i].messages[j].finishedAt = Date()
-        }
-        finish()
-    }
+    /// Stops the selected conversation's reply and drops its queued messages.
+    func stop() { if let id = selectedID { stop(id) } }
 
-    private func finish() {
-        running = false
-        generation = nil
-        session = nil
+    private func stop(_ chatID: UUID) {
+        guard let run = runs[chatID] else { return }
+        queued[chatID] = nil
+        queuedFiles[chatID] = nil
+        runs[chatID] = nil
+        run.session?.terminate()
+        if let i = conversations.firstIndex(where: { $0.id == chatID }) {
+            if conversations[i].messages.last?.text.isEmpty == true { conversations[i].messages.removeLast() }
+            if let j = conversations[i].messages.indices.last, !conversations[i].messages[j].isUser {
+                conversations[i].messages[j].finishedAt = Date()
+            }
+        }
+        runningIDs.remove(chatID)
         save()
     }
 
+    private func finish(_ chatID: UUID) {
+        runs[chatID] = nil
+        runningIDs.remove(chatID)
+        save()
+        if let next = queued[chatID]?.first {
+            let files = queuedFiles[chatID]?.first ?? []
+            queued[chatID]?.removeFirst()
+            queuedFiles[chatID]?.removeFirst()
+            start(next, files: files, chatID: chatID)
+        }
+    }
+
     private func save() {
-        do { try JSONEncoder().encode(conversations).write(to: file, options: .atomic) }
+        do {
+            var disk = (try? JSONDecoder().decode([LocalConversation].self, from: Data(contentsOf: file))) ?? []
+            for conversation in conversations where touched.contains(conversation.id) {
+                if let k = disk.firstIndex(where: { $0.id == conversation.id }) { disk[k] = conversation }
+                else { disk.insert(conversation, at: 0) }
+            }
+            try JSONEncoder().encode(disk).write(to: file, options: .atomic)
+        }
         catch { self.error = "Could not save this chat: \(error.localizedDescription)" }
     }
 }

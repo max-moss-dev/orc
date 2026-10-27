@@ -14,6 +14,7 @@ struct ChatMiniAppView: View {
     @State private var showConfiguration = false
     @State private var focused = false
     @State private var inputHeight: CGFloat = 23
+    @State private var focusRequest = 0
     @State private var pasteError: String?
     @Environment(\.colorScheme) private var colorScheme
 
@@ -28,14 +29,6 @@ struct ChatMiniAppView: View {
 
     private var canvas: Color { colorScheme == .dark ? Color(white: 0.095) : Color(white: 0.99) }
     private var composerColor: Color { colorScheme == .dark ? Color(white: 0.205) : Color(white: 0.94) }
-    private var accessLabel: String {
-        switch chat.access {
-        case "danger-full-access": "Full access"
-        case "workspace-write": "Workspace access"
-        default: "Read only"
-        }
-    }
-
     var body: some View {
         Group {
             if showConfiguration {
@@ -62,7 +55,7 @@ struct ChatMiniAppView: View {
             }
         }
         .background(canvas)
-        .onAppear { focused = true }
+        .onAppear { focused = true; chat.reloadHistory() }
         .onDisappear { dictation.stop() }
     }
 
@@ -74,7 +67,10 @@ struct ChatMiniAppView: View {
             }
             Menu {
                 ForEach(chat.conversations) { conversation in
-                    Button(conversation.title) { chat.select(conversation.id); files = []; draft = "" }
+                    Button { chat.select(conversation.id); files = []; draft = ""; focusRequest += 1 } label: {
+                        if chat.isRunning(conversation.id) { Label(conversation.title, systemImage: "ellipsis.circle") }
+                        else { Text(conversation.title) }
+                    }
                 }
             } label: {
                 if miniApp != nil {
@@ -85,7 +81,7 @@ struct ChatMiniAppView: View {
             }
             .menuStyle(.borderlessButton).frame(maxWidth: miniApp == nil ? 320 : 28, alignment: .leading)
             Spacer()
-            Button { chat.newChat(); draft = ""; files = []; focused = true } label: {
+            Button { chat.newChat(); draft = ""; files = []; focused = true; focusRequest += 1 } label: {
                 Image(systemName: "square.and.pencil")
             }.help("New chat")
             Button { showConfiguration = true } label: { Image(systemName: "ellipsis") }
@@ -165,14 +161,17 @@ struct ChatMiniAppView: View {
             }
             ZStack(alignment: .topLeading) {
                 if draft.isEmpty {
-                    Text("Work with Codex").font(.system(size: 15)).foregroundStyle(.tertiary)
+                    Text(chat.running ? "Queue a follow-up…" : "Work with Codex").font(.system(size: 15)).foregroundStyle(.tertiary)
                         .padding(.top, 2).allowsHitTesting(false)
                 }
-                ChatComposerInput(text: $draft, height: $inputHeight, focused: $focused,
+                ChatComposerInput(text: $draft, height: $inputHeight, focused: $focused, focusRequest: focusRequest,
                                   onPasteImage: pasteImage, onSubmit: send)
                     .frame(height: inputHeight)
             }
             .padding(.horizontal, 3).padding(.top, 3)
+            ForEach(Array(chat.queuedMessages.enumerated()), id: \.offset) { _, text in
+                Label(text, systemImage: "clock").font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+            }
             if miniApp != nil {
                 HStack { modelMenu; Spacer(minLength: 0) }
             }
@@ -180,19 +179,6 @@ struct ChatMiniAppView: View {
                 Button(action: attachFiles) {
                     Image(systemName: "plus").font(.system(size: 16, weight: .regular))
                 }.help("Attach files or images")
-                Menu {
-                    Button("Read only") { chat.configure(access: "read-only") }
-                    Button("Workspace access") { chat.configure(access: "workspace-write") }
-                    Button("Full access") { chat.configure(access: "danger-full-access") }
-                } label: {
-                    Label(accessLabel, systemImage: "exclamationmark.shield")
-                        .font(.system(size: 13))
-                        .foregroundStyle(chat.access == "danger-full-access" ? Color.orange : Color.secondary)
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .padding(.horizontal, 6).frame(minHeight: 32)
-                .modifier(ChromeHoverSurface())
-                .disabled(chat.running).help("Agent permissions")
                 Spacer(minLength: 4)
                 if miniApp == nil { modelMenu }
                 Button {
@@ -205,17 +191,17 @@ struct ChatMiniAppView: View {
                         .font(.system(size: 15)).foregroundStyle(dictation.isRecording ? Color.red : Color.primary)
                 }.help(dictation.isRecording ? "Stop dictation" : "Dictate message")
                 Button {
-                    if chat.running { chat.stop() }
+                    if chat.running && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty { chat.stop() }
                     else if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty {
                         dictation.toggle { draft = $0 }
                     } else { send() }
                 } label: {
-                    Image(systemName: chat.running ? "stop.fill" : (draft.isEmpty && files.isEmpty ? "waveform" : "arrow.up"))
+                    Image(systemName: draft.isEmpty && files.isEmpty ? (chat.running ? "stop.fill" : "waveform") : "arrow.up")
                         .font(.system(size: 14, weight: .medium)).foregroundStyle(.white)
                         .frame(width: 28, height: 28)
                         .background(Color(red: 0.16, green: 0.39, blue: 0.77), in: Circle())
                 }
-                .help(chat.running ? "Stop response" : (draft.isEmpty && files.isEmpty ? "Start voice input" : "Send message"))
+                .help(draft.isEmpty && files.isEmpty ? (chat.running ? "Stop response" : "Start voice input") : (chat.running ? "Queue message" : "Send message"))
             }
             .buttonStyle(ChromeButtonStyle())
         }
@@ -280,11 +266,12 @@ struct ChatMiniAppView: View {
     }
 
     private func send() {
-        guard !chat.running, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
+        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
         dictation.stop()
         let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Describe the attached image." : draft
         chat.send(prompt, files: files)
-        if chat.running { draft = ""; files = [] }
+        draft = ""; files = []; inputHeight = 23
+        focused = true; focusRequest += 1
     }
 }
 
@@ -335,6 +322,9 @@ private struct ChatResponseView: View {
                             Button { details.toggle() } label: {
                                 HStack(spacing: 8) {
                                     Text("\(running ? "Working" : "Worked") for \(max(0, Int(end.timeIntervalSince(start))))s")
+                                    if running, let latest = message.activity?.last {
+                                        Text("· \(latest.title)").lineLimit(1)
+                                    }
                                     Image(systemName: details ? "chevron.down" : "chevron.right").font(.system(size: 11))
                                 }.font(.system(size: 14)).foregroundStyle(.secondary)
                             }.buttonStyle(.plain)
@@ -342,12 +332,13 @@ private struct ChatResponseView: View {
                         if details {
                             Text("\(message.model ?? "Codex") · \(running ? "Generating response" : "Response finished")")
                                 .font(.caption).foregroundStyle(.secondary)
+                            ChatActivityLog(steps: message.activity ?? [], running: running)
                         }
                         Divider().opacity(0.5)
                     }
                 }
                 if message.text.isEmpty {
-                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Thinking…").foregroundStyle(.secondary) }
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text(message.activity?.last?.title ?? "Thinking…").foregroundStyle(.secondary) }
                 } else {
                     ChatMarkdown(text: message.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -384,6 +375,65 @@ private struct ChatResponseView: View {
         .onDisappear { playback.stop() }
         .popover(isPresented: $expanded) {
             ScrollView { ChatMarkdown(text: message.text).padding(28) }.frame(width: 620, height: 500)
+        }
+    }
+}
+
+private struct ChatActivityLog: View {
+    let steps: [ChatActivity]
+    let running: Bool
+
+    private func icon(_ kind: String) -> String {
+        switch kind {
+        case "thinking": "brain"
+        case "command": "terminal"
+        case "files": "doc.text"
+        case "tool": "wrench.and.screwdriver"
+        case "search": "magnifyingglass"
+        case "plan": "checklist"
+        case "message": "text.bubble"
+        case "error": "exclamationmark.triangle"
+        default: "text.alignleft"
+        }
+    }
+
+    var body: some View {
+        if steps.isEmpty && !running {
+            Text("No steps were reported.").font(.caption).foregroundStyle(.secondary)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(steps) { step in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: icon(step.kind)).frame(width: 14)
+                                    Text(step.title).fontWeight(.medium)
+                                    if step.running && running { ProgressView().controlSize(.mini) }
+                                }
+                                if let detail = step.detail, !detail.isEmpty {
+                                    Text(detail).font(.system(size: 11, design: .monospaced))
+                                        .lineLimit(12).textSelection(.enabled).padding(.leading, 20)
+                                }
+                            }
+                            .foregroundStyle(step.kind == "error" ? Color.red : Color.secondary)
+                            .font(.system(size: 12)).id(step.id)
+                        }
+                        if running {
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                let last = steps.last?.at
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text(last.map { "Waiting for the model… last update \(max(0, Int(context.date.timeIntervalSince($0))))s ago" } ?? "Starting Codex…")
+                                }.font(.system(size: 12)).foregroundStyle(.secondary)
+                            }.id("live")
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                }
+                .frame(maxHeight: 260)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+                .onChange(of: steps.count) { _, _ in proxy.scrollTo(running ? "live" : steps.last?.id, anchor: .bottom) }
+            }
         }
     }
 }

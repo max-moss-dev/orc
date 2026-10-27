@@ -118,7 +118,11 @@ final class MiniAppBackendService {
         let port = try Self.freePort()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = (backend.runtime == "deno" ? ["run", "--allow-all"] : []) + [backend.entry] + backend.args
+        // Deno can scope the app: files only in its own folder and data directory, no subprocesses or FFI.
+        let denoFlags = ["run", "--allow-net", "--allow-env",
+                         "--allow-read=\(folder.path),\(dataDirectory.path)",
+                         "--allow-write=\(dataDirectory.path)"]
+        process.arguments = (backend.runtime == "deno" ? denoFlags : []) + [backend.entry] + backend.args
         process.currentDirectoryURL = folder
         var environment = CLIEnvironment.build(forExecutableAtPath: executable)
         environment["ORC_APP_PORT"] = String(port)
@@ -215,7 +219,7 @@ final class MiniAppBackendService {
         let alert = NSAlert()
         alert.messageText = "Allow “\(app.name)” to run its backend?"
         alert.informativeText = """
-        This app includes a local program that runs with your user permissions: it can read and change your files, use the network and start other programs.
+        This app includes a local program that runs with your user permissions: it can read and change your files, use the network and start other programs (Deno apps are limited to their own folder and data).
 
         Command: \(executable) \(backend.entry) \(backend.args.joined(separator: " "))
         Folder: \(folder.path)
@@ -246,17 +250,7 @@ final class MiniAppBackendService {
 
     // MARK: Helpers
 
-    static func resolveExecutable(_ name: String) -> String? {
-        let home = NSHomeDirectory()
-        var directories = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
-                           home + "/.bun/bin", home + "/.deno/bin", home + "/.volta/bin", home + "/.local/bin"]
-        let nvm = home + "/.nvm/versions/node"
-        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvm) {
-            directories += versions.sorted { $0.compare($1, options: .numeric) == .orderedDescending }.map { nvm + "/" + $0 + "/bin" }
-        }
-        directories += (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        return directories.map { $0 + "/" + name }.first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
+    static func resolveExecutable(_ name: String) -> String? { CLILocator.find(name) }
 
     private static func freePort() throws -> Int {
         let fd = socket(AF_INET, SOCK_STREAM, 0)

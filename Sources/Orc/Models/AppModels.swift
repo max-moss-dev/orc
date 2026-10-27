@@ -134,6 +134,12 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
     var permissions: [RuntimeWebAppPermission]
     var backend: RuntimeWebAppBackend?
     var targets: [DeliveryTarget]
+    /// Schema 2: identity and distribution. All optional so version 1 manifests load unchanged.
+    var version: String?
+    var repo: String?
+    var minOrcVersion: String?
+    var install: [String]?
+    var feedback: String?
 
     init(
         schemaVersion: Int = 1,
@@ -146,7 +152,12 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         entry: String = "index.html",
         permissions: [RuntimeWebAppPermission] = [],
         backend: RuntimeWebAppBackend? = nil,
-        targets: [DeliveryTarget] = [.mac]
+        targets: [DeliveryTarget] = [.mac],
+        version: String? = nil,
+        repo: String? = nil,
+        minOrcVersion: String? = nil,
+        install: [String]? = nil,
+        feedback: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -159,6 +170,11 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         self.permissions = permissions
         self.backend = backend
         self.targets = DeliveryTarget.normalized(targets.map(\.rawValue))
+        self.version = version
+        self.repo = repo
+        self.minOrcVersion = minOrcVersion
+        self.install = install
+        self.feedback = feedback
     }
 
     enum CodingKeys: String, CodingKey {
@@ -173,11 +189,21 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         case permissions
         case backend
         case targets
+        case version
+        case repo
+        case minOrcVersion
+        case install
+        case feedback
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        version = try container.decodeIfPresent(String.self, forKey: .version)
+        repo = try container.decodeIfPresent(String.self, forKey: .repo)
+        minOrcVersion = try container.decodeIfPresent(String.self, forKey: .minOrcVersion)
+        install = try container.decodeIfPresent([String].self, forKey: .install)
+        feedback = try container.decodeIfPresent(String.self, forKey: .feedback)
         id = try container.decode(String.self, forKey: .id)
         kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "runtimeWeb"
         name = try container.decode(String.self, forKey: .name)
@@ -189,6 +215,21 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         backend = try container.decodeIfPresent(RuntimeWebAppBackend.self, forKey: .backend)
         targets = DeliveryTarget.normalized(try container.decodeIfPresent([String].self, forKey: .targets))
     }
+}
+
+/// `major.minor.patch`, compared numerically. Used for mini app versions and `minOrcVersion`.
+struct SemanticVersion: Comparable, Equatable, Sendable {
+    let parts: [Int]
+
+    init?(_ text: String) {
+        let trimmed = text.hasPrefix("v") ? String(text.dropFirst()) : text
+        let core = trimmed.split(separator: "-", maxSplits: 1).first.map(String.init) ?? trimmed
+        let numbers = core.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+        guard (1...3).contains(numbers.count), !numbers.contains(where: { $0 == nil }) else { return nil }
+        parts = numbers.compactMap { $0 } + Array(repeating: 0, count: 3 - numbers.count)
+    }
+
+    static func < (lhs: SemanticVersion, rhs: SemanticVersion) -> Bool { lhs.parts.lexicographicallyPrecedes(rhs.parts) }
 }
 
 enum RuntimeMiniAppBlockType: String, Codable, Equatable, CaseIterable, Sendable {
@@ -361,15 +402,19 @@ struct RuntimeMiniAppLoadIssue: Identifiable, Equatable, Sendable {
 enum WorkerKind: String, CaseIterable, Codable, Identifiable, Sendable {
     case codex
     case claude
-    case gemini
 
     var id: String { rawValue }
+
+    /// Saved state from builds that still offered Gemini loads as Codex instead of failing to decode.
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        self = WorkerKind(rawValue: value) ?? .codex
+    }
 
     var displayName: String {
         switch self {
         case .codex: "Codex"
         case .claude: "Claude"
-        case .gemini: "Gemini"
         }
     }
 
@@ -377,7 +422,6 @@ enum WorkerKind: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .codex: "OpenAI"
         case .claude: "Anthropic"
-        case .gemini: "Google"
         }
     }
 
@@ -387,8 +431,6 @@ enum WorkerKind: String, CaseIterable, Codable, Identifiable, Sendable {
             ["gpt-5.4-mini", "gpt-5.5", "gpt-5.4"]
         case .claude:
             ["claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-7"]
-        case .gemini:
-            ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.1-pro-preview", "gemini-2.5-pro"]
         }
     }
 
@@ -398,8 +440,6 @@ enum WorkerKind: String, CaseIterable, Codable, Identifiable, Sendable {
             ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini"]
         case .claude:
             ["claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5"]
-        case .gemini:
-            ["gemini-3.1-pro-preview", "gemini-2.5-pro", "gemini-3.5-flash", "gemini-3.1-flash-lite"]
         }
     }
 }
@@ -928,7 +968,6 @@ struct AppSettings: Codable, Equatable, Sendable {
     var codexPath: String
     var codexSandboxMode: CodexSandboxMode?
     var claudePath: String
-    var geminiPath: String?
     var preferredWorker: WorkerKind
     var chatWorker: WorkerKind?
     var taskWorker: WorkerKind?
@@ -941,29 +980,29 @@ struct AppSettings: Codable, Equatable, Sendable {
     var codexModel: String?
     var codexProvider: String?
     var claudeModel: String?
-    var geminiModel: String?
-    var geminiProvider: String?
     var chatModel: String?
     var chatProvider: String?
     var taskModel: String?
     var taskProvider: String?
     var miniApps: [MiniAppDefinition]?
 
-    static let defaultCodexPath = "/Users/vlad/.nvm/versions/node/v22.14.0/bin/codex"
-    static let defaultClaudePath = "/Users/vlad/.nvm/versions/node/v22.14.0/bin/claude"
-    static let defaultGeminiPath = "/Users/vlad/.nvm/versions/node/v22.14.0/bin/gemini"
+    static var defaultCodexPath: String { CLILocator.find("codex") ?? "codex" }
+    static var defaultClaudePath: String { CLILocator.find("claude") ?? "claude" }
+
+    /// A saved path that no longer exists (another machine, a removed Node version) falls back to what is installed here.
+    static func resolvedExecutable(_ saved: String?, fallback: String) -> String {
+        if let saved, !saved.isEmpty, FileManager.default.isExecutableFile(atPath: saved) { return saved }
+        return fallback
+    }
     static let defaultCodexModel = "gpt-6.1-sol"
     static let defaultClaudeModel = "claude-sonnet-4-6"
-    static let defaultGeminiChatModel = "gemini-3.1-flash-lite"
-    static let defaultGeminiTaskModel = "gemini-2.5-pro"
     static let defaultChatModel = defaultCodexModel
     static let defaultTaskModel = defaultCodexModel
 
     static let defaults = AppSettings(
         codexPath: defaultCodexPath,
-        codexSandboxMode: .dangerFullAccess,
+        codexSandboxMode: .workspaceWrite,
         claudePath: defaultClaudePath,
-        geminiPath: defaultGeminiPath,
         preferredWorker: .codex,
         chatWorker: .codex,
         taskWorker: .codex,
@@ -976,8 +1015,6 @@ struct AppSettings: Codable, Equatable, Sendable {
         codexModel: defaultCodexModel,
         codexProvider: "OpenAI",
         claudeModel: defaultClaudeModel,
-        geminiModel: defaultGeminiTaskModel,
-        geminiProvider: "Google",
         chatModel: defaultChatModel,
         chatProvider: "OpenAI",
         taskModel: defaultTaskModel,
@@ -988,8 +1025,9 @@ struct AppSettings: Codable, Equatable, Sendable {
     var normalized: AppSettings {
         var copy = self
         copy.maxConcurrentWorkers = min(max(copy.maxConcurrentWorkers, 1), 3)
-        copy.codexSandboxMode = copy.codexSandboxMode ?? .dangerFullAccess
-        copy.geminiPath = copy.geminiPath ?? Self.defaultGeminiPath
+        copy.codexSandboxMode = copy.codexSandboxMode ?? .workspaceWrite
+        copy.codexPath = Self.resolvedExecutable(copy.codexPath, fallback: Self.defaultCodexPath)
+        copy.claudePath = Self.resolvedExecutable(copy.claudePath, fallback: Self.defaultClaudePath)
         copy.chatWorker = copy.chatWorker ?? .codex
         copy.taskWorker = copy.taskWorker ?? copy.preferredWorker
         copy.preferredWorker = copy.taskWorker ?? copy.preferredWorker
@@ -997,8 +1035,6 @@ struct AppSettings: Codable, Equatable, Sendable {
         copy.codexModel = Self.normalizedCodexModel(copy.codexModel)
         copy.codexProvider = Self.normalizedCodexProvider(copy.codexProvider)
         copy.claudeModel = Self.normalizedClaudeModel(copy.claudeModel)
-        copy.geminiModel = Self.normalizedGeminiModel(copy.geminiModel)
-        copy.geminiProvider = copy.geminiProvider ?? "Google"
         let normalizedChatWorker = copy.chatWorker ?? .codex
         let normalizedTaskWorker = copy.taskWorker ?? .codex
         copy.chatProvider = normalizedChatWorker.providerName
@@ -1080,22 +1116,6 @@ struct AppSettings: Codable, Equatable, Sendable {
         return value
     }
 
-    private static func normalizedGeminiModel(_ model: String?) -> String {
-        let value = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if value.isEmpty || value == "gemini-3.5-pro" || value == "gemini-3-pro-preview" {
-            return defaultGeminiTaskModel
-        }
-        return value
-    }
-
-    private static func normalizedGeminiChatModel(_ model: String?) -> String {
-        let value = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if value.isEmpty || value == "gemini-3.5-flash-lite" || value == "gemini-2.5-flash-lite" {
-            return defaultGeminiChatModel
-        }
-        return value
-    }
-
     private static func normalizedClaudeModel(_ model: String?) -> String {
         let value = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if value.isEmpty || value == "claude-sonnet-4" {
@@ -1124,13 +1144,12 @@ struct AppSettings: Codable, Equatable, Sendable {
             return normalizedCodexModel(trimmed)
         case .claude:
             return normalizedClaudeModel(trimmed)
-        case .gemini:
-            return purpose == .chat ? normalizedGeminiChatModel(trimmed) : normalizedGeminiModel(trimmed)
         }
     }
 }
 
 struct PersistedState: Codable {
+    var schemaVersion: Int?
     var tasks: [PMTask]
     var messages: [ChatMessage]
     var settings: AppSettings

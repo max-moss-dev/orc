@@ -1,16 +1,55 @@
 import AppKit
 import SwiftUI
 
+/// A workspace tab. Several tabs may show the same app (Chat), so tabs have their own identity.
+private struct PanelTab: Identifiable, Equatable {
+    let id = UUID()
+    let appID: UUID
+    var pinned = false
+}
+
+private struct TabReorderDelegate: DropDelegate {
+    let target: PanelTab
+    @Binding var tabs: [PanelTab]
+    @Binding var dragging: UUID?
+    let onMoved: () -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let dragging, dragging != target.id,
+              let from = tabs.firstIndex(where: { $0.id == dragging }),
+              let to = tabs.firstIndex(where: { $0.id == target.id }),
+              tabs[from].pinned == tabs[to].pinned else { return }
+        withAnimation(.easeOut(duration: 0.15)) {
+            tabs.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    func performDrop(info: DropInfo) -> Bool {
+        dragging = nil
+        onMoved()
+        return true
+    }
+}
+
 struct FloatingPanelView: View {
     @ObservedObject var store: AppStore
+    /// Id of the selected tab, nil for the launcher.
     @State private var selectedID: UUID?
-    @State private var openedIDs: [UUID] = []
+    @State private var openedTabs: [PanelTab] = []
     @State private var query = ""
     @State private var launcherOpen = true
     @State private var appChatOpenIDs: Set<UUID> = []
+    @State private var versionsOpen = false
+    @State private var draggingTab: UUID?
+    @State private var restoredPinned = false
+    @ObservedObject private var versionControl = AppVersionControl.shared
     @FocusState private var searchFocused: Bool
 
-    private var selectedApp: MiniAppDefinition? { store.miniApp(with: selectedID) }
+    private var selectedApp: MiniAppDefinition? {
+        openedTabs.first { $0.id == selectedID }.flatMap { store.miniApp(with: $0.appID) }
+    }
     private var isAppChatOpen: Bool { selectedID.map(appChatOpenIDs.contains) ?? false }
 
     private func toggleAppChat() {
@@ -25,8 +64,14 @@ struct FloatingPanelView: View {
         }
     }
 
-    private var openedApps: [MiniAppDefinition] {
-        openedIDs.compactMap { store.miniApp(with: $0) }
+    private var openedApps: [(tab: PanelTab, app: MiniAppDefinition)] {
+        openedTabs.compactMap { tab in store.miniApp(with: tab.appID).map { (tab, $0) } }
+    }
+
+    private func title(of tab: PanelTab, app: MiniAppDefinition) -> String {
+        let siblings = openedTabs.filter { $0.appID == tab.appID }
+        guard siblings.count > 1, let n = siblings.firstIndex(of: tab) else { return app.name }
+        return "\(app.name) \(n + 1)"
     }
 
     var body: some View {
@@ -35,23 +80,30 @@ struct FloatingPanelView: View {
             Divider().opacity(0.4)
             GeometryReader { geometry in
                 HStack(spacing: 0) {
-                    ZStack {
-                        if selectedID == nil { launcher }
-                        ForEach(openedApps) { app in
-                            MiniAppContent(store: store, miniApp: app)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .opacity(selectedID == app.id ? 1 : 0)
-                                .allowsHitTesting(selectedID == app.id)
-                                .accessibilityHidden(selectedID != app.id)
+                    VStack(spacing: 0) {
+                        if let app = selectedApp, app.runtimeFolderPath != nil {
+                            AppVersionBanner(app: app, showDetails: $versionsOpen).id(selectedID)
                         }
+                        ZStack {
+                            if selectedID == nil { launcher }
+                            ForEach(openedApps, id: \.tab.id) { entry in
+                                MiniAppContent(store: store, miniApp: entry.app, tabID: entry.tab.id)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .opacity(selectedID == entry.tab.id ? 1 : 0)
+                                    .allowsHitTesting(selectedID == entry.tab.id)
+                                    .accessibilityHidden(selectedID != entry.tab.id)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if isAppChatOpen, let app = selectedApp {
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if isAppChatOpen, let app = selectedApp, let tabID = selectedID {
                         Divider()
                         ChatMiniAppView(chat: ChatStore.forMiniApp(app), miniApp: app) {
-                            appChatOpenIDs.remove(app.id)
+                            appChatOpenIDs.remove(tabID)
                         }
-                        .id(app.id)
+                        .id(tabID)
                         .frame(width: min(420, max(320, geometry.size.width * 0.38)))
                         .accessibilityIdentifier("miniapp-chat-" + app.id.uuidString)
                     }
@@ -61,14 +113,24 @@ struct FloatingPanelView: View {
         }
         .frame(minWidth: 720, minHeight: 500)
         .background(.regularMaterial)
-        .onAppear { searchFocused = true }
+        .onAppear {
+            searchFocused = true
+            restorePinned()
+            versionControl.startMonitoring(apps: { store.allMiniApps }, reload: { store.reloadRuntimeMiniApps(announceInChat: false) })
+        }
+        .onChange(of: selectedID) { _, _ in
+            if let app = selectedApp { Task { await versionControl.refresh(app) } }
+        }
         .onChange(of: store.allMiniApps.map(\.id)) { _, ids in
-            openedIDs.removeAll { !ids.contains($0) }
-            appChatOpenIDs.formIntersection(ids)
-            if let selectedID, !ids.contains(selectedID) { showLauncher() }
+            restorePinned()
+            let before = openedTabs.count
+            openedTabs.removeAll { !ids.contains($0.appID) }
+            if openedTabs.count != before { savePinned() }
+            appChatOpenIDs.formIntersection(openedTabs.map(\.id))
+            if let selectedID, !openedTabs.contains(where: { $0.id == selectedID }) { showLauncher() }
         }
         .onChange(of: store.requestedMiniAppID) { _, id in
-            if let app = store.miniApp(with: id) { open(app) }
+            if let app = store.miniApp(with: id) { open(app, forceNew: false) }
             store.requestedMiniAppID = nil
         }
         .background {
@@ -85,36 +147,30 @@ struct FloatingPanelView: View {
 
     private var toolbar: some View {
         HStack(spacing: 10) {
-            Button(action: showLauncher) {
-                Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(selectedID == nil ? Color.indigo : Color.secondary)
-                    .frame(width: 38, height: 34)
-                    .background(selectedID == nil ? Color.indigo.opacity(0.12) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
-            }
-            .help("App launcher · ⌘K")
-            .accessibilityLabel("App launcher")
-
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        if openedApps.isEmpty {
-                            Text("orc").font(.system(size: 16, weight: .semibold, design: .rounded))
-                                .padding(.horizontal, 8)
-                        }
-                        ForEach(openedApps) { app in
-                            WorkspaceTab(title: app.name, app: app, selected: selectedID == app.id) {
-                                selectedID = app.id
+                        ForEach(openedApps, id: \.tab.id) { entry in
+                            WorkspaceTab(title: title(of: entry.tab, app: entry.app), app: entry.app, selected: selectedID == entry.tab.id,
+                                         pinned: entry.tab.pinned) {
+                                selectedID = entry.tab.id
                                 searchFocused = false
                             } close: {
-                                close(app.id)
+                                close(entry.tab.id)
                             }
+                            .onDrag {
+                                draggingTab = entry.tab.id
+                                return NSItemProvider(object: entry.tab.id.uuidString as NSString)
+                            }
+                            .onDrop(of: [.text], delegate: TabReorderDelegate(target: entry.tab, tabs: $openedTabs, dragging: $draggingTab, onMoved: savePinned))
                             .contextMenu {
-                                Button("Delete App", role: .destructive) { store.deleteMiniApp(app) }
+                                Button(entry.tab.pinned ? "Unpin Tab" : "Pin Tab") { togglePin(entry.tab.id) }
+                                if entry.app.kind == "chat" { Button("Duplicate Tab") { open(entry.app, forceNew: true) } }
+                                Button("Delete App", role: .destructive) { store.deleteMiniApp(entry.app) }
                             }
-                            .id(app.id)
+                            .id(entry.tab.id)
                         }
-                        if launcherOpen && !openedApps.isEmpty {
+                        if launcherOpen {
                             WorkspaceTab(title: "New tab", app: nil, selected: selectedID == nil,
                                          select: showLauncher, close: closeLauncher)
                                 .id("launcher")
@@ -124,6 +180,7 @@ struct FloatingPanelView: View {
                                 .frame(width: 38, height: 38)
                         }
                         .buttonStyle(ChromeButtonStyle())
+                        .disabled(launcherOpen)
                         .help("New launcher tab · ⌘T")
                         .accessibilityLabel("New launcher tab")
                         .keyboardShortcut("t", modifiers: .command)
@@ -135,6 +192,23 @@ struct FloatingPanelView: View {
                     if let id { proxy.scrollTo(id, anchor: .center) }
                     else { proxy.scrollTo("new-tab-button", anchor: .trailing) }
                 }
+            }
+            if let app = selectedApp, app.runtimeFolderPath != nil {
+                let repo = versionControl.state(for: app)
+                Button { versionsOpen.toggle() } label: {
+                    GitHubMark()
+                        .fill(repo.updateAvailable ? Color.blue : (repo.hasChanges ? Color.orange : Color.secondary))
+                        .frame(width: 17, height: 17)
+                        .frame(width: 32, height: 32)
+                        .overlay(alignment: .topTrailing) {
+                            if repo.hasChanges || repo.updateAvailable {
+                                Circle().fill(repo.updateAvailable ? Color.blue : Color.orange).frame(width: 7, height: 7).offset(x: -4, y: 4)
+                            }
+                        }
+                }
+                .help("Versions and GitHub · \(repo.versionLabel)")
+                .accessibilityLabel("Versions and GitHub")
+                .popover(isPresented: $versionsOpen) { AppVersionControlView(app: app) }
             }
             Button { toggleAppChat() } label: {
                 Image(systemName: "bubble.left.and.bubble.right")
@@ -151,7 +225,7 @@ struct FloatingPanelView: View {
                 Button("Reload Apps") { store.reloadRuntimeMiniApps(announceInChat: false) }
                 Button("Open Apps Folder") { store.openRuntimeMiniAppsFolder() }
             } label: { Image(systemName: "ellipsis") }
-                .menuStyle(.borderlessButton).fixedSize().help("Manage apps")
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Manage apps")
         }
         .buttonStyle(ChromeButtonStyle())
         .padding(.horizontal, 12).frame(height: 52)
@@ -174,7 +248,7 @@ struct FloatingPanelView: View {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Find an app…", text: $query)
                         .textFieldStyle(.plain).focused($searchFocused)
-                        .onSubmit { if let app = filteredApps.first { open(app) } }
+                        .onSubmit { if let app = filteredApps.first { open(app, forceNew: app.kind == "chat") } }
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                             .buttonStyle(.plain).help("Clear search")
@@ -187,9 +261,10 @@ struct FloatingPanelView: View {
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 20)], spacing: 16) {
                         ForEach(filteredApps) { app in
-                            LauncherCard(app: app) { open(app) }
+                            LauncherCard(app: app) { open(app, forceNew: app.kind == "chat") }
                                 .contextMenu {
-                                    Button("Open") { open(app) }
+                                    Button("Open") { open(app, forceNew: false) }
+                                    if app.kind == "chat" { Button("Open in New Tab") { open(app, forceNew: true) } }
                                     Divider()
                                     Button("Delete App", role: .destructive) { store.deleteMiniApp(app) }
                                 }
@@ -212,31 +287,62 @@ struct FloatingPanelView: View {
         searchFocused = true
     }
 
-    private func open(_ app: MiniAppDefinition) {
-        if !openedIDs.contains(app.id) { openedIDs.append(app.id) }
-        selectedID = app.id
+    private func open(_ app: MiniAppDefinition, forceNew: Bool) {
+        if forceNew || !openedTabs.contains(where: { $0.appID == app.id }) {
+            let tab = PanelTab(appID: app.id)
+            openedTabs.append(tab)
+            selectedID = tab.id
+        } else {
+            selectedID = openedTabs.first { $0.appID == app.id }?.id
+        }
         launcherOpen = false
         searchFocused = false
     }
 
     private func closeLauncher() {
-        guard let last = openedIDs.last else { return }
+        guard let last = openedTabs.last else { return }
         launcherOpen = false
-        selectedID = last
+        selectedID = last.id
         searchFocused = false
     }
 
+    private static let pinnedKey = "OrcPinnedTabs"
+
+    private func savePinned() {
+        UserDefaults.standard.set(openedTabs.filter(\.pinned).map { $0.appID.uuidString }, forKey: Self.pinnedKey)
+    }
+
+    private func togglePin(_ id: UUID) {
+        guard let index = openedTabs.firstIndex(where: { $0.id == id }) else { return }
+        openedTabs[index].pinned.toggle()
+        openedTabs = openedTabs.filter(\.pinned) + openedTabs.filter { !$0.pinned }
+        savePinned()
+    }
+
+    /// Pinned tabs come back after a relaunch, once the apps have loaded.
+    private func restorePinned() {
+        guard !restoredPinned, !store.allMiniApps.isEmpty else { return }
+        restoredPinned = true
+        let ids = (UserDefaults.standard.stringArray(forKey: Self.pinnedKey) ?? []).compactMap(UUID.init)
+        let restored = ids.filter { store.miniApp(with: $0) != nil }.map { PanelTab(appID: $0, pinned: true) }
+        guard !restored.isEmpty else { return }
+        openedTabs = restored + openedTabs
+        if selectedID == nil { selectedID = restored.first?.id; launcherOpen = false }
+    }
+
     private func close(_ id: UUID) {
-        guard let index = openedIDs.firstIndex(of: id) else { return }
-        openedIDs.remove(at: index)
+        guard let index = openedTabs.firstIndex(where: { $0.id == id }), !openedTabs[index].pinned else { return }
+        openedTabs.remove(at: index)
+        appChatOpenIDs.remove(id)
+        ChatStore.releaseTab(id)
         if selectedID == id {
-            selectedID = openedIDs.isEmpty ? nil : openedIDs[min(index, openedIDs.count - 1)]
+            selectedID = openedTabs.isEmpty ? nil : openedTabs[min(index, openedTabs.count - 1)].id
         }
-        if openedIDs.isEmpty { showLauncher() }
+        if openedTabs.isEmpty { showLauncher() }
     }
 
     private func cycleApp() {
-        let tabs: [UUID?] = openedIDs.map { Optional($0) } + (launcherOpen ? [nil] : [])
+        let tabs: [UUID?] = openedTabs.map { Optional($0.id) } + (launcherOpen ? [nil] : [])
         guard !tabs.isEmpty else { showLauncher(); return }
         let index = tabs.firstIndex(of: selectedID).map { ($0 + 1) % tabs.count } ?? 0
         selectedID = tabs[index]
@@ -249,6 +355,7 @@ private struct WorkspaceTab: View {
     let title: String
     let app: MiniAppDefinition?
     let selected: Bool
+    var pinned = false
     let select: () -> Void
     let close: () -> Void
     @State private var hovering = false
@@ -259,22 +366,22 @@ private struct WorkspaceTab: View {
                 HStack(spacing: 8) {
                     if let app { AppGlyph(app: app, size: 24) }
                     else { Image(systemName: "square.grid.2x2").frame(width: 24) }
-                    Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    if !pinned { Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1) }
                 }
-                .padding(.leading, 10).padding(.trailing, 6)
+                .padding(.leading, 10).padding(.trailing, pinned ? 10 : 6)
                 .frame(height: 38)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(title).accessibilityLabel("Switch to \(title)")
-            Button(action: close) {
+            if !pinned { Button(action: close) {
                 Image(systemName: "xmark").font(.system(size: 10, weight: .medium))
                     .foregroundStyle(hovering || selected ? .primary : .secondary)
                     .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Close \(title)").accessibilityLabel("Close \(title)")
+            .help("Close \(title)").accessibilityLabel("Close \(title)") }
         }
         .padding(2)
         .background(Color.primary.opacity(selected ? (hovering ? 0.105 : 0.09) : hovering ? 0.035 : 0), in: RoundedRectangle(cornerRadius: 11))
@@ -334,6 +441,7 @@ private struct AppGlyph: View {
 private struct MiniAppContent: View {
     @ObservedObject var store: AppStore
     var miniApp: MiniAppDefinition
+    var tabID: UUID
     @State private var promptInput = ""
     var body: some View { appContent(miniApp) }
     @ViewBuilder
@@ -348,7 +456,7 @@ private struct MiniAppContent: View {
         } else {
         switch miniApp.kind {
         case "chat":
-            ChatMiniAppView()
+            ChatMiniAppView(chat: ChatStore.forTab(tabID))
         case "clipboardHistory":
             ScrollView {
                 ClipboardHistoryMiniApp(store: store)

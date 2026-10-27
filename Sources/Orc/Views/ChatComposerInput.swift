@@ -57,6 +57,8 @@ struct ChatComposerInput: NSViewRepresentable {
     @Binding var text: String
     @Binding var height: CGFloat
     @Binding var focused: Bool
+    /// Bump to pull keyboard focus back into the field (after send, new chat).
+    var focusRequest = 0
     var onPasteImage: (NSPasteboard) -> Bool
     var onSubmit: () -> Void
 
@@ -113,12 +115,20 @@ struct ChatComposerInput: NSViewRepresentable {
             }
         }
         coordinator.lastFocus = focused
+        if focusRequest != coordinator.lastFocusRequest {
+            coordinator.lastFocusRequest = focusRequest
+            DispatchQueue.main.async { [weak input] in
+                guard let input, !input.isHiddenOrHasHiddenAncestor else { return }
+                input.window?.makeFirstResponder(input)
+            }
+        }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ChatComposerInput
         weak var input: ComposerTextView?
         var lastFocus = false
+        var lastFocusRequest = 0
         private var pendingMeasure: DispatchWorkItem?
         init(parent: ChatComposerInput) { self.parent = parent }
 
