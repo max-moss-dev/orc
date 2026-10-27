@@ -5,10 +5,11 @@ import SwiftUI
 struct OrcApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = AppStore.shared
+    @StateObject private var updater = AppUpdater.shared
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarView(store: store)
+            MenuBarView(store: store, updater: updater)
         } label: {
             Label("Orc", systemImage: "square.grid.2x2")
         }

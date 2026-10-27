@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MenuBarView: View {
     @ObservedObject var store: AppStore
+    @ObservedObject var updater: AppUpdater
 
     var body: some View {
         Text("Orc · \(store.allMiniApps.count) apps")
@@ -10,6 +11,8 @@ struct MenuBarView: View {
         }
         .keyboardShortcut(.space, modifiers: [.control, .option])
         CompatSettingsLink { Text("Configuration…") }
+        Button("Check for Updates…") { updater.checkForUpdates() }
+            .disabled(!updater.canCheck)
         Divider()
         Button("Quit Orc") { NSApp.terminate(nil) }
     }

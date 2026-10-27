@@ -2,72 +2,20 @@
 set -euo pipefail
 
 MODE="${1:-run}"
-APP_NAME="Orc"
-BUNDLE_ID="ai.orc.pm"
-MIN_SYSTEM_VERSION="13.0"
-
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT_DIR/script/lib/bundle.sh"
+
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
-APP_CONTENTS="$APP_BUNDLE/Contents"
-APP_MACOS="$APP_CONTENTS/MacOS"
-APP_RESOURCES="$APP_CONTENTS/Resources"
-APP_BINARY="$APP_MACOS/$APP_NAME"
-INFO_PLIST="$APP_CONTENTS/Info.plist"
+APP_BINARY="$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
 build_bundle() {
   local build_args=(--build-system native)
-  # The current Command Line Tools macOS 27 SDK lacks SwiftUIMacros.
-  # Prefer the compatible SDK when available; allow an explicit override.
-  local sdk_path="${ORC_SWIFT_SDK:-}"
-  local compatible_sdk="$(xcode-select -p)/SDKs/MacOSX26.5.sdk"
-  if [[ -z "$sdk_path" && -d "$compatible_sdk" ]]; then
-    sdk_path="$compatible_sdk"
-  fi
-  if [[ -n "$sdk_path" ]]; then
-    build_args+=(--sdk "$sdk_path")
-  fi
+  resolve_sdk_args
+  build_args+=(${SDK_ARGS[@]+"${SDK_ARGS[@]}"})
   swift build "${build_args[@]}"
   BUILD_BINARY="$(swift build "${build_args[@]}" --show-bin-path)/$APP_NAME"
-
-  rm -rf "$APP_BUNDLE"
-  mkdir -p "$APP_MACOS" "$APP_RESOURCES"
-  cp "$ROOT_DIR/Assets/Orc.icns" "$APP_RESOURCES/Orc.icns"
-  cp "$BUILD_BINARY" "$APP_BINARY"
-  chmod +x "$APP_BINARY"
-
-  cat >"$INFO_PLIST" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleExecutable</key>
-  <string>$APP_NAME</string>
-  <key>CFBundleIdentifier</key>
-  <string>$BUNDLE_ID</string>
-  <key>CFBundleName</key>
-  <string>$APP_NAME</string>
-  <key>CFBundleIconFile</key>
-  <string>Orc.icns</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>$MIN_SYSTEM_VERSION</string>
-  <key>NSPrincipalClass</key>
-  <string>NSApplication</string>
-  <key>NSCameraUsageDescription</key>
-  <string>Mini apps such as Варта use the camera only when you press the button to start it.</string>
-  <key>NSMicrophoneUsageDescription</key>
-  <string>Orc uses the microphone for dictation, and for mini apps that stream audio, only when you start it.</string>
-  <key>NSSpeechRecognitionUsageDescription</key>
-  <string>Orc uses speech recognition only when you press Dictate to create task text.</string>
-</dict>
-</plist>
-PLIST
-
-  if command -v codesign >/dev/null 2>&1; then
-    codesign --force --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
-  fi
+  assemble_bundle "$APP_BUNDLE" "$BUILD_BINARY"
 }
 
 open_app() {

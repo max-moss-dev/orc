@@ -5,6 +5,7 @@ struct SettingsView: View {
     @ObservedObject var store: AppStore
     @State private var runtimeVersion = "Checking…"
     @ObservedObject private var github = GitHubAccountService.shared
+    @ObservedObject private var updater = AppUpdater.shared
     @State private var tokenInput = ""
     @ObservedObject private var trash = AppTrash.shared
     @State private var trashError: String?
@@ -40,6 +41,22 @@ struct SettingsView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if let error = github.error { Text(error).font(.caption).foregroundStyle(.red) }
+                    }.padding(8)
+                }
+                GroupBox("Updates") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        LabeledContent("Version", value: updater.versionString)
+                        if updater.isAvailable {
+                            Toggle("Check for updates automatically", isOn: Binding(
+                                get: { updater.automaticallyChecks },
+                                set: { updater.automaticallyChecks = $0 }
+                            ))
+                            Button("Check for Updates…") { updater.checkForUpdates() }
+                                .disabled(!updater.canCheck)
+                        } else {
+                            Text("Updates are not configured in this build.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }.padding(8)
                 }
                 GroupBox("Chat") {
