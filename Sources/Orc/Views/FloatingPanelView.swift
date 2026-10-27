@@ -166,7 +166,7 @@ struct FloatingPanelView: View {
                             .contextMenu {
                                 Button(entry.tab.pinned ? "Unpin Tab" : "Pin Tab") { togglePin(entry.tab.id) }
                                 if entry.app.kind == "chat" { Button("Duplicate Tab") { open(entry.app, forceNew: true) } }
-                                if entry.app.kind != "chat" { Button("Delete App", role: .destructive) { store.deleteMiniApp(entry.app) } }
+                                if entry.app.kind != "chat", entry.app.source != .builtIn { Button("Delete App", role: .destructive) { store.deleteMiniApp(entry.app) } }
                             }
                             .id(entry.tab.id)
                         }
@@ -265,7 +265,7 @@ struct FloatingPanelView: View {
                                 .contextMenu {
                                     Button("Open") { open(app, forceNew: false) }
                                     if app.kind == "chat" { Button("Open in New Tab") { open(app, forceNew: true) } }
-                                    if app.kind != "chat" {
+                                    if app.kind != "chat", app.source != .builtIn {
                                         Divider()
                                         Button("Delete App", role: .destructive) { store.deleteMiniApp(app) }
                                     }
@@ -423,6 +423,8 @@ private struct AppGlyph: View {
     let size: CGFloat
     private var tint: Color {
         switch app.kind {
+        case "clipboardHistory": .orange
+        case "activeApps": .blue
         default: .indigo
         }
     }
@@ -453,6 +455,16 @@ private struct MiniAppContent: View {
         switch miniApp.kind {
         case "chat":
             ChatMiniAppView(chat: ChatStore.forTab(tabID))
+        case "clipboardHistory":
+            ScrollView {
+                ClipboardHistoryMiniApp(store: store)
+                    .padding(12)
+            }
+        case "activeApps":
+            ScrollView {
+                ActiveAppsMiniApp(store: store)
+                    .padding(12)
+            }
         default:
             PromptMiniAppFullView(store: store, miniApp: miniApp, input: $promptInput)
                 .padding(12)
@@ -460,6 +472,315 @@ private struct MiniAppContent: View {
         }
     }
 
+}
+
+private struct ActiveAppsMiniApp: View {
+    @ObservedObject var store: AppStore
+    @State private var searchText = ""
+    @State private var expandedAppID: Int32?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Button {
+                    store.refreshActiveApps()
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+
+                Button {
+                    store.resumeAllActiveApps()
+                } label: {
+                    Label("Resume All", systemImage: "play.circle")
+                }
+
+                Spacer()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Text("Sleep pauses the selected app and its child processes. Close asks the app to quit. Both affect the whole app, not one window.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                metricSummary("Apps", value: "\(filteredApps.count)", systemImage: "app")
+                metricSummary("Memory", value: memoryLabel(forMegabytes: filteredApps.compactMap(\.residentMemoryMB).reduce(0, +)), systemImage: "memorychip")
+                metricSummary("CPU", value: String(format: "%.1f%%", filteredApps.compactMap(\.cpuPercent).reduce(0, +)), systemImage: "speedometer")
+            }
+
+            if let status = store.activeAppsStatus, !status.isEmpty {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            TextField("Filter apps", text: $searchText)
+                .textFieldStyle(.roundedBorder)
+
+            if filteredApps.isEmpty {
+                Text("No running apps found.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(Array(filteredApps.prefix(20))) { app in
+                        appRow(app, isExpanded: expandedAppID == app.id)
+                    }
+                }
+            }
+        }
+        .onAppear {
+            store.refreshActiveApps()
+        }
+    }
+
+    private var filteredApps: [ActiveAppSnapshot] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return store.activeApps }
+        return store.activeApps.filter { app in
+            app.name.localizedCaseInsensitiveContains(query)
+                || app.displaySubtitle.localizedCaseInsensitiveContains(query)
+                || app.windowTitles.contains { $0.localizedCaseInsensitiveContains(query) }
+        }
+    }
+
+    private func appRow(_ app: ActiveAppSnapshot, isExpanded: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                appIcon(for: app)
+                    .frame(width: 28, height: 28)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(app.name)
+                            .font(.headline)
+                            .lineLimit(1)
+
+                        if app.isActive {
+                            Text("Active")
+                                .font(.caption2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.18), in: Capsule())
+                        }
+
+                        if app.isSuspended {
+                            Text("Sleeping")
+                                .font(.caption2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.18), in: Capsule())
+                        }
+                    }
+
+                    Text(app.displaySubtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(memoryLabel(for: app))
+                        .font(.caption)
+                    Text(cpuLabel(for: app))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .monospacedDigit()
+
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+
+                if app.isSuspended {
+                    Button {
+                        store.resumeActiveApp(app)
+                    } label: {
+                        Image(systemName: "play.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .help("Resume app")
+                } else {
+                    Button {
+                        store.sleepActiveApp(app)
+                    } label: {
+                        Image(systemName: "pause.fill")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(app.processID == getpid())
+                    .help("Sleep app and helper processes")
+                }
+
+                Button(role: .destructive) {
+                    store.closeActiveApp(app)
+                } label: {
+                    Image(systemName: "xmark.circle")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(app.processID == getpid())
+                .help("Close app")
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(.snappy(duration: 0.16)) {
+                    expandedAppID = isExpanded ? nil : app.id
+                }
+            }
+
+            if isExpanded, app.windowCount > 0 || !app.windowTitles.isEmpty {
+                windowList(for: app)
+            }
+
+            if isExpanded {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], alignment: .leading, spacing: 6) {
+                    detailPill("Uptime", value: app.elapsedTime ?? launchDateLabel(for: app), systemImage: "clock")
+                    detailPill("User", value: app.userName ?? "--", systemImage: "person")
+                    detailPill("Windows", value: "\(app.windowCount)", systemImage: "macwindow")
+                    detailPill("Processes", value: "\(app.helperProcessCount + 1)", systemImage: "cpu")
+                    detailPill("Virtual", value: memoryLabel(forMegabytes: app.virtualMemoryMB), systemImage: "internaldrive")
+                    detailPill("RAM", value: memoryPercentLabel(for: app), systemImage: "chart.pie")
+                    if let state = app.state, !state.isEmpty {
+                        detailPill("State", value: state, systemImage: "waveform.path.ecg")
+                    }
+                    if let path = app.executableURL?.path ?? app.bundleURL?.path {
+                        detailPill("Path", value: URL(fileURLWithPath: path).lastPathComponent, systemImage: "folder")
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(9)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 1)
+        }
+    }
+
+    private func windowList(for app: ActiveAppSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Open Windows", systemImage: "macwindow")
+                .font(.caption.bold())
+                .foregroundStyle(.secondary)
+
+            if app.windows.isEmpty {
+                Text("No visible window titles.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(app.windows.prefix(6)) { window in
+                    HStack(spacing: 8) {
+                        Text(window.title.isEmpty ? "Window" : window.title)
+                            .font(.caption)
+                            .lineLimit(1)
+
+                        Spacer()
+
+                        Button {
+                            store.focusActiveAppWindow(app, windowTitle: window.title)
+                        } label: {
+                            Label("Go", systemImage: "arrow.up.forward.app")
+                        }
+                        .controlSize(.small)
+
+                        Button(role: .destructive) {
+                            store.closeActiveAppWindow(app, windowTitle: window.title)
+                        } label: {
+                            Label("Close", systemImage: "xmark")
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+    }
+
+    private func metricSummary(_ title: String, value: String, systemImage: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(title, systemImage: systemImage)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.caption.bold())
+                .monospacedDigit()
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func detailPill(_ title: String, value: String, systemImage: String) -> some View {
+        Label {
+            Text("\(title): \(value)")
+                .lineLimit(1)
+        } icon: {
+            Image(systemName: systemImage)
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(.thinMaterial, in: Capsule())
+    }
+
+    @ViewBuilder
+    private func appIcon(for app: ActiveAppSnapshot) -> some View {
+        if let bundleURL = app.bundleURL {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: bundleURL.path))
+                .resizable()
+                .scaledToFit()
+        } else {
+            Image(systemName: "app.dashed")
+                .font(.title2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func memoryLabel(for app: ActiveAppSnapshot) -> String {
+        memoryLabel(forMegabytes: app.residentMemoryMB)
+    }
+
+    private func memoryLabel(forMegabytes memory: Double?) -> String {
+        guard let memory else { return "-- MB" }
+        if memory >= 1024 {
+            return String(format: "%.1f GB", memory / 1024)
+        }
+        return String(format: "%.0f MB", memory)
+    }
+
+    private func memoryPercentLabel(for app: ActiveAppSnapshot) -> String {
+        guard let memoryPercent = app.memoryPercent else { return "--%" }
+        return String(format: "%.1f%%", memoryPercent)
+    }
+
+    private func launchDateLabel(for app: ActiveAppSnapshot) -> String {
+        guard let launchDate = app.launchDate else { return "--" }
+        return launchDate.formatted(date: .omitted, time: .shortened)
+    }
+
+    private func cpuLabel(for app: ActiveAppSnapshot) -> String {
+        guard let cpu = app.cpuPercent else { return "--% CPU" }
+        return String(format: "%.1f%% CPU", cpu)
+    }
+
+    private func windowLabel(for app: ActiveAppSnapshot) -> String {
+        let visibleTitles = app.windowTitles.prefix(3)
+        if visibleTitles.isEmpty {
+            return "\(app.windowCount) visible window\(app.windowCount == 1 ? "" : "s")"
+        }
+        return visibleTitles.joined(separator: " • ")
+    }
 }
 
 private struct PromptMiniAppFullView: View {
@@ -510,3 +831,65 @@ private struct PromptMiniAppFullView: View {
     }
 }
 
+private struct ClipboardHistoryMiniApp: View {
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Spacer()
+
+                Button(role: .destructive) {
+                    store.clearClipboardHistory()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(store.clipboardHistory.isEmpty)
+                .help("Clear Clipboard History")
+            }
+
+            if store.clipboardHistory.isEmpty {
+                Text("Copy text anywhere on your Mac and it will appear here.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                ForEach(store.clipboardHistory.prefix(5)) { item in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.text)
+                                .font(.caption)
+                                .lineLimit(2)
+                                .textSelection(.enabled)
+                            Text(item.copiedAt.formatted(date: .omitted, time: .shortened))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Button {
+                            store.copyClipboardItem(item)
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Copy")
+
+                        Button(role: .destructive) {
+                            store.removeClipboardItem(item)
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Remove")
+                    }
+                    .padding(6)
+                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
+    }
+}

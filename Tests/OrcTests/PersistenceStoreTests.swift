@@ -45,12 +45,14 @@ import Testing
         #expect(store.load() == nil)
     }
 
-    @Test func oldStateWithRemovedAppsStillDecodesAndDropsThem() throws {
+    @Test func oldStateKeepsClipboardHistoryAndNormalizesToThreeApps() throws {
         var settings = AppSettings.defaults
         let chatID = UUID(uuidString: "41D73278-E4C2-4690-901F-A96642DAE531")!
         settings.miniApps = [
             MiniAppDefinition(id: UUID(uuidString: "4F8F9B6A-7B4F-4D5D-9A54-0A07F54C8B34")!, kind: "clipboardHistory", name: "Clipboard History", source: .builtIn),
             MiniAppDefinition(id: UUID(uuidString: "9D037695-5537-49F9-96D9-351F7D3F17E9")!, kind: "activeApps", name: "Active Apps", source: .builtIn),
+            MiniAppDefinition(id: UUID(uuidString: "2A0F70B8-53CB-4C20-A1B6-7990897E89C8")!, kind: "musicPlayer", name: "Music", source: .builtIn),
+            MiniAppDefinition(id: UUID(uuidString: "C3D1E0A2-5B7F-4E8C-9F21-6A4D2B8E7C10")!, kind: "devices", name: "Devices", source: .builtIn),
             MiniAppDefinition(id: chatID, kind: "chat", name: "Chat", source: .builtIn),
             MiniAppDefinition(name: "Old prompt app", source: .runtime)
         ]
@@ -60,14 +62,23 @@ import Testing
         object["musicTracks"] = [["id": UUID().uuidString, "title": "Song", "filePath": "/tmp/a.mp3"]]
         try JSONSerialization.data(withJSONObject: object).write(to: store.stateURL)
         let loaded = try #require(store.load())
-        #expect(loaded.settings.miniApps?.count == 4)
+        #expect(loaded.settings.miniApps?.count == 6)
+        #expect(loaded.clipboardHistory?.map(\.text) == ["hi"])
         let apps = try #require(loaded.settings.normalized.miniApps)
-        #expect(apps.map(\.kind) == ["chat"])
+        #expect(apps.map(\.kind) == ["chat", "clipboardHistory", "activeApps"])
         #expect(apps.first?.id == chatID)
     }
 
-    @Test func missingChatAppIsRecreated() throws {
+    @Test func clipboardHistoryRoundTrips() throws {
+        var state = sampleState()
+        state.clipboardHistory = [ClipboardHistoryItem(text: "one"), ClipboardHistoryItem(text: "two")]
+        store.save(state)
+        let loaded = try #require(store.load())
+        #expect(loaded.clipboardHistory?.map(\.text) == ["one", "two"])
+    }
+
+    @Test func missingAppsAreRecreatedInOrder() throws {
         let apps = try #require(AppSettings.defaults.normalized.miniApps)
-        #expect(apps.map(\.kind) == ["chat"])
+        #expect(apps.map(\.kind) == ["chat", "clipboardHistory", "activeApps"])
     }
 }

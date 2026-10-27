@@ -129,6 +129,8 @@ private struct RuntimeWebView: NSViewRepresentable {
                     performContainerAction(params) { return this.invoke('performContainerAction', params); },
                     getMemoryUsage() { return this.invoke('getMemoryUsage'); },
                     getActiveApps(params = {}) { return this.invoke('getActiveApps', params); },
+                    getClipboardHistory() { return this.invoke('getClipboardHistory'); },
+                    removeClipboardItem(params) { return this.invoke('removeClipboardItem', params); },
                     performActiveAppAction(params) { return this.invoke('performActiveAppAction', params); },
                     getAppState() { return this.invoke('getAppState'); },
                     setAppState(params) { return this.invoke('setAppState', params); },
@@ -147,6 +149,7 @@ private struct RuntimeWebView: NSViewRepresentable {
                         tick();
                         return stop;
                     },
+                    onClipboardChanged(callback, onError) { return this.subscribe('getClipboardHistory', callback, onError, 1000); },
                     onActiveAppsChanged(callback, onError) { return this.subscribe('getActiveApps', callback, onError); },
                     createTask(params) {
                         return this.invoke('createTask', params);

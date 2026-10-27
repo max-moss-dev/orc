@@ -685,6 +685,40 @@ struct MiniAppDefinition: Identifiable, Codable, Equatable, Sendable {
         runtimeFolderPath = try container.decodeIfPresent(String.self, forKey: .runtimeFolderPath)
         runtimeVersionToken = try container.decodeIfPresent(String.self, forKey: .runtimeVersionToken)
     }
+
+    static let clipboardHistory = MiniAppDefinition(
+        id: UUID(uuidString: "4F8F9B6A-7B4F-4D5D-9A54-0A07F54C8B34")!,
+        kind: "clipboardHistory",
+        name: "Clipboard History",
+        details: "Recent text copied on this Mac.",
+        source: .builtIn,
+        icon: "doc.on.clipboard",
+        promptTemplate: "",
+        worker: .codex
+    )
+
+    static let activeApps = MiniAppDefinition(
+        id: UUID(uuidString: "9D037695-5537-49F9-96D9-351F7D3F17E9")!,
+        kind: "activeApps",
+        name: "Active Apps",
+        details: "Sleep and resume running Mac apps.",
+        source: .builtIn,
+        icon: "macwindow.badge.plus",
+        promptTemplate: "",
+        worker: .codex
+    )
+}
+
+struct ClipboardHistoryItem: Identifiable, Codable, Equatable, Sendable {
+    var id: UUID
+    var text: String
+    var copiedAt: Date
+
+    init(id: UUID = UUID(), text: String, copiedAt: Date = Date()) {
+        self.id = id
+        self.text = text
+        self.copiedAt = copiedAt
+    }
 }
 
 struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
@@ -832,8 +866,15 @@ struct AppSettings: Codable, Equatable, Sendable {
         copy.taskProvider = normalizedTaskWorker.providerName
         copy.chatModel = Self.normalizedModel(copy.chatModel, for: normalizedChatWorker, purpose: .chat)
         copy.taskModel = Self.normalizedModel(copy.taskModel, for: normalizedTaskWorker, purpose: .task)
-        var miniApps = (copy.miniApps ?? [])
-        miniApps.removeAll { $0.kind != "chat" }
+        var miniApps = (copy.miniApps ?? []).map(Self.normalizedMiniApp)
+        miniApps.removeAll { $0.kind != "chat" && $0.kind != "clipboardHistory" && $0.kind != "activeApps" }
+        if !miniApps.contains(where: { $0.kind == "clipboardHistory" }) {
+            miniApps.insert(.clipboardHistory, at: 0)
+        }
+        if !miniApps.contains(where: { $0.kind == "activeApps" }) {
+            let insertionIndex = min(1, miniApps.count)
+            miniApps.insert(.activeApps, at: insertionIndex)
+        }
         if !miniApps.contains(where: { $0.kind == "chat" }) {
             miniApps.insert(MiniAppDefinition(
                 id: UUID(uuidString: "41D73278-E4C2-4690-901F-A96642DAE531")!,
@@ -841,7 +882,23 @@ struct AppSettings: Codable, Equatable, Sendable {
                 source: .builtIn, icon: "bubble.left.and.bubble.right.fill"
             ), at: 0)
         }
-        copy.miniApps = miniApps
+        let order = ["chat", "clipboardHistory", "activeApps"]
+        copy.miniApps = miniApps.sorted { (order.firstIndex(of: $0.kind) ?? 0) < (order.firstIndex(of: $1.kind) ?? 0) }
+        return copy
+    }
+
+    private static func normalizedMiniApp(_ miniApp: MiniAppDefinition) -> MiniAppDefinition {
+        var copy = miniApp
+        switch copy.kind {
+        case "clipboardHistory":
+            copy.source = .builtIn
+            if copy.icon.isEmpty { copy.icon = "doc.on.clipboard" }
+        case "activeApps":
+            copy.source = .builtIn
+            if copy.icon.isEmpty { copy.icon = "macwindow.badge.plus" }
+        default:
+            break
+        }
         return copy
     }
 
@@ -898,5 +955,6 @@ struct PersistedState: Codable {
     var tasks: [PMTask]
     var messages: [ChatMessage]
     var settings: AppSettings
+    var clipboardHistory: [ClipboardHistoryItem]?
     var orchestratorMemory: [TaskMemoryEntry]?
 }

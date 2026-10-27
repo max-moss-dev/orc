@@ -12,7 +12,9 @@ final class AppStore: ObservableObject {
 
     @Published private(set) var tasks: [PMTask] = []
     @Published private(set) var messages: [ChatMessage] = []
+    @Published private(set) var clipboardHistory: [ClipboardHistoryItem] = []
     @Published private(set) var activeApps: [ActiveAppSnapshot] = []
+    @Published private(set) var activeAppsStatus: String?
     @Published private(set) var orchestratorMemory: [TaskMemoryEntry] = []
     @Published private(set) var runtimeMiniApps: [MiniAppDefinition] = []
     @Published private(set) var runtimeWebApps: [MiniAppDefinition] = []
@@ -39,11 +41,21 @@ final class AppStore: ObservableObject {
     private var chatReplySessions: [UUID: ChatReplySession] = [:]
     private var terminalSessions: [UUID: TerminalSessionRunner] = [:]
     private var terminalSessionSnapshots: [UUID: RuntimeTerminalSessionSnapshot] = [:]
+    private var clipboardTimer: Timer?
     private var activeAppsTimer: Timer?
+    private var pasteboardChangeCount = NSPasteboard.general.changeCount
     private var runtimeMiniAppManifestFiles: [String: String] = [:]
     private var runtimeMiniAppsWatcher: DispatchSourceFileSystemObject?
     private var runtimeMiniAppsWatcherDescriptor: Int32 = -1
     private var runtimeMiniAppsReloadWorkItem: DispatchWorkItem?
+
+    var clipboardHistoryExportPath: String {
+        clipboardHistoryExportURL.path
+    }
+
+    var orcSourcePath: String {
+        resolveOrcSourceURL()?.path ?? FileManager.default.currentDirectoryPath
+    }
 
     var runtimeMiniAppsPath: String {
         miniAppsRootURL.path
@@ -63,6 +75,7 @@ final class AppStore: ObservableObject {
                 return recovered
             }
             messages = state.messages
+            clipboardHistory = state.clipboardHistory ?? []
             orchestratorMemory = state.orchestratorMemory ?? state.tasks.map(TaskMemoryEntry.init)
             loadedSettings = state.settings
         } else {
@@ -82,6 +95,7 @@ final class AppStore: ObservableObject {
         pruneLegacyVersionBackups()
         reloadRuntimeMiniApps(announceInChat: false)
         startRuntimeMiniAppsWatcher()
+        exportClipboardHistoryForWorkers()
     }
 
     var activeTasks: [PMTask] {
@@ -118,9 +132,17 @@ final class AppStore: ObservableObject {
         reloadRuntimeMiniApps(announceInChat: false)
     }
 
-    /// Moves whatever the removed built-in, starter and bundled apps left behind into the in-app trash (Settings). Idempotent, runs every launch.
-    /// Chat-created app folders are only swept once (they are user content from here on).
+    /// Moves whatever the removed built-in, starter and bundled apps left behind into the in-app trash (Settings). Runs once per install, so apps restored from Trash stay.
     private func trashRemovedMiniAppLeftovers() {
+        defer {
+            UserDefaults.standard.removeObject(forKey: "OrcDeletedMiniApps")
+        }
+        let sweptKey = "OrcLegacyChatAppsTrashed"
+        guard !UserDefaults.standard.bool(forKey: sweptKey) else {
+            AppTrash.shared.purgeExpired()
+            trashRuntimeDuplicates()
+            return
+        }
         let manager = FileManager.default
         let root = miniAppsRootURL
         let removedIDs = [
@@ -129,25 +151,42 @@ final class AppStore: ObservableObject {
             "builtin-music-runtime", "builtin-video-downloader-runtime", "mcp-manager-runtime", "skills-manager-runtime",
             "youtube-track-finder-runtime", "memory-monitor", "storage-monitor"
         ]
-        let sweptKey = "OrcLegacyChatAppsTrashed"
         var ids = removedIDs
-        var extra: [URL] = []
-        if !UserDefaults.standard.bool(forKey: sweptKey) {
-            let webFolders = (try? manager.contentsOfDirectory(at: root.appendingPathComponent("Web"), includingPropertiesForKeys: nil)) ?? []
-            ids += webFolders.map(\.lastPathComponent).filter { $0.hasPrefix("chat-") }
-            extra.append(root.appendingPathComponent("Web/_shared"))
-        }
+        let webFolders = (try? manager.contentsOfDirectory(at: root.appendingPathComponent("Web"), includingPropertiesForKeys: nil)) ?? []
+        ids += webFolders.map(\.lastPathComponent).filter { $0.hasPrefix("chat-") }
         let builtInIDs = [
-            "4F8F9B6A-7B4F-4D5D-9A54-0A07F54C8B34", "9D037695-5537-49F9-96D9-351F7D3F17E9", "2A0F70B8-53CB-4C20-A1B6-7990897E89C8",
-            "69B86AF2-8C06-4D0E-A359-1C7E9A2FB3C2", "96B4BB7A-2E0B-4A5C-9E7F-E96DEB487DAA", "C3D1E0A2-5B7F-4E8C-9F21-6A4D2B8E7C10"
+            "2A0F70B8-53CB-4C20-A1B6-7990897E89C8", "69B86AF2-8C06-4D0E-A359-1C7E9A2FB3C2",
+            "96B4BB7A-2E0B-4A5C-9E7F-E96DEB487DAA", "C3D1E0A2-5B7F-4E8C-9F21-6A4D2B8E7C10"
         ]
-        var loose: [URL] = extra
+        var loose: [URL] = [root.appendingPathComponent("Web/_shared")]
         loose += ["scratchpad", "quick-task"].map { root.appendingPathComponent("Runtime/" + $0 + ".json") }
         loose += builtInIDs.map { root.appendingPathComponent("Presentations/" + $0) }
-        loose += ["Clipboard", "ImageMinifier", "Music", "Videos"].map { root.appendingPathComponent($0) }
+        loose += ["ImageMinifier", "Music", "Videos"].map { root.appendingPathComponent($0) }
         let stateFiles = (try? manager.contentsOfDirectory(at: root.appendingPathComponent("RuntimeState"), includingPropertiesForKeys: nil)) ?? []
         loose += stateFiles.filter { name in ["scratchpad", "quick-task"].contains { name.lastPathComponent.contains($0) } }
         var failed = false
+        if !trashRuntimeFolders(ids: ids) { failed = true }
+        if loose.contains(where: { manager.fileExists(atPath: $0.path) }),
+           AppTrash.shared.move(name: "Data of removed apps", icon: "tray.full", paths: loose) == nil { failed = true }
+        AppTrash.shared.purgeExpired()
+        if !failed { UserDefaults.standard.set(true, forKey: sweptKey) }
+        trashRuntimeDuplicates()
+    }
+
+    private func trashRuntimeDuplicates() {
+        let duplicatesKey = "OrcRuntimeDuplicatesTrashed"
+        guard !UserDefaults.standard.bool(forKey: duplicatesKey) else { return }
+        let ids = [
+            "builtin-active-apps-runtime", "builtin-clipboard-history-runtime", "builtin-music-runtime",
+            "builtin-video-downloader-runtime", "builtin-image-minifier-runtime"
+        ]
+        if trashRuntimeFolders(ids: ids) { UserDefaults.standard.set(true, forKey: duplicatesKey) }
+    }
+
+    private func trashRuntimeFolders(ids: [String]) -> Bool {
+        let manager = FileManager.default
+        let root = miniAppsRootURL
+        var succeeded = true
         for id in ids {
             let paths = [root.appendingPathComponent("Web/" + id), root.appendingPathComponent("RuntimeState/Backends/" + id),
                          root.appendingPathComponent("RuntimeState/" + id + ".json")]
@@ -157,13 +196,9 @@ final class AppStore: ObservableObject {
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let name = manifest?["name"] as? String ?? id
             let icon = manifest?["icon"] as? String ?? "app.dashed"
-            if AppTrash.shared.move(name: name, icon: icon, runtimeID: id, paths: paths) == nil { failed = true }
+            if AppTrash.shared.move(name: name, icon: icon, runtimeID: id, paths: paths) == nil { succeeded = false }
         }
-        if loose.contains(where: { manager.fileExists(atPath: $0.path) }),
-           AppTrash.shared.move(name: "Data of removed apps", icon: "tray.full", paths: loose) == nil { failed = true }
-        AppTrash.shared.purgeExpired()
-        if !failed { UserDefaults.standard.set(true, forKey: sweptKey) }
-        UserDefaults.standard.removeObject(forKey: "OrcDeletedMiniApps")
+        return succeeded
     }
 
     func installChatMiniApp(_ artifact: ChatMiniAppArtifact, scopedApp: MiniAppDefinition? = nil) throws -> MiniAppDefinition {
@@ -186,7 +221,7 @@ final class AppStore: ObservableObject {
         }
         let existing = Set(target?.runtimeWebManifest?.permissions ?? [])
         let requested = Set(artifact.permissions ?? [])
-        let supported: Set<RuntimeWebAppPermission> = [.clipboard, .activeAppsRead, .activeAppsControl, .storageRead, .containerTools, .openURL]
+        let supported: Set<RuntimeWebAppPermission> = [.clipboardRead, .clipboard, .activeAppsRead, .activeAppsControl, .storageRead, .containerTools, .openURL]
         guard requested.subtracting(existing).isSubset(of: supported) else {
             throw ChatMiniAppArtifact.ArtifactError.invalid("The app requested an unsupported new native capability.")
         }
@@ -420,6 +455,16 @@ final class AppStore: ObservableObject {
         persist()
     }
 
+    func startClipboardHistoryMonitoring() {
+        clipboardTimer?.invalidate()
+        captureClipboardIfNeeded(force: true)
+        clipboardTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.captureClipboardIfNeeded()
+            }
+        }
+    }
+
     func startActiveAppsMonitoring() {
         activeAppsTimer?.invalidate()
         refreshActiveApps()
@@ -434,9 +479,77 @@ final class AppStore: ObservableObject {
         activeApps = activeAppsService.snapshots()
     }
 
+    func sleepActiveApp(_ app: ActiveAppSnapshot) {
+        do {
+            let processCount = try activeAppsService.suspendApplication(rootPID: app.processID).count
+            activeAppsStatus = "Slept \(app.name) and \(processCount - 1) helper process\(processCount == 2 ? "" : "es")."
+        } catch {
+            activeAppsStatus = error.localizedDescription
+        }
+        refreshActiveApps()
+    }
+
+    func resumeActiveApp(_ app: ActiveAppSnapshot) {
+        do {
+            try activeAppsService.resumeApplication(rootPID: app.processID)
+            activeAppsStatus = "Resumed \(app.name)."
+        } catch {
+            activeAppsStatus = error.localizedDescription
+        }
+        refreshActiveApps()
+    }
+
+    func closeActiveApp(_ app: ActiveAppSnapshot) {
+        do {
+            try activeAppsService.closeApplication(rootPID: app.processID)
+            activeAppsStatus = "Asked \(app.name) to quit."
+        } catch {
+            activeAppsStatus = error.localizedDescription
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.refreshActiveApps()
+        }
+        refreshActiveApps()
+    }
+
+    func focusActiveAppWindow(_ app: ActiveAppSnapshot, windowTitle: String) {
+        NSRunningApplication(processIdentifier: app.processID)?.activate(options: [.activateAllWindows])
+        runWindowScript(app: app, windowTitle: windowTitle, close: false)
+        activeAppsStatus = "Focused \(windowTitle.isEmpty ? app.name : windowTitle)."
+        refreshActiveApps()
+    }
+
+    func closeActiveAppWindow(_ app: ActiveAppSnapshot, windowTitle: String) {
+        runWindowScript(app: app, windowTitle: windowTitle, close: true)
+        activeAppsStatus = "Asked \(windowTitle.isEmpty ? app.name : windowTitle) to close."
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.refreshActiveApps()
+        }
+    }
+
     func resumeAllActiveApps() {
         activeAppsService.resumeAllApplications()
+        activeAppsStatus = "Resumed all apps slept by Orc."
         refreshActiveApps()
+    }
+
+    func copyClipboardItem(_ item: ClipboardHistoryItem) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(item.text, forType: .string)
+        pasteboardChangeCount = pasteboard.changeCount
+    }
+
+    func removeClipboardItem(_ item: ClipboardHistoryItem) {
+        clipboardHistory.removeAll { $0.id == item.id }
+        exportClipboardHistoryForWorkers()
+        persist()
+    }
+
+    func clearClipboardHistory() {
+        clipboardHistory.removeAll()
+        exportClipboardHistoryForWorkers()
+        persist()
     }
 
     func reloadRuntimeMiniApps(announceInChat: Bool = true) {
@@ -679,6 +792,20 @@ final class AppStore: ObservableObject {
         switch method {
         case "getCapabilities":
             return runtimeWebSuccessPayload(message: "Native capabilities", extra: ["permissions": manifest.permissions.map(\.rawValue)])
+        case "getClipboardHistory":
+            try ensureRuntimeWebPermission(.clipboardRead, in: manifest)
+            return runtimeWebSuccessPayload(message: "Live macOS clipboard history", extra: [
+                "items": clipboardHistory.map { ["id": $0.id.uuidString, "text": $0.text, "copiedAt": ISO8601DateFormatter().string(from: $0.copiedAt)] },
+                "changeCount": NSPasteboard.general.changeCount
+            ])
+        case "removeClipboardItem":
+            try ensureRuntimeWebPermission(.clipboard, in: manifest)
+            guard let raw = params["id"] as? String, let id = UUID(uuidString: raw),
+                  let item = clipboardHistory.first(where: { $0.id == id }) else {
+                throw RuntimeWebBridgeError.invalidParameters("Clipboard item no longer exists")
+            }
+            removeClipboardItem(item)
+            return runtimeWebSuccessPayload(message: "Clipboard history item removed")
         case "getLargeContainerUsage", "getContainerUsage", "getContainerDiskUsage", "performContainerAction":
             try ensureRuntimeWebPermission(.containerTools, in: manifest)
             return runtimeWebSuccessPayload(message: "Container capability authorized")
@@ -791,6 +918,7 @@ final class AppStore: ObservableObject {
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
+            pasteboardChangeCount = pasteboard.changeCount
             messages.append(ChatMessage(role: .assistant, text: "Copied from \(miniApp.name)."))
             persist()
             return runtimeWebSuccessPayload(message: "Copied to clipboard.")
@@ -968,6 +1096,7 @@ final class AppStore: ObservableObject {
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             pasteboard.setString(rendered, forType: .string)
+            pasteboardChangeCount = pasteboard.changeCount
             messages.append(ChatMessage(role: .assistant, text: "Copied from \(miniApp.name)."))
             persist()
         case .submitTask:
@@ -1626,6 +1755,9 @@ final class AppStore: ObservableObject {
                 if let projectPath = projectPath(for: miniApp) {
                     parts.append("  Project: \(projectPath)")
                 }
+                if isNativeOrcMiniApp(miniApp) {
+                    parts.append("  This is a built-in native Orc mini app. Edit Orc source for changes to it.")
+                }
                 return parts.joined(separator: "\n")
             }
             sections.append("Selected or mentioned app context:\n\(lines.joined(separator: "\n"))")
@@ -1647,11 +1779,29 @@ final class AppStore: ObservableObject {
 
     private func projectPath(for miniApp: MiniAppDefinition) -> String? {
         let explicit = miniApp.projectPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        return explicit.isEmpty ? nil : explicit
+        if !explicit.isEmpty {
+            return explicit
+        }
+        if isNativeOrcMiniApp(miniApp) {
+            return orcSourcePath
+        }
+        return nil
     }
 
     private func projectReason(for miniApp: MiniAppDefinition) -> String {
-        "selected app context"
+        if isNativeOrcMiniApp(miniApp) {
+            return "selected Orc mini app"
+        }
+        return "selected app context"
+    }
+
+    private func isNativeOrcMiniApp(_ miniApp: MiniAppDefinition) -> Bool {
+        switch miniApp.kind {
+        case "clipboardHistory", "activeApps":
+            return true
+        default:
+            return false
+        }
     }
 
     func mentionToken(for miniApp: MiniAppDefinition) -> String {
@@ -1680,7 +1830,14 @@ final class AppStore: ObservableObject {
         if !explicit.isEmpty {
             return explicit
         }
-        return "sparkles"
+        switch miniApp.kind {
+        case "clipboardHistory":
+            return "doc.on.clipboard"
+        case "activeApps":
+            return "macwindow.badge.plus"
+        default:
+            return "sparkles"
+        }
     }
 
     private func renderedPrompt(for miniApp: MiniAppDefinition, input: String) -> String {
@@ -1698,12 +1855,23 @@ final class AppStore: ObservableObject {
             return runtimeMiniAppsWorkerContract(for: miniApp)
         }
 
-        return """
-        Prompt mini app contract
-        - This mini app creates a worker task from its prompt template.
-        - Use {{input}} in the template where composer text should be inserted.
-        - Keep side effects explicit in the prompt so the worker knows what to change.
-        """
+        switch miniApp.kind {
+        case "clipboardHistory":
+            return """
+            Clipboard worker contract
+            - Clipboard History is read-only unless the user asks for cleanup.
+            - Read the exported JSON here:
+              \(clipboardHistoryExportPath)
+            - Treat clipboard content as sensitive. Summarize or use exact entries only when the user asked for it.
+            """
+        default:
+            return """
+            Prompt mini app contract
+            - This mini app creates a worker task from its prompt template.
+            - Use {{input}} in the template where composer text should be inserted.
+            - Keep side effects explicit in the prompt so the worker knows what to change.
+            """
+        }
     }
 
 
@@ -1729,8 +1897,17 @@ final class AppStore: ObservableObject {
         miniAppsRootURL.appendingPathComponent("RuntimeState", isDirectory: true)
     }
 
+    private var clipboardDirectoryURL: URL {
+        miniAppsRootURL.appendingPathComponent("Clipboard", isDirectory: true)
+    }
+
+    private var clipboardHistoryExportURL: URL {
+        clipboardDirectoryURL.appendingPathComponent("history.json")
+    }
+
     private func ensureMiniAppDirectories() {
         do {
+            try FileManager.default.createDirectory(at: clipboardDirectoryURL, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: runtimeMiniAppsDirectoryURL, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: runtimeWebAppsDirectoryURL, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: runtimeMiniAppStateDirectoryURL, withIntermediateDirectories: true)
@@ -2102,6 +2279,35 @@ final class AppStore: ObservableObject {
         return latestDate == .distantPast ? UUID().uuidString : ISO8601DateFormatter().string(from: latestDate)
     }
 
+    private func runWindowScript(app: ActiveAppSnapshot, windowTitle: String, close: Bool) {
+        let processName = appleScriptEscaped(app.name)
+        let title = appleScriptEscaped(windowTitle)
+        let action = close ? "click button 1 of targetWindow" : "perform action \"AXRaise\" of targetWindow"
+        let script = """
+        tell application "System Events"
+            if exists process "\(processName)" then
+                tell process "\(processName)"
+                    if "\(title)" is not "" and exists window "\(title)" then
+                        set targetWindow to window "\(title)"
+                    else if (count of windows) > 0 then
+                        set targetWindow to window 1
+                    else
+                        return
+                    end if
+                    \(action)
+                end tell
+            end if
+        end tell
+        """
+        NSAppleScript(source: script)?.executeAndReturnError(nil)
+    }
+
+    private func appleScriptEscaped(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+    }
+
     private func taskTitle(from input: String) -> String {
         let firstLine = input
             .components(separatedBy: .newlines)
@@ -2153,6 +2359,66 @@ final class AppStore: ObservableObject {
                         bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
                 ))
         }
+
+    private func exportClipboardHistoryForWorkers() {
+        ensureMiniAppDirectories()
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try encoder.encode(clipboardHistory)
+            try data.write(to: clipboardHistoryExportURL, options: [.atomic])
+        } catch {
+            NSLog("Failed to export Orc clipboard history: \(error.localizedDescription)")
+        }
+    }
+
+    private func resolveOrcSourceURL() -> URL? {
+        let bundleURL = Bundle.main.bundleURL
+        if bundleURL.pathExtension == "app" {
+            let distURL = bundleURL.deletingLastPathComponent()
+            let workspaceURL = distURL.deletingLastPathComponent()
+            if distURL.lastPathComponent == "dist", isOrcSourceRoot(workspaceURL) {
+                return workspaceURL
+            }
+        }
+
+        let currentURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        if isOrcSourceRoot(currentURL) {
+            return currentURL
+        }
+
+        return nil
+    }
+
+    private func isOrcSourceRoot(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.appendingPathComponent("Package.swift").path)
+            && FileManager.default.fileExists(atPath: url.appendingPathComponent("Sources/Orc/App/OrcApp.swift").path)
+    }
+
+    private func captureClipboardIfNeeded(force: Bool = false) {
+        let pasteboard = NSPasteboard.general
+        guard force || pasteboard.changeCount != pasteboardChangeCount else { return }
+        pasteboardChangeCount = pasteboard.changeCount
+
+        guard let text = pasteboard.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else {
+            return
+        }
+
+        if clipboardHistory.first?.text == text {
+            return
+        }
+
+        clipboardHistory.removeAll { $0.text == text }
+        clipboardHistory.insert(ClipboardHistoryItem(text: text), at: 0)
+        if clipboardHistory.count > 50 {
+            clipboardHistory.removeLast(clipboardHistory.count - 50)
+        }
+        exportClipboardHistoryForWorkers()
+        persist()
+    }
 
     private func defaultModel(for worker: WorkerKind) -> String {
         switch worker {
@@ -2380,6 +2646,7 @@ final class AppStore: ObservableObject {
             tasks: tasks,
             messages: messages,
             settings: settings,
+            clipboardHistory: clipboardHistory,
             orchestratorMemory: orchestratorMemory
         ))
     }

@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.applicationIconImage = icon
         }
         NotificationService.shared.requestAuthorization()
+        AppStore.shared.startClipboardHistoryMonitoring()
         AppStore.shared.startActiveAppsMonitoring()
         DeliveryServer.shared.startIfEnabled()
 
