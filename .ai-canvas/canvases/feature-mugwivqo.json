@@ -172,7 +172,16 @@
         "kind": "chat"
       }
     ],
-    "materials": [],
+    "materials": [
+      {
+        "label": "Handover для наступних сесій ШІ",
+        "path": "docs/HANDOVER.md"
+      },
+      {
+        "label": "Реліз і оновлення",
+        "path": "docs/release.md"
+      }
+    ],
     "timeSpent": 80,
     "sections": [
       {
