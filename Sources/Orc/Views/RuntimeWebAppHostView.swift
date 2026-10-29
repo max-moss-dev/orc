@@ -57,7 +57,16 @@ private struct RuntimeWebView: NSViewRepresentable {
             forMainFrameOnly: true
         ))
 
-        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let pointerHandler = WebPointerMessageHandler()
+        configuration.userContentController.add(pointerHandler, name: WebPointerStabilizer.handlerName)
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: WebPointerStabilizer.script,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+
+        let webView = OrcWebView(frame: .zero, configuration: configuration)
+        pointerHandler.webView = webView
         webView.uiDelegate = context.coordinator
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
@@ -78,6 +87,7 @@ private struct RuntimeWebView: NSViewRepresentable {
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "orcBridge", contentWorld: .page)
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: WebPointerStabilizer.handlerName)
     }
 
     func makeCoordinator() -> Coordinator {

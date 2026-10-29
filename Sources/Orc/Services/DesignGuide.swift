@@ -54,6 +54,11 @@ enum DesignGuide {
     - Lists and panels may fade and rise 6 to 8px on enter, staggered by about 30ms for at most the first 6 items. Numbers and gauges may ease to their value once. Loading uses a skeleton or a thin progress indicator, not a spinner everywhere. One live indicator (a soft pulsing dot) is fine; no endless decorative loops.
     - Wrap non-essential motion in prefers-reduced-motion: reduce and turn it off there. Never block interaction while something animates.
 
+    Stable interaction (the web view's pointer flips between arrow and hand when this is ignored)
+    - Never move, scale or resize the interactive element itself on :hover or :active (no translateY lift on a card or button): its hit area shifts and the pointer flickers. Show hover with background, border, shadow or brightness, or animate an inner decoration layer that has pointer-events: none.
+    - When polling or refreshing data, update only what changed: keep existing DOM nodes in place, diff lists by id, set textContent only if the value differs. Do not rebuild a list or rewrite a button's label every tick under the pointer.
+    - Check every querySelector result for null before using it. Show a runtime error with its real message; never blame the backend for a front-end exception.
+
     Components and states
     - Primary button filled with the accent, secondary subtle, destructive in --bad and always confirmed. Every control has hover, active, focus-visible, disabled. Inputs show a clear focus ring; validation text says what to fix.
     - Design the empty state (what will appear here and the one action to start), the loading state, the error state (what happened and how to fix it) and a realistic first view with example data clearly marked as examples.

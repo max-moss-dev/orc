@@ -1,0 +1,98 @@
+import AppKit
+import WebKit
+
+/// Keeps the mouse pointer steady inside mini app web views, for every app, whatever its CSS does.
+/// Pages that poll and rewrite the DOM under a resting pointer, or lift a card on :hover so its hit area
+/// moves, make the pointer flip between arrow and hand. This adds consistent pointer rules, breaks hover
+/// loops that need no mouse movement, and asks the host to refresh the pointer after DOM changes.
+enum WebPointerStabilizer {
+    static let handlerName = "orcPointer"
+
+    static let script = """
+    (function () {
+      if (window.__orcPointerStable) return;
+      window.__orcPointerStable = true;
+      var css = ':where(button,[role="button"],[role="tab"],[role="menuitem"],summary,select,a[href],label[for],input[type="checkbox"],input[type="radio"],input[type="range"],input[type="submit"],input[type="button"],input[type="file"]){cursor:pointer}'
+        + ':where(button,input,select,textarea,[role="button"]):where(:disabled,[aria-disabled="true"]){cursor:default}'
+        + ':where(input:not([type]),input[type="text"],input[type="search"],input[type="email"],input[type="url"],input[type="password"],input[type="number"],textarea){cursor:text}'
+        + ':where(button,[role="button"],summary){-webkit-user-select:none;user-select:none}'
+        + ':where(button,[role="button"],a[href],summary) *{cursor:inherit}';
+      function addStyle() {
+        var s = document.createElement('style');
+        s.setAttribute('data-orc', 'pointer');
+        s.textContent = css;
+        (document.head || document.documentElement).appendChild(s);
+      }
+      if (document.head) addStyle(); else document.addEventListener('DOMContentLoaded', addStyle, { once: true });
+
+      var lastMove = 0;
+      function moved() { lastMove = performance.now(); }
+      document.addEventListener('mousemove', moved, true);
+
+      // A hover effect that moves the element it is on makes mouseover/mouseout fire with no mouse movement.
+      var flips = new WeakMap();
+      function settle(el) {
+        for (var n = el, depth = 0; n && n.nodeType === 1 && depth < 6; n = n.parentElement, depth++) {
+          var cs = getComputedStyle(n);
+          if (cs.transform !== 'none' || (cs.translate && cs.translate !== 'none') || (cs.scale && cs.scale !== 'none')) {
+            n.style.setProperty('transform', 'none', 'important');
+            n.style.setProperty('translate', 'none', 'important');
+            n.style.setProperty('scale', 'none', 'important');
+            n.style.setProperty('transition-property', 'opacity,box-shadow,background-color,border-color,color,filter', 'important');
+          }
+        }
+      }
+      function note(e) {
+        var now = performance.now();
+        if (now - lastMove < 80 || !(e.target instanceof Element)) return;
+        var h = flips.get(e.target);
+        if (!h) { h = []; flips.set(e.target, h); }
+        h.push(now);
+        while (h.length && now - h[0] > 1500) h.shift();
+        if (h.length >= 6) { h.length = 0; settle(e.target); }
+      }
+      document.addEventListener('mouseover', note, true);
+      document.addEventListener('mouseout', note, true);
+
+      // After the DOM changes under a resting pointer, ask the host to refresh the pointer.
+      var pending = false, lastAsk = 0;
+      function ask() {
+        pending = false;
+        var now = performance.now();
+        if (now - lastMove < 150 || now - lastAsk < 250 || !document.hasFocus()) return;
+        lastAsk = now;
+        try { window.webkit.messageHandlers.orcPointer.postMessage(1); } catch (e) {}
+      }
+      new MutationObserver(function () {
+        if (pending) return;
+        pending = true;
+        setTimeout(ask, 120);
+      }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    })();
+    """
+}
+
+/// Passes the "DOM changed" signal on to the web view.
+final class WebPointerMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var webView: OrcWebView?
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        webView?.refreshPointer()
+    }
+}
+
+final class OrcWebView: WKWebView {
+    /// Re-sends the current mouse position so WebKit recomputes the pointer after the page replaced nodes.
+    func refreshPointer() {
+        guard let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor else { return }
+        let inWindow = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        guard bounds.contains(convert(inWindow, from: nil)),
+              window.contentView?.hitTest(inWindow) != nil,
+              let event = NSEvent.mouseEvent(
+                with: .mouseMoved, location: inWindow, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+              ) else { return }
+        window.postEvent(event, atStart: false)
+    }
+}
