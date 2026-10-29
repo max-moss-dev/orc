@@ -218,8 +218,8 @@ struct ChatMiniAppView: View {
             }
             .buttonStyle(ChromeButtonStyle())
             .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(composerColor, in: RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(focused ? 0.14 : 0.07)))
+            .background(composerColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(focused ? 0.14 : 0.07)))
             HStack(spacing: 8) {
                 Text(chat.engine.chatName).font(.system(size: 12)).foregroundStyle(.secondary)
                 Spacer(minLength: 8)
