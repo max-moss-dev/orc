@@ -209,7 +209,6 @@ struct ChatMiniAppView: View {
                 Text(chat.engine.chatName).font(.system(size: 12)).foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 modelMenu
-                if chat.running { ProgressView().controlSize(.small).frame(width: 20, height: 20) }
             }
             .padding(.horizontal, 8)
         }
@@ -241,7 +240,7 @@ struct ChatMiniAppView: View {
         .menuStyle(.borderlessButton).fixedSize()
         .padding(.horizontal, 6).frame(minHeight: 32)
         .modifier(ChromeHoverSurface())
-        .disabled(chat.running).help("Model and reasoning effort")
+        .help("Model and reasoning effort (applies from the next message)")
         .accessibilityLabel("Model: \(chat.selectedModelName), \(chat.effort.capitalized)")
     }
 

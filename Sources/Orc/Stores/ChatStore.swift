@@ -124,7 +124,7 @@ final class ChatStore: ObservableObject {
     var effort: String { WorkerKind.resolvedChatEffort(current?.effort, levels: reasoningLevels) }
 
     func configure(effort: String) {
-        guard !running, let i = conversations.firstIndex(where: { $0.id == selectedID }) else { return }
+        guard let i = conversations.firstIndex(where: { $0.id == selectedID }) else { return }
         if reasoningLevels.contains(effort) { conversations[i].effort = effort }
         save()
     }
@@ -137,7 +137,7 @@ final class ChatStore: ObservableObject {
     }
 
     func selectModel(_ id: String) {
-        guard !running, models.contains(where: { $0.id == id }),
+        guard models.contains(where: { $0.id == id }),
               let index = conversations.firstIndex(where: { $0.id == selectedID }) else { return }
         conversations[index].model = id
         save()
