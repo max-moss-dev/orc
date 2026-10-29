@@ -112,9 +112,12 @@ struct FloatingPanelView: View {
                 }
             }
             .background(WorkspaceChrome.contentColor)
+            // The content sits inset in the tab-bar colour, like a browser page inside its frame.
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 6).padding(.bottom, 6)
         }
         .frame(minWidth: 720, minHeight: 500)
-        .background(.regularMaterial)
+        .background(WorkspaceChrome.stripColor)
         .ignoresSafeArea(.container, edges: .top)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { _ in isFullScreen = true }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in isFullScreen = false }
