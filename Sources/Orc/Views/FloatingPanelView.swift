@@ -463,6 +463,7 @@ private struct WorkspaceTab: View {
             .help("Close \(title)").accessibilityLabel("Close \(title)")
         }
         .padding(.trailing, 2)
+        .opacity(selected ? 1 : hovering ? 0.85 : 0.55)
         .background {
             if selected {
                 TopRoundedShape(radius: 12, flare: 9).fill(fill).padding(.horizontal, -9)
