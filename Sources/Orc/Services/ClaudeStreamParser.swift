@@ -22,6 +22,7 @@ struct ClaudeStreamParser {
         switch type {
         case "system":
             guard object["subtype"] as? String == "init" else { return Output() }
+            if let model = object["model"] as? String { WorkerKind.recordClaudeModel(model) }
             return Output(activities: [ChatActivity(id: "thread", kind: "log", title: "Session started", detail: object["model"] as? String, running: false)])
         case "assistant":
             return assistant(object)

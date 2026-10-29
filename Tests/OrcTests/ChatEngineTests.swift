@@ -66,7 +66,7 @@ struct ChatEngineModelTests {
     }
 
     @Test func claudeOffersStableAliases() {
-        #expect(WorkerKind.claude.chatModels.map(\.id) == ["sonnet", "opus", "haiku"])
+        #expect(WorkerKind.claude.chatModels.map(\.id) == ["opus", "sonnet", "haiku"])
         #expect(WorkerKind.claude.chatModels.contains { $0.id == WorkerKind.claude.defaultChatModel })
     }
 

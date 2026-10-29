@@ -79,8 +79,28 @@ extension WorkerKind {
         case .codex:
             return Self.codexModelOptions(cache: Self.codexModelsCache)
         case .claude:
-            return [ChatModelOption(id: "sonnet", name: "Sonnet"), ChatModelOption(id: "opus", name: "Opus"), ChatModelOption(id: "haiku", name: "Haiku")]
+            return ["opus", "sonnet", "haiku"].map { ChatModelOption(id: $0, name: Self.claudeModelName(alias: $0)) }
         }
+    }
+
+    /// Claude Code takes aliases (opus, sonnet, haiku) that move to newer models over time. The version shown is the one
+    /// the CLI last reported for that alias in a reply, or the release current when this Orc was built.
+    static let claudeVersionsKey = "OrcClaudeModelVersions"
+    static let claudeFallbackVersions = ["opus": "5.5", "sonnet": "5.5", "haiku": "5.5"]
+
+    static func claudeModelName(alias: String, defaults: UserDefaults = .standard) -> String {
+        let seen = defaults.dictionary(forKey: claudeVersionsKey) as? [String: String] ?? [:]
+        let version = seen[alias] ?? claudeFallbackVersions[alias]
+        return alias.capitalized + (version.map { " " + $0 } ?? "")
+    }
+
+    /// Remembers the version from a full model id such as "claude-sonnet-5-5" or "claude-opus-5-5-20261001".
+    static func recordClaudeModel(_ id: String, defaults: UserDefaults = .standard) {
+        let parts = id.lowercased().split(separator: "-").map(String.init)
+        guard parts.count >= 4, parts[0] == "claude", Int(parts[2]) != nil, Int(parts[3]) != nil, parts[3].count <= 2 else { return }
+        var seen = defaults.dictionary(forKey: claudeVersionsKey) as? [String: String] ?? [:]
+        seen[parts[1]] = parts[2] + "." + parts[3]
+        defaults.set(seen, forKey: claudeVersionsKey)
     }
 
     /// The listed models from Codex's own `models_cache.json`, or the default model alone when the cache is missing.

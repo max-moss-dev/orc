@@ -14,6 +14,7 @@ struct ChatMiniAppView: View {
     @State private var showConfiguration = false
     @State private var focused = false
     @State private var modelMenuOpen = false
+    @State private var effortExpanded = false
     @State private var inputHeight: CGFloat = 23
     @State private var focusRequest = 0
     @State private var pasteError: String?
@@ -120,10 +121,8 @@ struct ChatMiniAppView: View {
                         }.frame(maxWidth: .infinity).padding(.top, 100).padding(.bottom, 80)
                     }
                     ForEach(chat.current?.messages ?? []) { message in
-                        ChatResponseView(message: message, running: chat.running && message.id == chat.current?.messages.last?.id, engineName: chat.engine.chatName) { value in
-                            chat.feedback(message.id, value: value)
-                        }
-                        .id(message.id)
+                        ChatResponseView(message: message, running: chat.running && message.id == chat.current?.messages.last?.id, engineName: chat.engine.chatName)
+                            .id(message.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -241,34 +240,35 @@ struct ChatMiniAppView: View {
         .accessibilityLabel("Model: \(chat.selectedModelName), \(chat.effort.capitalized)")
     }
 
-    /// Opens upward from the model button, inside the chat, in Orc's menu style.
+    /// Opens upward from the model button, inside the chat, in Orc's menu style. Number keys pick a model while it is open.
     private var modelMenuPanel: some View {
         OptionsMenuSurface {
-            OptionsSectionTitle(title: "Model")
-            ForEach(chat.models) { model in
-                OptionsRow(title: model.name, icon: "cpu", checked: model.id == chat.selectedModel) {
+            ForEach(Array(chat.models.enumerated()), id: \.element.id) { index, model in
+                OptionsRow(title: model.name, checked: model.id == chat.selectedModel,
+                           trailing: index < 9 ? "\(index + 1)" : nil) {
                     chat.selectModel(model.id)
-                }
-            }
-            Divider().padding(.vertical, 6).padding(.horizontal, 8)
-            OptionsSectionTitle(title: "Reasoning")
-            ForEach(chat.reasoningLevels, id: \.self) { effort in
-                OptionsRow(title: effort.capitalized, icon: Self.effortIcon(effort), checked: effort == chat.effort) {
-                    chat.configure(effort: effort)
                     modelMenuOpen = false
                 }
+                .keyboardShortcut(index < 9 ? KeyEquivalent(Character("\(index + 1)")) : KeyEquivalent("\u{0}"), modifiers: [])
+            }
+            Divider().padding(.vertical, 6).padding(.horizontal, 8)
+            OptionsRow(title: "Effort", trailing: chat.effort.capitalized, disclosure: !effortExpanded) {
+                effortExpanded.toggle()
+            }
+            if effortExpanded {
+                ForEach(chat.reasoningLevels, id: \.self) { effort in
+                    OptionsRow(title: effort.capitalized, checked: effort == chat.effort) {
+                        chat.configure(effort: effort)
+                        modelMenuOpen = false
+                    }
+                    .padding(.leading, 12)
+                }
             }
         }
-        .frame(width: 220)
+        .frame(width: 230)
+        .onDisappear { effortExpanded = false }
     }
 
-    private static func effortIcon(_ effort: String) -> String {
-        switch effort {
-        case "minimal", "low": "gauge.with.dots.needle.0percent"
-        case "medium": "gauge.with.dots.needle.50percent"
-        default: "gauge.with.dots.needle.100percent"
-        }
-    }
 
     private func attachFiles() {
         let panel = NSOpenPanel()
@@ -309,11 +309,8 @@ private struct ChatResponseView: View {
     let message: LocalChatMessage
     let running: Bool
     let engineName: String
-    let feedback: (String) -> Void
     @State private var details = false
-    @State private var expanded = false
     @State private var copied = false
-    @StateObject private var playback = ChatSpeechPlayback()
 
     private func attachmentURL(at index: Int, name: String) -> URL {
         if let paths = message.attachmentPaths, paths.indices.contains(index) {
@@ -382,30 +379,21 @@ private struct ChatResponseView: View {
                     .disabled(AppStore.shared.miniApp(with: appID) == nil)
                 }
                 if !running, !message.text.isEmpty {
-                    HStack(spacing: 18) {
+                    HStack(spacing: 10) {
                         Button {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(message.text, forType: .string)
                             copied = true
                         } label: { Image(systemName: copied ? "checkmark" : "square.on.square") }.help("Copy response")
-                        Button {
-                            playback.toggle(message.text)
-                        } label: { Image(systemName: playback.speaking ? "stop.circle" : "speaker.wave.2") }.help("Read aloud / stop")
-                        Menu {
-                            Button("Helpful") { feedback("helpful") }
-                            Button("Not helpful") { feedback("notHelpful") }
-                        } label: {
-                            Image(systemName: message.feedback == "helpful" ? "hand.thumbsup.fill" : (message.feedback == "notHelpful" ? "hand.thumbsdown.fill" : "hand.thumbsup"))
-                        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Rate response")
-                        Button { expanded.toggle() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }.help("Expand response")
+                        if let time = message.finishedAt ?? message.startedAt {
+                            Text(time, format: .dateTime.hour().minute())
+                                .font(.system(size: 12)).foregroundStyle(.tertiary)
+                                .help(time.formatted(date: .abbreviated, time: .standard))
+                        }
                     }
                     .buttonStyle(ChromeButtonStyle()).font(.system(size: 15)).foregroundStyle(.secondary)
                 }
             }
-        }
-        .onDisappear { playback.stop() }
-        .popover(isPresented: $expanded) {
-            ScrollView { ChatMarkdown(text: message.text).padding(28) }.frame(width: 620, height: 500)
         }
     }
 }

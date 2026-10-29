@@ -46,16 +46,28 @@ struct OptionsSectionTitle: View {
 
 struct OptionsRowLabel: View {
     let title: String
-    let icon: String
+    var icon: String?
     var destructive = false
     var checked = false
+    /// Secondary text at the trailing edge: a shortcut number or the current value of a submenu.
+    var trailing: String?
+    var disclosure = false
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 13)).frame(width: 18)
-                .foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : Color.secondary)
+            if let icon {
+                Image(systemName: icon).font(.system(size: 13)).frame(width: 18)
+                    .foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : Color.secondary)
+            }
             Text(title).font(.system(size: 13)).foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : Color.primary)
-            Spacer(minLength: 0)
-            if checked { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary) }
+            Spacer(minLength: 8)
+            if checked {
+                Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary)
+            } else if let trailing {
+                Text(trailing).font(.system(size: 13)).foregroundStyle(.secondary)
+            }
+            if disclosure {
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -77,12 +89,16 @@ struct OptionsRowStyle: ButtonStyle {
 
 struct OptionsRow: View {
     let title: String
-    let icon: String
+    var icon: String?
     var destructive = false
     var checked = false
+    var trailing: String?
+    var disclosure = false
     let action: () -> Void
     var body: some View {
-        Button(action: action) { OptionsRowLabel(title: title, icon: icon, destructive: destructive, checked: checked) }
-            .buttonStyle(OptionsRowStyle())
+        Button(action: action) {
+            OptionsRowLabel(title: title, icon: icon, destructive: destructive, checked: checked, trailing: trailing, disclosure: disclosure)
+        }
+        .buttonStyle(OptionsRowStyle())
     }
 }

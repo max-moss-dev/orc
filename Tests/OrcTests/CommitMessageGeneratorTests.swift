@@ -145,3 +145,16 @@ import Testing
         #expect(prompt.contains("Logic:"))
     }
 }
+
+@Suite struct ClaudeModelNameTests {
+    @Test func showsTheVersionTheCLIReported() {
+        let defaults = UserDefaults(suiteName: "orc-tests-\(UUID().uuidString)")!
+        #expect(WorkerKind.claudeModelName(alias: "opus", defaults: defaults) == "Opus 5.5")
+        WorkerKind.recordClaudeModel("claude-opus-6-0", defaults: defaults)
+        WorkerKind.recordClaudeModel("claude-haiku-5-5-20261001", defaults: defaults)
+        WorkerKind.recordClaudeModel("gpt-6", defaults: defaults)
+        #expect(WorkerKind.claudeModelName(alias: "opus", defaults: defaults) == "Opus 6.0")
+        #expect(WorkerKind.claudeModelName(alias: "haiku", defaults: defaults) == "Haiku 5.5")
+        #expect(WorkerKind.claudeModelName(alias: "sonnet", defaults: defaults) == "Sonnet 5.5")
+    }
+}
