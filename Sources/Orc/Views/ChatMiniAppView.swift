@@ -315,6 +315,7 @@ private struct ChatResponseView: View {
     let engineName: String
     @State private var details = false
     @State private var copied = false
+    @State private var hovering = false
 
     private func attachmentURL(at index: Int, name: String) -> URL {
         if let paths = message.attachmentPaths, paths.indices.contains(index) {
@@ -396,9 +397,15 @@ private struct ChatResponseView: View {
                         }
                     }
                     .buttonStyle(ChromeButtonStyle()).font(.system(size: 15)).foregroundStyle(.secondary)
+                    // Shown only while the pointer is over the reply; the row keeps its space so nothing jumps.
+                    .opacity(hovering || copied ? 1 : 0)
+                    .allowsHitTesting(hovering)
                 }
             }
         }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }
 
