@@ -2,7 +2,11 @@ import AppKit
 import SwiftUI
 
 enum WorkspaceChrome {
-    static let toolbarHeight: CGFloat = 44
+    static let toolbarHeight: CGFloat = 38
+    static let contentColor = Color(nsColor: .textBackgroundColor)
+    static let stripColor = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.17, alpha: 1) : NSColor(white: 0.89, alpha: 1)
+    })
     /// Room the window buttons take at the left of the tab row.
     static let trafficLightsWidth: CGFloat = 78
 }
@@ -41,6 +45,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         panel.center()
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        centerTrafficLights(in: panel)
     }
 
     func chooseFolder(store: AppStore, completion: @escaping (String?) -> Void) {
@@ -112,6 +117,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             button.setFrameOrigin(frame.origin)
         }
     }
+
+    func windowDidBecomeKey(_ notification: Notification) { windowDidResize(notification) }
 
     func windowDidResize(_ notification: Notification) {
         if let window = notification.object as? NSWindow { centerTrafficLights(in: window) }
