@@ -43,6 +43,7 @@ struct FloatingPanelView: View {
     @State private var appChatOpenIDs: Set<UUID> = []
     @State private var versionsOpen = false
     @State private var isFullScreen = false
+    @State private var menuOpen = false
     @State private var draggingTab: UUID?
     @State private var restoredPinned = false
     @ObservedObject private var versionControl = AppVersionControl.shared
@@ -250,22 +251,51 @@ struct FloatingPanelView: View {
             .disabled(selectedApp == nil)
             .help(selectedApp.map { "Chat about \($0.name)" } ?? "Open an app to start its dedicated chat")
             .accessibilityLabel("Toggle app chat")
-            Menu {
-                if let app = selectedApp, app.kind != "chat" {
-                    Button("Clone App") { clone(app) }
-                    Divider()
-                }
-                CompatSettingsLink { Text("Configuration…") }
-                Divider()
-                Button("Reload Apps") { store.reloadRuntimeMiniApps(announceInChat: false) }
-                Button("Open Apps Folder") { store.openRuntimeMiniAppsFolder() }
-            } label: { Image(systemName: "ellipsis") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Manage apps")
+            Button { menuOpen.toggle() } label: {
+                Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(menuOpen ? Color.primary : Color.secondary)
+                    .frame(width: 32, height: 32)
+            }
+            .help("Orc and app options")
+            .accessibilityLabel("Orc and app options")
+            .popover(isPresented: $menuOpen, arrowEdge: .bottom) { optionsMenu }
         }
         .buttonStyle(ChromeButtonStyle())
         .padding(.horizontal, 12).frame(height: WorkspaceChrome.toolbarHeight)
         .background(WindowDragArea())
         .background(WorkspaceChrome.stripColor)
+    }
+
+    /// The options popover: the selected app's actions first, then Orc's own.
+    private var optionsMenu: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let app = selectedApp, app.kind != "chat" {
+                OptionsSectionTitle(title: app.name)
+                OptionsRow(title: "Versions and GitHub", icon: "clock.arrow.circlepath") {
+                    menuOpen = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { versionsOpen = true }
+                }
+                OptionsRow(title: "Chat about this app", icon: "bubble.left.and.bubble.right") { menuOpen = false; toggleAppChat() }
+                OptionsRow(title: "Clone App", icon: "plus.square.on.square") { menuOpen = false; clone(app) }
+                if let path = app.runtimeFolderPath {
+                    OptionsRow(title: "Show App Folder", icon: "folder") {
+                        menuOpen = false
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                    }
+                }
+                OptionsRow(title: "Delete App", icon: "trash", destructive: true) { menuOpen = false; store.deleteMiniApp(app) }
+                Divider().padding(.vertical, 6).padding(.horizontal, 8)
+            }
+            OptionsSectionTitle(title: "Orc")
+            CompatSettingsLink { OptionsRowLabel(title: "Settings…", icon: "gearshape") }
+                .buttonStyle(OptionsRowStyle())
+                .simultaneousGesture(TapGesture().onEnded { menuOpen = false })
+            OptionsRow(title: "Reload Apps", icon: "arrow.clockwise") { menuOpen = false; store.reloadRuntimeMiniApps(announceInChat: false) }
+            OptionsRow(title: "Open Apps Folder", icon: "folder.badge.gearshape") { menuOpen = false; store.openRuntimeMiniAppsFolder() }
+        }
+        .padding(8)
+        .frame(width: 260)
+        .background(WorkspaceChrome.menuColor)
     }
 
     private var launcher: some View {
@@ -403,6 +433,54 @@ struct FloatingPanelView: View {
         searchFocused = selectedID == nil
     }
 
+}
+
+private struct OptionsSectionTitle: View {
+    let title: String
+    var body: some View {
+        Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+            .lineLimit(1).padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 2)
+    }
+}
+
+private struct OptionsRowLabel: View {
+    let title: String
+    let icon: String
+    var destructive = false
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 13)).frame(width: 18)
+                .foregroundStyle(destructive ? Color.red : Color.secondary)
+            Text(title).font(.system(size: 13)).foregroundStyle(destructive ? Color.red : Color.primary)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+private struct OptionsRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { RowBody(configuration: configuration) }
+    private struct RowBody: View {
+        let configuration: ButtonStyle.Configuration
+        @State private var hovering = false
+        var body: some View {
+            configuration.label
+                .padding(.horizontal, 8).frame(height: 30)
+                .background(Color.primary.opacity(configuration.isPressed ? 0.12 : hovering ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+private struct OptionsRow: View {
+    let title: String
+    let icon: String
+    var destructive = false
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) { OptionsRowLabel(title: title, icon: icon, destructive: destructive) }
+            .buttonStyle(OptionsRowStyle())
+    }
 }
 
 private struct WorkspaceTab: View {

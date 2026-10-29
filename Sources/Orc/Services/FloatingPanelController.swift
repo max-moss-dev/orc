@@ -6,6 +6,7 @@ enum WorkspaceChrome {
     static let contentColor = dynamic(dark: 0.106, light: 1)
     static let stripColor = dynamic(dark: 0.141, light: 0.88)
     static let pinnedGroupColor = dynamic(dark: 0.227, light: 0.95)
+    static let menuColor = dynamic(dark: 0.19, light: 0.98)
 
     private static func dynamic(dark: CGFloat, light: CGFloat) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
