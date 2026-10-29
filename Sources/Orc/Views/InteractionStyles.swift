@@ -35,3 +35,35 @@ struct ChromeHoverSurface: ViewModifier {
             .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }
+
+/// Orc's primary action: a solid pill in the text colour with inverted text, so it reads as the one main action in light and dark.
+struct PrimaryButtonStyle: ButtonStyle {
+    var compact = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        PrimaryButtonBody(configuration: configuration, compact: compact)
+    }
+
+    private struct PrimaryButtonBody: View {
+        let configuration: ButtonStyle.Configuration
+        let compact: Bool
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.colorScheme) private var scheme
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: compact ? 12 : 13, weight: .semibold))
+                .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+                .padding(.horizontal, compact ? 11 : 14)
+                .frame(minHeight: compact ? 24 : 30)
+                .background(Color.primary.opacity(configuration.isPressed ? 0.72 : hovering ? 0.86 : 0.94),
+                            in: RoundedRectangle(cornerRadius: compact ? 7 : 9))
+                .contentShape(RoundedRectangle(cornerRadius: compact ? 7 : 9))
+                .opacity(enabled ? 1 : 0.45)
+                .onHover { hovering = $0 }
+                .animation(.easeOut(duration: 0.12), value: hovering)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+        }
+    }
+}

@@ -69,7 +69,7 @@ struct AppVersionControlView: View {
                 TextField("Describe the change", text: $message, axis: .vertical).lineLimit(1...3).textFieldStyle(.roundedBorder)
                 Button(state.writingMessage ? "Writing commit message…" : "Commit as new version") {
                     Task { await control.saveVersion(app, message: message); message = "" }
-                }.disabled(state.busy)
+                }.buttonStyle(PrimaryButtonStyle()).disabled(state.busy)
                 Text(emptyMessageHint).font(.caption2).foregroundStyle(.secondary)
             }
         }
@@ -205,7 +205,7 @@ struct AppVersionBanner: View {
             Text(text).font(.system(size: 12)).lineLimit(1)
             Spacer(minLength: 8)
             Button("Details") { showDetails = true }.buttonStyle(.plain).foregroundStyle(.secondary).font(.system(size: 12))
-            Button(action, action: perform).buttonStyle(.borderedProminent).controlSize(.small).disabled(disabled)
+            Button(action, action: perform).buttonStyle(PrimaryButtonStyle(compact: true)).disabled(disabled)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(fill)

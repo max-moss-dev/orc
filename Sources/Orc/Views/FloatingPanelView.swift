@@ -448,13 +448,11 @@ private struct WorkspaceTab: View {
             .help(title).accessibilityLabel("Switch to \(title)")
             Button(action: close) {
                 Image(systemName: "xmark").font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(hovering || selected ? .primary : .secondary)
                     .frame(width: 26, height: 26)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .opacity(hovering ? 1 : 0)
-            .allowsHitTesting(hovering)
             .help("Close \(title)").accessibilityLabel("Close \(title)")
         }
         .padding(.trailing, 2)
@@ -595,7 +593,7 @@ private struct PromptMiniAppFullView: View {
                 } label: {
                     Label("Run", systemImage: "play.fill")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PrimaryButtonStyle())
                 .disabled(store.runningMiniAppIDs.contains(miniApp.id) || (needsInput && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
         }
