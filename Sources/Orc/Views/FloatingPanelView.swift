@@ -44,6 +44,7 @@ struct FloatingPanelView: View {
     @State private var versionsOpen = false
     @State private var isFullScreen = false
     @State private var menuOpen = false
+    @State private var contextMenu: ContextMenuRequest?
     @State private var draggingTab: UUID?
     @State private var restoredPinned = false
     @ObservedObject private var versionControl = AppVersionControl.shared
@@ -130,6 +131,29 @@ struct FloatingPanelView: View {
                 .onExitCommand { menuOpen = false }
             }
         }
+        .overlay {
+            if let request = contextMenu {
+                GeometryReader { geometry in
+                    ZStack(alignment: .topLeading) {
+                        Color.black.opacity(0.001)
+                            .onTapGesture { contextMenu = nil }
+                            .onRightClick { _ in contextMenu = nil }
+                        OptionsMenuSurface {
+                            ForEach(request.items) { item in
+                                OptionsRow(title: item.title, icon: item.icon, destructive: item.destructive) {
+                                    contextMenu = nil
+                                    item.action()
+                                }
+                            }
+                        }
+                        .frame(width: 200)
+                        .offset(x: min(request.location.x, geometry.size.width - 208),
+                                y: min(request.location.y, geometry.size.height - CGFloat(request.items.count) * 32 - 20))
+                    }
+                }
+                .onExitCommand { contextMenu = nil }
+            }
+        }
         .animation(.easeOut(duration: 0.12), value: menuOpen)
         .background(WorkspaceChrome.stripColor)
         .ignoresSafeArea(.container, edges: .top)
@@ -183,11 +207,15 @@ struct FloatingPanelView: View {
             Color.clear.frame(width: 1, height: 1)
         }
         .onDrop(of: [.text], delegate: TabReorderDelegate(target: entry.tab, tabs: $openedTabs, dragging: $draggingTab, onMoved: savePinned))
-        .contextMenu {
-            Button { togglePin(entry.tab.id) } label: { Label(entry.tab.pinned ? "Unpin Tab" : "Pin Tab", systemImage: entry.tab.pinned ? "pin.slash" : "pin") }
-            if entry.app.kind == "chat" { Button { open(entry.app, forceNew: true) } label: { Label("Duplicate Tab", systemImage: "plus.square.on.square") } }
-            if entry.app.kind != "chat" { Button { clone(entry.app) } label: { Label("Clone App", systemImage: "plus.square.on.square") } }
-            if entry.app.kind != "chat" { Button(role: .destructive) { store.deleteMiniApp(entry.app) } label: { Label("Delete App", systemImage: "trash") } }
+        .onRightClick { point in
+            var items = [OptionsItem(title: entry.tab.pinned ? "Unpin Tab" : "Pin Tab", icon: entry.tab.pinned ? "pin.slash" : "pin") { togglePin(entry.tab.id) }]
+            if entry.app.kind == "chat" {
+                items.append(OptionsItem(title: "Duplicate Tab", icon: "plus.square.on.square") { open(entry.app, forceNew: true) })
+            } else {
+                items.append(OptionsItem(title: "Clone App", icon: "plus.square.on.square") { clone(entry.app) })
+                items.append(OptionsItem(title: "Delete App", icon: "trash", destructive: true) { store.deleteMiniApp(entry.app) })
+            }
+            contextMenu = ContextMenuRequest(location: point, items: items)
         }
         .id(entry.tab.id)
     }
@@ -304,11 +332,8 @@ struct FloatingPanelView: View {
                 .simultaneousGesture(TapGesture().onEnded { menuOpen = false })
             OptionsRow(title: "Open Apps Folder", icon: "folder.badge.gearshape") { menuOpen = false; store.openRuntimeMiniAppsFolder() }
         }
-        .padding(6)
+        .modifier(OptionsMenuChrome())
         .frame(width: 240)
-        .background(WorkspaceChrome.menuColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
     }
 
     private var launcher: some View {
@@ -342,14 +367,15 @@ struct FloatingPanelView: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 20)], spacing: 16) {
                         ForEach(filteredApps) { app in
                             LauncherCard(app: app) { open(app, forceNew: app.kind == "chat") }
-                                .contextMenu {
-                                    Button { open(app, forceNew: false) } label: { Label("Open", systemImage: "arrow.up.forward.app") }
-                                    if app.kind == "chat" { Button { open(app, forceNew: true) } label: { Label("Open in New Tab", systemImage: "plus.square") } }
-                                    if app.kind != "chat" {
-                                        Button { clone(app) } label: { Label("Clone App", systemImage: "plus.square.on.square") }
-                                        Divider()
-                                        Button(role: .destructive) { store.deleteMiniApp(app) } label: { Label("Delete App", systemImage: "trash") }
+                                .onRightClick { point in
+                                    var items = [OptionsItem(title: "Open", icon: "arrow.up.forward.app") { open(app, forceNew: false) }]
+                                    if app.kind == "chat" {
+                                        items.append(OptionsItem(title: "Open in New Tab", icon: "plus.square") { open(app, forceNew: true) })
+                                    } else {
+                                        items.append(OptionsItem(title: "Clone App", icon: "plus.square.on.square") { clone(app) })
+                                        items.append(OptionsItem(title: "Delete App", icon: "trash", destructive: true) { store.deleteMiniApp(app) })
                                     }
+                                    contextMenu = ContextMenuRequest(location: point, items: items)
                                 }
                         }
                     }
@@ -446,6 +472,38 @@ struct FloatingPanelView: View {
         searchFocused = selectedID == nil
     }
 
+}
+
+/// One row of Orc's own menus; they replace system menus so highlight and icons follow Orc's style.
+struct OptionsItem: Identifiable {
+    let id = UUID()
+    let title: String
+    let icon: String
+    var destructive = false
+    let action: () -> Void
+}
+
+struct ContextMenuRequest {
+    /// Top-left of the menu in the window's content coordinates.
+    let location: CGPoint
+    let items: [OptionsItem]
+}
+
+private struct OptionsMenuChrome: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(6)
+            .background(WorkspaceChrome.menuColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
+    }
+}
+
+private struct OptionsMenuSurface<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2, content: content).modifier(OptionsMenuChrome())
+    }
 }
 
 private struct OptionsSectionTitle: View {

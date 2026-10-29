@@ -67,3 +67,37 @@ struct PrimaryButtonStyle: ButtonStyle {
         }
     }
 }
+
+/// Right-click without a system menu: a transparent view that takes only right-button presses, so left clicks,
+/// drags and hovers still reach the SwiftUI view below. The point is in window content coordinates, top-left origin.
+private struct RightClickCatcher: NSViewRepresentable {
+    let action: (CGPoint) -> Void
+
+    final class CatcherView: NSView {
+        var action: ((CGPoint) -> Void)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            NSApp.currentEvent?.type == .rightMouseDown ? super.hitTest(point) : nil
+        }
+
+        override func rightMouseDown(with event: NSEvent) {
+            guard let content = window?.contentView else { return }
+            let location = content.convert(event.locationInWindow, from: nil)
+            action?(CGPoint(x: location.x, y: content.isFlipped ? location.y : content.bounds.height - location.y))
+        }
+    }
+
+    func makeNSView(context: Context) -> CatcherView {
+        let view = CatcherView()
+        view.action = action
+        return view
+    }
+
+    func updateNSView(_ view: CatcherView, context: Context) { view.action = action }
+}
+
+extension View {
+    func onRightClick(_ action: @escaping (CGPoint) -> Void) -> some View {
+        overlay(RightClickCatcher(action: action))
+    }
+}
