@@ -37,6 +37,7 @@ Command Line Tools only (no Xcode). The macOS 27 SDK lacks SwiftUIMacros, so eve
 - `Services/Delivery/*`: LAN server that serves mini apps to phones (pairing, WebSocket). Spec in `docs/delivery.md`. No UI at the moment.
 - `Services/AppUpdater.swift`: Sparkle wrapper. Inactive when `SUFeedURL`/`SUPublicEDKey` are absent.
 - `Services/CLILocator.swift`: finds codex/claude/node/etc. (GUI apps have a minimal PATH). No hard-coded paths.
+- `Views/OrcMenu.swift`: Orc's own menu style (dropdowns, right-click menus). Rules for menus, tab bar, buttons and colours: `docs/ui-style.md`.
 - `Models/AppModels.swift`: models, manifest (`RuntimeWebAppManifest`, schema 1 plus optional v2 fields `version`, `repo`, `minOrcVersion`, `install`, `feedback`), `WorkerKind` (codex, claude).
 
 ## Data layout (`~/Library/Application Support/OrcPM`)

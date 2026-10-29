@@ -1,0 +1,48 @@
+# Orc UI style
+
+The reference for Orc's own window chrome. Follow it when adding or changing native UI; mini apps keep their own look.
+
+## Menus (dropdowns, right-click menus)
+
+Orc draws every menu itself. Do not use SwiftUI `Menu`, `.contextMenu` or `.popover` for menus: they spill out of
+the window, show the system blue highlight and resize icons on hover.
+
+Code: `Sources/Orc/Views/OrcMenu.swift`.
+
+- `OptionsMenuSurface { … }`: the menu container. Background `WorkspaceChrome.menuColor` (lighter than the tab bar),
+  corner radius 12 (continuous), 0.5 pt border in the text colour at 10%, soft shadow, 6 pt padding.
+- `OptionsSectionTitle(title:)`: section header, 11 pt semibold, secondary colour.
+- `OptionsRow(title:icon:destructive:checked:action:)`: one row, 30 pt tall, SF Symbol at 13 pt in an 18 pt column,
+  title 13 pt. Hover is a grey plate (text colour at 7%, 12% pressed), radius 7. `checked` adds a trailing checkmark.
+  `destructive` uses `WorkspaceChrome.destructiveColor` (warm red) for icon and title; keep it last in its section.
+- Between sections: `Divider()` with 6 pt vertical and 8 pt horizontal padding.
+- Typical widths: 200 (right-click), 220–240 (dropdowns).
+
+Placement and behaviour:
+
+- Draw the menu as an overlay of the view that owns it, so it always stays inside the window.
+  Dropdowns hang from their button (top bar: under the chevron, right-aligned; chat composer: opens upward above the model button).
+  Right-click menus open at the pointer (`.onRightClick { point in … }` from `InteractionStyles.swift`) and are clamped to the window.
+- Behind the menu, a transparent full-size layer closes it on click. Escape closes it too (`.onExitCommand`).
+- Appear and disappear with a 0.12 s ease-out fade plus a 0.97 scale from the anchor corner.
+- Close the menu before running an action that opens something else (sheet, popover, new tab).
+
+## Tab bar
+
+- Height 44 pt (`WorkspaceChrome.toolbarHeight`), colour `WorkspaceChrome.stripColor` (#242424 dark).
+- The selected tab has the colour of the app below it (reported by the page, else `WorkspaceChrome.contentColor`),
+  top corners radius 12 and concave bottom corners radius 12 that blend into the content.
+- Inactive tabs at 55% opacity, 85% on hover. Close buttons always visible.
+- Pinned tabs: icons only (no tile) in a group `WorkspaceChrome.pinnedGroupColor`, radius 12, 0.5 pt border at 10%.
+  The selected pinned tab gets the app colour at 20% plus a 1.5 pt border in the app colour.
+- The content sits inset 6 pt left, right and bottom, radius 10, framed by the tab-bar colour.
+
+## Buttons
+
+- Main action: `PrimaryButtonStyle` (solid pill in the text colour, inverted text). Never the system blue `.borderedProminent`.
+- Toolbar icons: `ChromeButtonStyle` (32 pt target, grey hover plate).
+
+## Colours
+
+- App icons: `AppTint.color(for:)`, a stable hue per app from a fixed set without purples. Tiles use the hue at 17%.
+- All chrome colours live in `WorkspaceChrome` (`FloatingPanelController.swift`) with light and dark values.

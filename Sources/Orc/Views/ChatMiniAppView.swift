@@ -13,6 +13,7 @@ struct ChatMiniAppView: View {
     @Binding private var files: [URL]
     @State private var showConfiguration = false
     @State private var focused = false
+    @State private var modelMenuOpen = false
     @State private var inputHeight: CGFloat = 23
     @State private var focusRequest = 0
     @State private var pasteError: String?
@@ -55,6 +56,19 @@ struct ChatMiniAppView: View {
             }
         }
         .background(canvas)
+        .overlay {
+            if modelMenuOpen {
+                ZStack(alignment: .bottomTrailing) {
+                    Color.black.opacity(0.001).onTapGesture { modelMenuOpen = false }
+                    modelMenuPanel
+                        .padding(.trailing, miniApp == nil ? 24 : 12)
+                        .padding(.bottom, miniApp == nil ? 58 : 48)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottomTrailing)))
+                }
+                .onExitCommand { modelMenuOpen = false }
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: modelMenuOpen)
         .onAppear { focused = true; chat.reloadHistory() }
         .onDisappear { dictation.stop() }
     }
@@ -215,32 +229,45 @@ struct ChatMiniAppView: View {
     }
 
     private var modelMenu: some View {
-        Menu {
-            Section("Model") {
-                ForEach(chat.models) { model in
-                    Button { chat.selectModel(model.id) } label: {
-                        if model.id == chat.selectedModel { Label(model.name, systemImage: "checkmark") }
-                        else { Text(model.name) }
-                    }
-                }
-            }
-            Section("Reasoning") {
-                ForEach(chat.reasoningLevels, id: \.self) { effort in
-                    Button { chat.configure(effort: effort) } label: {
-                        if effort == chat.effort { Label(effort.capitalized, systemImage: "checkmark") }
-                        else { Text(effort.capitalized) }
-                    }
-                }
-            }
-        } label: {
+        Button { modelMenuOpen.toggle() } label: {
             (Text(chat.selectedModelName) + Text(" " + chat.effort.capitalized).foregroundColor(.secondary))
                 .font(.system(size: 13))
+                .padding(.horizontal, 6).frame(minHeight: 32)
+                .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .padding(.horizontal, 6).frame(minHeight: 32)
+        .buttonStyle(.plain)
         .modifier(ChromeHoverSurface())
         .help("Model and reasoning effort (applies from the next message)")
         .accessibilityLabel("Model: \(chat.selectedModelName), \(chat.effort.capitalized)")
+    }
+
+    /// Opens upward from the model button, inside the chat, in Orc's menu style.
+    private var modelMenuPanel: some View {
+        OptionsMenuSurface {
+            OptionsSectionTitle(title: "Model")
+            ForEach(chat.models) { model in
+                OptionsRow(title: model.name, icon: "cpu", checked: model.id == chat.selectedModel) {
+                    chat.selectModel(model.id)
+                }
+            }
+            Divider().padding(.vertical, 6).padding(.horizontal, 8)
+            OptionsSectionTitle(title: "Reasoning")
+            ForEach(chat.reasoningLevels, id: \.self) { effort in
+                OptionsRow(title: effort.capitalized, icon: Self.effortIcon(effort), checked: effort == chat.effort) {
+                    chat.configure(effort: effort)
+                    modelMenuOpen = false
+                }
+            }
+        }
+        .frame(width: 220)
+    }
+
+    private static func effortIcon(_ effort: String) -> String {
+        switch effort {
+        case "minimal", "low": "gauge.with.dots.needle.0percent"
+        case "medium": "gauge.with.dots.needle.50percent"
+        default: "gauge.with.dots.needle.100percent"
+        }
     }
 
     private func attachFiles() {
