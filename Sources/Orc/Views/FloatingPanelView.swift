@@ -182,7 +182,7 @@ struct FloatingPanelView: View {
                                 ForEach(pinnedEntries, id: \.tab.id) { entry in tabView(entry) }
                             }
                             .padding(.horizontal, 7).padding(.vertical, 5)
-                            .background(WorkspaceChrome.contentColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 15))
+                            .background(WorkspaceChrome.contentColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 19))
                             .padding(.bottom, 3).padding(.trailing, 4)
                         }
                         ForEach(openedApps.filter { !$0.tab.pinned }, id: \.tab.id) { entry in tabView(entry) }
@@ -409,11 +409,11 @@ private struct WorkspaceTab: View {
     private var pinnedBody: some View {
         Button(action: select) {
             Group {
-                if let app { AppGlyph(app: app, size: 28) } else { Image(systemName: "square.grid.2x2").frame(width: 28, height: 28) }
+                if let app { AppGlyph(app: app, size: 28, iconScale: 0.6, tile: false) } else { Image(systemName: "square.grid.2x2").frame(width: 28, height: 28) }
             }
             .overlay {
                 // The border hugs the icon tile itself.
-                RoundedRectangle(cornerRadius: 28 * 0.27)
+                RoundedRectangle(cornerRadius: 11)
                     .strokeBorder(selected ? AppTint.color(for: app?.runtimeID ?? app?.name ?? "").opacity(0.9) : Color.clear, lineWidth: 1.5)
             }
             .opacity(selected || hovering ? 1 : 0.8)
@@ -526,12 +526,13 @@ private struct AppGlyph: View {
     let app: MiniAppDefinition
     let size: CGFloat
     var iconScale: CGFloat = 0.43
+    var tile = true
     private var tint: Color { AppTint.color(for: app.runtimeID ?? app.name) }
     var body: some View {
         Image(systemName: app.icon.isEmpty ? "square.stack.3d.up" : app.icon)
             .font(.system(size: size * iconScale, weight: .medium))
             .foregroundStyle(tint).frame(width: size, height: size)
-            .background(tint.opacity(0.17), in: RoundedRectangle(cornerRadius: size * 0.27))
+            .background(tint.opacity(tile ? 0.17 : 0), in: RoundedRectangle(cornerRadius: size * 0.27))
     }
 }
 
