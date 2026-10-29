@@ -56,16 +56,20 @@ struct ChatMiniAppView: View {
             }
         }
         .background(canvas)
-        .overlay {
-            if modelMenuOpen {
-                ZStack(alignment: .bottomTrailing) {
-                    Color.black.opacity(0.001).onTapGesture { modelMenuOpen = false }
-                    modelMenuPanel
-                        .padding(.trailing, miniApp == nil ? 32 : 16)
-                        .padding(.bottom, miniApp == nil ? 58 : 48)
-                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottomTrailing)))
+        .overlayPreferenceValue(ModelButtonAnchorKey.self) { anchor in
+            // Hangs above the model button, right edges aligned, wherever the composer sits.
+            GeometryReader { geometry in
+                if modelMenuOpen, let anchor {
+                    let button = geometry[anchor]
+                    ZStack(alignment: .topLeading) {
+                        Color.black.opacity(0.001).onTapGesture { modelMenuOpen = false }
+                        modelMenuPanel
+                            .padding(.trailing, max(0, geometry.size.width - button.maxX))
+                            .frame(width: geometry.size.width, height: max(0, button.minY - 4), alignment: .bottomTrailing)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottomTrailing)))
+                    }
+                    .onExitCommand { modelMenuOpen = false }
                 }
-                .onExitCommand { modelMenuOpen = false }
             }
         }
         .animation(.easeOut(duration: 0.12), value: modelMenuOpen)
@@ -236,6 +240,7 @@ struct ChatMiniAppView: View {
         }
         .buttonStyle(.plain)
         .modifier(ChromeHoverSurface())
+        .anchorPreference(key: ModelButtonAnchorKey.self, value: .bounds) { $0 }
         .help("Model and reasoning effort (applies from the next message)")
         .accessibilityLabel("Model: \(chat.selectedModelName), \(chat.effort.capitalized)")
     }
@@ -297,6 +302,11 @@ struct ChatMiniAppView: View {
         draft = ""; files = []; inputHeight = 23
         focused = true; focusRequest += 1
     }
+}
+
+private struct ModelButtonAnchorKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>?
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }
 
 private struct ChatResponseView: View {
