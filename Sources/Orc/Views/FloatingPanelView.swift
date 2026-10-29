@@ -161,6 +161,9 @@ struct FloatingPanelView: View {
         .onDrag {
             draggingTab = entry.tab.id
             return NSItemProvider(object: entry.tab.id.uuidString as NSString)
+        } preview: {
+            // The tabs reorder live under the pointer, so no floating copy of the pill follows it.
+            Color.clear.frame(width: 1, height: 1)
         }
         .onDrop(of: [.text], delegate: TabReorderDelegate(target: entry.tab, tabs: $openedTabs, dragging: $draggingTab, onMoved: savePinned))
         .contextMenu {
@@ -485,9 +488,9 @@ private struct TopRoundedShape: Shape {
         p.move(to: CGPoint(x: rect.minX, y: rect.maxY))
         p.addQuadCurve(to: CGPoint(x: l, y: rect.maxY - flare), control: CGPoint(x: l, y: rect.maxY))
         p.addLine(to: CGPoint(x: l, y: rect.minY + radius))
-        p.addQuadCurve(to: CGPoint(x: l + radius, y: rect.minY), control: CGPoint(x: l, y: rect.minY))
+        p.addArc(tangent1End: CGPoint(x: l, y: rect.minY), tangent2End: CGPoint(x: l + radius, y: rect.minY), radius: radius)
         p.addLine(to: CGPoint(x: r - radius, y: rect.minY))
-        p.addQuadCurve(to: CGPoint(x: r, y: rect.minY + radius), control: CGPoint(x: r, y: rect.minY))
+        p.addArc(tangent1End: CGPoint(x: r, y: rect.minY), tangent2End: CGPoint(x: r, y: rect.minY + radius), radius: radius)
         p.addLine(to: CGPoint(x: r, y: rect.maxY - flare))
         p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.maxY), control: CGPoint(x: r, y: rect.maxY))
         p.closeSubpath()
