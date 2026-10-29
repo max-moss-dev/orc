@@ -172,17 +172,17 @@ struct FloatingPanelView: View {
 
     private var toolbar: some View {
         HStack(spacing: 10) {
-            if !isFullScreen { Color.clear.frame(width: WorkspaceChrome.trafficLightsWidth - 10, height: 1) }
+            if !isFullScreen { Color.clear.frame(width: WorkspaceChrome.trafficLightsWidth - 18, height: 1) }
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .bottom, spacing: 4) {
                         let pinnedEntries = openedApps.filter { $0.tab.pinned }
                         if !pinnedEntries.isEmpty {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 6) {
                                 ForEach(pinnedEntries, id: \.tab.id) { entry in tabView(entry) }
                             }
-                            .padding(.horizontal, 4).padding(.vertical, 4)
-                            .background(WorkspaceChrome.contentColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 13))
+                            .padding(.horizontal, 7).padding(.vertical, 5)
+                            .background(WorkspaceChrome.contentColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 15))
                             .padding(.bottom, 3).padding(.trailing, 4)
                         }
                         ForEach(openedApps.filter { !$0.tab.pinned }, id: \.tab.id) { entry in tabView(entry) }
@@ -409,11 +409,11 @@ private struct WorkspaceTab: View {
     private var pinnedBody: some View {
         Button(action: select) {
             Group {
-                if let app { AppGlyph(app: app, size: 30, iconScale: 0.31) } else { Image(systemName: "square.grid.2x2").frame(width: 30, height: 30) }
+                if let app { AppGlyph(app: app, size: 28) } else { Image(systemName: "square.grid.2x2").frame(width: 28, height: 28) }
             }
             .overlay {
                 // The border hugs the icon tile itself.
-                RoundedRectangle(cornerRadius: 30 * 0.27)
+                RoundedRectangle(cornerRadius: 28 * 0.27)
                     .strokeBorder(selected ? AppTint.color(for: app?.runtimeID ?? app?.name ?? "").opacity(0.9) : Color.clear, lineWidth: 1.5)
             }
             .opacity(selected || hovering ? 1 : 0.8)
