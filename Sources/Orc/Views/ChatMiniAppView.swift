@@ -237,7 +237,7 @@ struct ChatMiniAppView: View {
             (Text(chat.selectedModelName) + Text(" " + chat.effort.capitalized).foregroundColor(.secondary))
                 .font(.system(size: 13))
         }
-        .menuStyle(.borderlessButton).fixedSize()
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .padding(.horizontal, 6).frame(minHeight: 32)
         .modifier(ChromeHoverSurface())
         .help("Model and reasoning effort (applies from the next message)")
