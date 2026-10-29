@@ -506,22 +506,35 @@ private struct LauncherCard: View {
     }
 }
 
+/// A stable colour per app, from a fixed set of hues (no purples), so the same app looks the same on every Mac.
+enum AppTint {
+    private static let hues: [CGFloat] = [0.01, 0.07, 0.12, 0.17, 0.30, 0.40, 0.47, 0.53, 0.58, 0.63, 0.90, 0.95]
+
+    static func hue(for key: String) -> CGFloat {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in key.utf8 { hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211 }
+        return hues[Int(hash % UInt64(hues.count))]
+    }
+
+    static func color(for key: String) -> Color {
+        let hue = hue(for: key)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor(hue: hue, saturation: 0.55, brightness: 0.98, alpha: 1)
+                : NSColor(hue: hue, saturation: 0.75, brightness: 0.68, alpha: 1)
+        })
+    }
+}
+
 private struct AppGlyph: View {
     let app: MiniAppDefinition
     let size: CGFloat
-    private var tint: Color {
-        switch app.kind {
-        default: Color(nsColor: NSColor(name: nil) { appearance in
-                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? NSColor(red: 0.66, green: 0.72, blue: 0.80, alpha: 1) : NSColor(red: 0.27, green: 0.32, blue: 0.41, alpha: 1)
-            })
-        }
-    }
+    private var tint: Color { AppTint.color(for: app.runtimeID ?? app.name) }
     var body: some View {
         Image(systemName: app.icon.isEmpty ? "square.stack.3d.up" : app.icon)
             .font(.system(size: size * 0.43, weight: .medium))
             .foregroundStyle(tint).frame(width: size, height: size)
-            .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: size * 0.27))
+            .background(tint.opacity(0.17), in: RoundedRectangle(cornerRadius: size * 0.27))
     }
 }
 
