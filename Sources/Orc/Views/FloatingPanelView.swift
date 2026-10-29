@@ -183,7 +183,7 @@ struct FloatingPanelView: View {
                             }
                             .padding(.horizontal, 3).padding(.vertical, 4)
                             .background(WorkspaceChrome.contentColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 13))
-                            .padding(.bottom, 4).padding(.trailing, 4)
+                            .padding(.bottom, 2).padding(.trailing, 4)
                         }
                         ForEach(openedApps.filter { !$0.tab.pinned }, id: \.tab.id) { entry in tabView(entry) }
                         if launcherOpen {
@@ -405,7 +405,7 @@ private struct WorkspaceTab: View {
             .animation(.easeOut(duration: 0.12), value: hovering)
     }
 
-    /// Icon only, inside the pinned group; the selected one gets a soft lit border.
+    /// Icon only, inside the pinned group; the selected one gets a border in the app's own colour.
     private var pinnedBody: some View {
         Button(action: select) {
             Group {
@@ -416,9 +416,7 @@ private struct WorkspaceTab: View {
             .overlay {
                 if selected {
                     RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(LinearGradient(colors: [Color.indigo.opacity(0.9), Color.cyan.opacity(0.7), Color.pink.opacity(0.6)],
-                                                     startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.5)
-                        .shadow(color: Color.indigo.opacity(0.5), radius: 3)
+                        .strokeBorder(AppTint.color(for: app?.runtimeID ?? app?.name ?? "").opacity(0.9), lineWidth: 1.5)
                 }
             }
             .contentShape(Rectangle())
