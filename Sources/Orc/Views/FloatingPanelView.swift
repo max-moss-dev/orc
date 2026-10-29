@@ -166,6 +166,7 @@ struct FloatingPanelView: View {
                             .contextMenu {
                                 Button(entry.tab.pinned ? "Unpin Tab" : "Pin Tab") { togglePin(entry.tab.id) }
                                 if entry.app.kind == "chat" { Button("Duplicate Tab") { open(entry.app, forceNew: true) } }
+                                if entry.app.kind != "chat" { Button("Clone App") { clone(entry.app) } }
                                 if entry.app.kind != "chat" { Button("Delete App", role: .destructive) { store.deleteMiniApp(entry.app) } }
                             }
                             .id(entry.tab.id)
@@ -220,6 +221,10 @@ struct FloatingPanelView: View {
             .help(selectedApp.map { "Chat about \($0.name)" } ?? "Open an app to start its dedicated chat")
             .accessibilityLabel("Toggle app chat")
             Menu {
+                if let app = selectedApp, app.kind != "chat" {
+                    Button("Clone App") { clone(app) }
+                    Divider()
+                }
                 CompatSettingsLink { Text("Configuration…") }
                 Divider()
                 Button("Reload Apps") { store.reloadRuntimeMiniApps(announceInChat: false) }
@@ -266,6 +271,7 @@ struct FloatingPanelView: View {
                                     Button("Open") { open(app, forceNew: false) }
                                     if app.kind == "chat" { Button("Open in New Tab") { open(app, forceNew: true) } }
                                     if app.kind != "chat" {
+                                        Button("Clone App") { clone(app) }
                                         Divider()
                                         Button("Delete App", role: .destructive) { store.deleteMiniApp(app) }
                                     }
@@ -299,6 +305,20 @@ struct FloatingPanelView: View {
         }
         launcherOpen = false
         searchFocused = false
+    }
+
+    /// Copies the app, opens the copy and shows its chat so the user can say what to change.
+    private func clone(_ app: MiniAppDefinition) {
+        do {
+            let copy = try store.cloneMiniApp(app)
+            open(copy, forceNew: false)
+            if let id = selectedID { appChatOpenIDs.insert(id) }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Could not clone \(app.name)"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
     }
 
     private func closeLauncher() {

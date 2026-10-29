@@ -109,6 +109,40 @@ final class AppStore: ObservableObject {
         reloadRuntimeMiniApps(announceInChat: false)
     }
 
+    /// Copies an app into a new one named "<name> copy": its files without git history, remote or data, so the clone starts as its own repository.
+    func cloneMiniApp(_ app: MiniAppDefinition) throws -> MiniAppDefinition {
+        guard app.kind != "chat", app.source != .builtIn, let path = app.runtimeFolderPath else {
+            throw ChatMiniAppArtifact.ArtifactError.invalid("This app cannot be cloned.")
+        }
+        let manager = FileManager.default
+        let source = URL(fileURLWithPath: path, isDirectory: true)
+        let folders = (try? manager.contentsOfDirectory(atPath: appsRootURL.path)) ?? []
+        let taken = Set(folders).union(allMiniApps.compactMap(\.runtimeID)).union(Self.reservedRuntimeIDs)
+        let name = app.name + " copy"
+        let runtimeID = AppFolderName.slug(for: name, avoiding: taken)
+        let target = appsRootURL.appendingPathComponent(runtimeID, isDirectory: true)
+        try manager.copyItem(at: source, to: target)
+        try? manager.removeItem(at: target.appendingPathComponent(".git"))
+        let manifestURL = target.appendingPathComponent("manifest.json")
+        do {
+            var manifest = try runtimeJSONDecoder().decode(RuntimeWebAppManifest.self, from: Data(contentsOf: manifestURL))
+            manifest.id = runtimeID
+            manifest.name = name
+            manifest.repo = nil
+            try runtimeJSONEncoder().encode(manifest).write(to: manifestURL, options: .atomic)
+        } catch {
+            try? manager.removeItem(at: target)
+            throw error
+        }
+        reloadRuntimeMiniApps(announceInChat: false)
+        guard let clone = allMiniApps.first(where: { $0.runtimeID == runtimeID }) else {
+            try? manager.removeItem(at: target)
+            throw ChatMiniAppArtifact.ArtifactError.invalid("The clone could not be loaded.")
+        }
+        Task { await AppVersionControl.shared.refresh(clone) }
+        return clone
+    }
+
     /// Sends an app folder that failed to load, and its data folder, to the trash.
     func trashBrokenApp(_ issue: RuntimeMiniAppLoadIssue) {
         AppTrash.shared.move(name: issue.folderName, paths: [issue.folderURL, dataDirectoryURL(forFolder: issue.folderName)])
