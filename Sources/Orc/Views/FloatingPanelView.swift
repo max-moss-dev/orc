@@ -46,6 +46,7 @@ struct FloatingPanelView: View {
     @State private var draggingTab: UUID?
     @State private var restoredPinned = false
     @ObservedObject private var versionControl = AppVersionControl.shared
+    @ObservedObject private var backgrounds = WebBackgroundTracker.shared
     @FocusState private var searchFocused: Bool
 
     private var selectedApp: MiniAppDefinition? {
@@ -82,7 +83,8 @@ struct FloatingPanelView: View {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         if let app = selectedApp, app.runtimeFolderPath != nil {
-                            AppVersionBanner(app: app, showDetails: $versionsOpen).id(selectedID)
+                            AppVersionBanner(app: app, showDetails: $versionsOpen,
+                                             fill: backgrounds.color(for: app.id) ?? WorkspaceChrome.contentColor).id(selectedID)
                         }
                         ZStack {
                             if selectedID == nil { launcher }
@@ -150,7 +152,7 @@ struct FloatingPanelView: View {
 
     private func tabView(_ entry: (tab: PanelTab, app: MiniAppDefinition)) -> some View {
         WorkspaceTab(title: title(of: entry.tab, app: entry.app), app: entry.app, selected: selectedID == entry.tab.id,
-                     pinned: entry.tab.pinned) {
+                     pinned: entry.tab.pinned, fill: backgrounds.color(for: entry.app.id) ?? WorkspaceChrome.contentColor) {
             selectedID = entry.tab.id
             searchFocused = false
         } close: {
@@ -395,6 +397,7 @@ private struct WorkspaceTab: View {
     let app: MiniAppDefinition?
     let selected: Bool
     var pinned = false
+    var fill: Color = WorkspaceChrome.contentColor
     let select: () -> Void
     let close: () -> Void
     @State private var hovering = false
@@ -455,7 +458,7 @@ private struct WorkspaceTab: View {
         .padding(.trailing, 2)
         .background {
             if selected {
-                TopRoundedShape(radius: 12, flare: 9).fill(WorkspaceChrome.contentColor).padding(.horizontal, -9)
+                TopRoundedShape(radius: 12, flare: 9).fill(fill).padding(.horizontal, -9)
             } else if hovering {
                 RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)).padding(.vertical, 2)
             }

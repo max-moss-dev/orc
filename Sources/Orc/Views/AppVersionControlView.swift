@@ -174,6 +174,8 @@ struct AppVersionBanner: View {
     let app: MiniAppDefinition
     @ObservedObject private var control = AppVersionControl.shared
     @Binding var showDetails: Bool
+    /// The selected tab's colour, so the tab, this bar and the app read as one surface.
+    var fill: Color = Color(nsColor: .windowBackgroundColor)
 
     var body: some View {
         let state = control.state(for: app)
@@ -206,7 +208,7 @@ struct AppVersionBanner: View {
             Button(action, action: perform).buttonStyle(.borderedProminent).controlSize(.small).disabled(disabled)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(.regularMaterial)
+        .background(fill)
         .overlay(alignment: .bottom) { Divider() }
     }
 }
