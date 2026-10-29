@@ -469,7 +469,7 @@ private struct WorkspaceTab: View {
         .opacity(selected ? 1 : hovering ? 0.85 : 0.55)
         .background {
             if selected {
-                TopRoundedShape(radius: 12, flare: 9).fill(fill).padding(.horizontal, -9)
+                TopRoundedShape(radius: 12, flare: 12).fill(fill).padding(.horizontal, -12)
             } else if hovering {
                 RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)).padding(.vertical, 2)
             }
@@ -486,13 +486,13 @@ private struct TopRoundedShape: Shape {
         let l = rect.minX + flare, r = rect.maxX - flare
         var p = Path()
         p.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-        p.addQuadCurve(to: CGPoint(x: l, y: rect.maxY - flare), control: CGPoint(x: l, y: rect.maxY))
+        p.addArc(tangent1End: CGPoint(x: l, y: rect.maxY), tangent2End: CGPoint(x: l, y: rect.maxY - flare), radius: flare)
         p.addLine(to: CGPoint(x: l, y: rect.minY + radius))
         p.addArc(tangent1End: CGPoint(x: l, y: rect.minY), tangent2End: CGPoint(x: l + radius, y: rect.minY), radius: radius)
         p.addLine(to: CGPoint(x: r - radius, y: rect.minY))
         p.addArc(tangent1End: CGPoint(x: r, y: rect.minY), tangent2End: CGPoint(x: r, y: rect.minY + radius), radius: radius)
         p.addLine(to: CGPoint(x: r, y: rect.maxY - flare))
-        p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.maxY), control: CGPoint(x: r, y: rect.maxY))
+        p.addArc(tangent1End: CGPoint(x: r, y: rect.maxY), tangent2End: CGPoint(x: rect.maxX, y: rect.maxY), radius: flare)
         p.closeSubpath()
         return p
     }
