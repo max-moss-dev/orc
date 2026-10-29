@@ -1,0 +1,203 @@
+import Foundation
+import Testing
+@testable import Orc
+
+enum ClaudeFixtures {
+    // Real output of `claude -p --output-format stream-json --verbose`, with usage and plugin details removed.
+    static let readFile = #"""
+    {"type":"system","subtype":"init","cwd":"/private/tmp/claude-501/chatcwd","tools":["Glob","Grep","Read"],"mcp_servers":[],"model":"claude-haiku-5-5","permissionMode":"dontAsk","apiKeySource":"none","claude_code_version":"2.1.312"}
+    {"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_011CgWKdSPHgYYgGgdYHh9gS","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01VQXmAZsfSTTheatq67GRdP","name":"Read","input":{"file_path":"/private/tmp/claude-501/chatcwd/hello.txt"},"caller":{"type":"direct"}}],"stop_reason":null,"stop_sequence":null},"parent_tool_use_id":null,"wire_tool_inputs":{"toolu_01VQXmAZsfSTTheatq67GRdP":{"file_path":"/private/tmp/claude-501/chatcwd/hello.txt"}}}
+    {"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour"}}
+    {"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01VQXmAZsfSTTheatq67GRdP","type":"tool_result","content":"1\tviolet-otter\n2\t"}]},"parent_tool_use_id":null,"tool_use_result":{"type":"text","file":{"filePath":"/private/tmp/claude-501/chatcwd/hello.txt","content":"violet-otter\n","numLines":2,"startLine":1,"totalLines":2}}}
+    {"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_011CgWKdWvdEF7Eze3vcgqap","type":"message","role":"assistant","content":[{"type":"text","text":"violet-otter"}],"stop_reason":null,"stop_sequence":null},"parent_tool_use_id":null}
+    {"stop_reason":"end_turn","terminal_reason":"completed","is_error":false,"num_turns":2,"subtype":"success","api_error_status":null,"result":"violet-otter","type":"result"}
+    """#
+
+    // Real output of `claude -p --output-format stream-json --verbose`, with usage and plugin details removed.
+    static let notLoggedIn = #"""
+    {"type":"system","subtype":"ui_invalidate","event":"ui.render","prompts_screened":true,"uuid":"0fbee8c6-adb1-4b8f-9bbf-f2c303713fa5","session_id":"5efd0f06-3557-4e00-aae9-7ebea2717710"}
+    {"type":"system","subtype":"init","cwd":"/private/tmp/claude-501/chatcwd","tools":["Glob","Grep","Read"],"mcp_servers":[],"model":"claude-haiku-5-5","permissionMode":"dontAsk","apiKeySource":"none","claude_code_version":"2.1.312"}
+    {"type":"assistant","message":{"id":"3d775c47-6312-4adb-a9b6-0cb783ccca93","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","stop_sequence":"","type":"message","content":[{"type":"text","text":"Not logged in \u00b7 Please run /login"}]},"parent_tool_use_id":null,"error":"authentication_failed","is_api_error_message":true}
+    {"stop_reason":"stop_sequence","terminal_reason":"api_error","is_error":true,"num_turns":1,"subtype":"success","api_error_status":null,"result":"Not logged in \u00b7 Please run /login","type":"result"}
+    """#
+}
+
+struct ChatEngineCommandTests {
+    @Test func codexArgumentsAreUnchanged() {
+        let args = WorkerKind.codexChatArguments(directory: "/app", sandbox: "read-only", model: "gpt-6.1-sol", reasoningEffort: "high", imagePaths: ["/a/x.png"])
+        #expect(args == ["exec", "--cd", "/app", "--skip-git-repo-check", "--json", "--sandbox", "read-only", "--model", "gpt-6.1-sol",
+                         "-c", "model_reasoning_effort=\"high\"", "--image", "/a/x.png", "-"])
+    }
+
+    @Test func claudeArgumentsAreReadOnlyAndTakeThePromptFromStdin() {
+        let args = WorkerKind.claudeChatArguments(model: "sonnet", effort: "medium", imageDirectories: ["/pics"])
+        #expect(args == ["-p", "--output-format", "stream-json", "--verbose", "--model", "sonnet", "--effort", "medium",
+                         "--tools", "Read,Glob,Grep", "--permission-mode", "dontAsk", "--strict-mcp-config", "--safe-mode",
+                         "--no-session-persistence", "--add-dir", "/pics"])
+        let joined = args.joined(separator: " ")
+        for tool in ["Bash", "Edit", "Write", "WebFetch", "bypassPermissions"] { #expect(!joined.contains(tool)) }
+        #expect(args.last == "/pics")
+        #expect(!WorkerKind.claudeChatArguments(model: "opus", effort: nil, imageDirectories: []).contains("--effort"))
+    }
+
+    @Test func claudePromptListsImagesAndStaysOutOfArguments() {
+        let prompt = WorkerKind.claudeChatPrompt("secret question", imagePaths: ["/pics/a.png"])
+        #expect(prompt.hasPrefix("secret question"))
+        #expect(prompt.contains("- /pics/a.png"))
+        #expect(WorkerKind.claudeChatPrompt("hi", imagePaths: []) == "hi")
+        #expect(!WorkerKind.claudeChatArguments(model: "sonnet", effort: "low", imageDirectories: []).contains { $0.contains("secret") })
+    }
+}
+
+struct ChatEngineModelTests {
+    @Test func storedModelFromAnotherEngineFallsBackToTheDefault() {
+        let claude = WorkerKind.claude.chatModels
+        #expect(WorkerKind.resolvedChatModel("gpt-6.1-sol", in: claude, default: WorkerKind.claude.defaultChatModel) == "sonnet")
+        #expect(WorkerKind.resolvedChatModel("opus", in: claude, default: "sonnet") == "opus")
+        #expect(WorkerKind.resolvedChatModel(nil, in: claude, default: "sonnet") == "sonnet")
+        let codex = [ChatModelOption(id: "gpt-6.1-sol", name: "GPT")]
+        #expect(WorkerKind.resolvedChatModel("sonnet", in: codex, default: "gpt-6.1-sol") == "gpt-6.1-sol")
+    }
+
+    @Test func effortFallsBackToMediumOrTheFirstLevel() {
+        #expect(WorkerKind.resolvedChatEffort("high", levels: ["low", "medium", "high"]) == "high")
+        #expect(WorkerKind.resolvedChatEffort("xhigh", levels: ["low", "medium", "high"]) == "medium")
+        #expect(WorkerKind.resolvedChatEffort(nil, levels: ["minimal", "low"]) == "minimal")
+    }
+
+    @Test func claudeOffersStableAliases() {
+        #expect(WorkerKind.claude.chatModels.map(\.id) == ["sonnet", "opus", "haiku"])
+        #expect(WorkerKind.claude.chatModels.contains { $0.id == WorkerKind.claude.defaultChatModel })
+    }
+
+    @Test func codexModelsComeFromTheCacheOrFallBack() {
+        let cache = Data(#"{"models":[{"slug":"gpt-a","display_name":"GPT-A-Sol","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"max"}]},{"slug":"hidden","visibility":"hide"},{"slug":"gpt-a","visibility":"list"}]}"#.utf8)
+        #expect(WorkerKind.codexModelOptions(cache: cache) == [ChatModelOption(id: "gpt-a", name: "GPT-A Sol", efforts: ["low", "max"])])
+        #expect(WorkerKind.codexModelOptions(cache: nil).map(\.id) == [WorkerKind.codex.defaultChatModel])
+    }
+
+    @Test func engineFollowsTheChoiceThenWhatIsInstalled() {
+        #expect(WorkerKind.chatEngine(chosen: .claude) { _ in false } == .claude)
+        #expect(WorkerKind.chatEngine(chosen: nil) { $0 == .claude } == .claude)
+        #expect(WorkerKind.chatEngine(chosen: nil) { _ in true } == .codex)
+        #expect(WorkerKind.chatEngine(chosen: nil) { _ in false } == .codex)
+    }
+
+    @Test func errorsBecomeReadablePerEngine() {
+        #expect(WorkerKind.claude.readableChatError("Not logged in · Please run /login") == WorkerKind.claude.loginHint)
+        #expect(WorkerKind.codex.readableChatError("401 Unauthorized") == WorkerKind.codex.loginHint)
+        #expect(WorkerKind.claude.readableChatError("Claude usage limit reached").contains("usage limit"))
+        #expect(WorkerKind.claude.readableChatError("error: unknown option '--safe-mode'").contains("too old"))
+        #expect(WorkerKind.claude.readableChatError("something else") == "something else")
+        #expect(WorkerKind.claude.loginHint.contains("`claude`"))
+    }
+}
+
+struct ClaudeStreamParserTests {
+    private func parse(_ fixture: String) -> [ClaudeStreamParser.Output] {
+        var parser = ClaudeStreamParser()
+        return fixture.split(separator: "\n").map { parser.parse(String($0)) }
+    }
+
+    @Test func toolUseIsOpenedAndClosedByItsResult() {
+        let outputs = parse(ClaudeFixtures.readFile)
+        let steps = outputs.flatMap(\.activities)
+        #expect(steps.first?.title == "Session started")
+        let reads = steps.filter { $0.id == "toolu_01VQXmAZsfSTTheatq67GRdP" }
+        #expect(reads.count == 2)
+        #expect(reads[0].kind == "files" && reads[0].running && reads[0].detail == "/private/tmp/claude-501/chatcwd/hello.txt")
+        #expect(!reads[1].running && reads[1].detail?.contains("violet-otter") == true)
+    }
+
+    @Test func assistantTextAndTheFinalAnswerAreReported() {
+        let outputs = parse(ClaudeFixtures.readFile)
+        #expect(outputs.compactMap(\.text) == ["violet-otter"])
+        #expect(outputs.compactMap(\.answer) == ["violet-otter"])
+        #expect(outputs.compactMap(\.error).isEmpty)
+        #expect(outputs.flatMap(\.activities).contains { $0.kind == "message" && $0.detail == "violet-otter" })
+    }
+
+    @Test func notLoggedInIsAnErrorAndTheSyntheticMessageIsHidden() {
+        let outputs = parse(ClaudeFixtures.notLoggedIn)
+        #expect(outputs.compactMap(\.text).isEmpty)
+        #expect(outputs.compactMap(\.answer).isEmpty)
+        let error = outputs.compactMap(\.error).first
+        #expect(error?.contains("Not logged in") == true)
+        #expect(WorkerKind.claude.readableChatError(error ?? "") == WorkerKind.claude.loginHint)
+        #expect(outputs.flatMap(\.activities).contains { $0.kind == "error" })
+    }
+
+    @Test func thinkingAndFailedToolResultsMapToActivities() {
+        var parser = ClaudeStreamParser()
+        let thinking = parser.parse(#"{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-5-5","content":[{"type":"thinking","thinking":"hmm"},{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#)
+        #expect(thinking.activities.map(\.kind) == ["thinking", "tool"])
+        let failed = parser.parse(#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[{"type":"text","text":"denied"}]}]}}"#)
+        #expect(failed.activities.first?.title == "Failed: Calling Bash")
+        #expect(failed.activities.first?.running == false)
+    }
+
+    @Test func garbageLinesAreIgnored() {
+        var parser = ClaudeStreamParser()
+        #expect(parser.parse("not json") == ClaudeStreamParser.Output())
+        #expect(parser.parse(#"{"type":"rate_limit_event"}"#) == ClaudeStreamParser.Output())
+    }
+}
+
+struct ClaudeSandboxTests {
+    private func run(_ profile: String, _ executable: String, _ arguments: [String], cwd: String) throws -> Int32 {
+        let process = Process()
+        let wrapped = AppSandbox.wrap(executable: executable, arguments: arguments, profile: profile)
+        process.executableURL = URL(fileURLWithPath: wrapped.executable)
+        process.arguments = wrapped.arguments
+        process.currentDirectoryURL = URL(fileURLWithPath: cwd)
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    @Test func profileKeepsHomeClosedExceptClaudesOwnFiles() {
+        let profile = AppSandbox.claudeChatProfile(home: "/Users/x", workingDirectory: "/Users/x/Apps/a", executable: "/Users/x/.local/bin/claude")
+        #expect(profile.contains("(deny file-read* (subpath \"/Users/x\"))"))
+        #expect(profile.contains("(allow file-read* (subpath \"/Users/x/Apps/a\"))"))
+        #expect(profile.contains("(allow file-write* (subpath \"/Users/x/.claude\"))"))
+        #expect(profile.contains("(allow file-write* (prefix \"/Users/x/.claude.json\"))"))
+        #expect(profile.contains("(allow file-read* (literal \"/Users/x/Library/Keychains/login.keychain-db\"))"))
+        #expect(!profile.contains("(allow file-read* (subpath \"/Users/x/.local\"))"))
+        #expect(!profile.contains("(allow file-write* (subpath \"/Users/x/Apps/a\"))"))
+    }
+
+    @Test func sandboxLimitsAClaudeReply() throws {
+        guard AppSandbox.isAvailable else { return }
+        let fm = FileManager.default
+        let home = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".orc-claude-sandbox-test-\(UUID().uuidString)")
+        let app = home.appendingPathComponent("Apps/a"), config = home.appendingPathComponent(".claude"), secrets = home.appendingPathComponent(".ssh")
+        for dir in [app, config, secrets] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        defer { try? fm.removeItem(at: home) }
+        try "a".write(to: app.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "k".write(to: secrets.appendingPathComponent("id"), atomically: true, encoding: .utf8)
+        let profile = AppSandbox.claudeChatProfile(home: home.path, workingDirectory: app.path, executable: "/bin/cat")
+        let cwd = app.path
+        #expect(try run(profile, "/bin/cat", [app.appendingPathComponent("a.txt").path], cwd: cwd) == 0)
+        #expect(try run(profile, "/bin/cat", [secrets.appendingPathComponent("id").path], cwd: cwd) != 0)
+        #expect(try run(profile, "/bin/sh", ["-c", "echo x > '\(app.path)/w.txt'"], cwd: cwd) != 0)
+        #expect(try run(profile, "/bin/sh", ["-c", "echo x > '\(config.path)/w.txt'"], cwd: cwd) == 0)
+        #expect(try run(profile, "/bin/sh", ["-c", "echo x > '\(home.path)/.claude.json.tmp.1'"], cwd: cwd) == 0)
+        #expect(try run(profile, "/bin/sh", ["-c", "echo x > '\(home.path)/other'"], cwd: cwd) != 0)
+    }
+
+    @Test func installedClaudeStillSignsInInsideTheProfile() throws {
+        guard AppSandbox.isAvailable, let executable = WorkerKind.claude.chatExecutable else { return }
+        let direct = Process()
+        direct.executableURL = URL(fileURLWithPath: executable)
+        direct.arguments = ["auth", "status"]
+        direct.standardOutput = FileHandle.nullDevice
+        direct.standardError = FileHandle.nullDevice
+        try direct.run()
+        direct.waitUntilExit()
+        guard direct.terminationStatus == 0 else { return }
+        let profile = AppSandbox.claudeChatProfile(workingDirectory: NSTemporaryDirectory(), executable: executable)
+        #expect(try run(profile, executable, ["auth", "status"], cwd: NSTemporaryDirectory()) == 0)
+    }
+}

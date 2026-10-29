@@ -631,7 +631,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         codexSandboxMode: .workspaceWrite,
         claudePath: defaultClaudePath,
         preferredWorker: .codex,
-        chatWorker: .codex,
+        chatWorker: nil,
         taskWorker: .codex,
         projectPaths: [],
         selectedProjectPath: nil,
@@ -655,7 +655,6 @@ struct AppSettings: Codable, Equatable, Sendable {
         copy.codexSandboxMode = copy.codexSandboxMode ?? .workspaceWrite
         copy.codexPath = Self.resolvedExecutable(copy.codexPath, fallback: Self.defaultCodexPath)
         copy.claudePath = Self.resolvedExecutable(copy.claudePath, fallback: Self.defaultClaudePath)
-        copy.chatWorker = copy.chatWorker ?? .codex
         copy.taskWorker = copy.taskWorker ?? copy.preferredWorker
         copy.preferredWorker = copy.taskWorker ?? copy.preferredWorker
         copy.appendToLatestTaskByDefault = copy.appendToLatestTaskByDefault ?? false

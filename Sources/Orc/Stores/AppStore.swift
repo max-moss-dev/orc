@@ -327,6 +327,16 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// The engine cannot change while a chat reply is still being generated.
+    func setChatWorker(_ worker: WorkerKind) {
+        guard !ChatRunMonitor.shared.busy else { return }
+        var updated = settings
+        updated.chatWorker = worker
+        if updated != settings {
+            settings = updated
+        }
+    }
+
     func setAppendToLatestTask(_ enabled: Bool) {
         var updated = settings
         updated.appendToLatestTaskByDefault = enabled

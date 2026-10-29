@@ -3,7 +3,8 @@ import SwiftUI
 /// Diagnostic details are secondary; the launcher and Chat need no setup form.
 struct SettingsView: View {
     @ObservedObject var store: AppStore
-    @State private var runtimeVersion = "Checking…"
+    @State private var status: ChatEngineStatus?
+    @ObservedObject private var runs = ChatRunMonitor.shared
     @ObservedObject private var github = GitHubAccountService.shared
     @ObservedObject private var updater = AppUpdater.shared
     @State private var tokenInput = ""
@@ -15,7 +16,7 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 Text("Configuration").font(.title2.weight(.semibold))
-                Text("Ready to use. Choose a model directly in the chat composer.")
+                Text("Ready to use. Choose the Chat engine here and the model directly in the chat composer.")
                     .foregroundStyle(.secondary)
                 GroupBox("GitHub") {
                     VStack(alignment: .leading, spacing: 10) {
@@ -61,17 +62,18 @@ struct SettingsView: View {
                 }
                 GroupBox("Chat") {
                     VStack(alignment: .leading, spacing: 10) {
-                        LabeledContent("Provider", value: "OpenAI · Codex")
-                        LabeledContent("Default model", value: ChatConfiguration.model)
-                        LabeledContent("Runtime", value: runtimeVersion)
-                        LabeledContent("Authentication", value: "Existing Codex / ChatGPT login")
-                        LabeledContent("Model verified", value: ChatConfiguration.verifiedOn)
+                        Picker("Engine", selection: Binding(get: { engine }, set: { store.setChatWorker($0) })) {
+                            ForEach(WorkerKind.allCases) { Text($0.chatName).tag($0) }
+                        }
+                        .disabled(runs.busy)
+                        .help(runs.busy ? "Wait for the running reply to finish." : "The CLI that answers in Chat.")
+                        LabeledContent("Default model", value: engine.chatModels.first { $0.id == engine.defaultChatModel }?.name ?? engine.defaultChatModel)
+                        LabeledContent("Version", value: status?.version ?? (status == nil ? "Checking…" : "Unavailable"))
+                        LabeledContent("Sign-in", value: signInText)
                         LabeledContent("Context", value: "Most recent 24 messages")
-                        Text(ChatConfiguration.executable).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                        Text("Uses the CLI bundled with Codex when installed, so app updates also update the chat runtime.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Link("Model documentation", destination: URL(string: "https://developers.openai.com/api/docs/models/gpt-6.1-sol")!)
-                        Text("If authentication expires, run codex login in Terminal.").font(.caption).foregroundStyle(.secondary)
+                        Text(status?.executable ?? "\(engine.chatName) was not found.").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        if let hint = hint { Text(hint).font(.caption).foregroundStyle(.orange) }
+                        Link("\(engine.chatName) documentation", destination: engine.documentationURL)
                     }.padding(8)
                 }
                 GroupBox("Apps") {
@@ -137,21 +139,27 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }.padding(28)
         }
-        .task {
-            runtimeVersion = await Task.detached {
-                let process = Process()
-                let pipe = Pipe()
-                process.executableURL = URL(fileURLWithPath: ChatConfiguration.executable)
-                process.arguments = ["--version"]
-                process.standardOutput = pipe
-                process.standardError = FileHandle.nullDevice
-                do {
-                    try process.run()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-                    return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Unavailable"
-                } catch { return "Codex is not installed" }
-            }.value
+        .task(id: engine) {
+            status = nil
+            status = await engine.chatStatus()
         }
+    }
+
+    private var engine: WorkerKind {
+        WorkerKind.chatEngine(chosen: store.settings.chatWorker) { $0.chatExecutable != nil }
+    }
+
+    private var signInText: String {
+        switch status?.login {
+        case .signedIn: "Signed in"
+        case .signedOut: "Not signed in"
+        case .unknown, nil: status == nil ? "Checking…" : "Unknown"
+        }
+    }
+
+    private var hint: String? {
+        guard let status else { return nil }
+        if status.executable == nil { return engine.installHint }
+        return status.login == .signedOut ? engine.loginHint : nil
     }
 }

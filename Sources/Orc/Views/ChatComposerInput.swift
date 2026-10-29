@@ -85,7 +85,7 @@ struct ChatComposerInput: NSViewRepresentable {
         input.textContainer?.lineFragmentPadding = 0
         input.textContainer?.widthTracksTextView = true
         input.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
-        input.setAccessibilityLabel("Work with Codex")
+        input.setAccessibilityLabel("Message")
         input.string = text
         input.onPasteImage = onPasteImage
         input.onSubmit = onSubmit

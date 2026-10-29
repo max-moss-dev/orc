@@ -106,7 +106,7 @@ struct ChatMiniAppView: View {
                         }.frame(maxWidth: .infinity).padding(.top, 100).padding(.bottom, 80)
                     }
                     ForEach(chat.current?.messages ?? []) { message in
-                        ChatResponseView(message: message, running: chat.running && message.id == chat.current?.messages.last?.id) { value in
+                        ChatResponseView(message: message, running: chat.running && message.id == chat.current?.messages.last?.id, engineName: chat.engine.chatName) { value in
                             chat.feedback(message.id, value: value)
                         }
                         .id(message.id)
@@ -161,7 +161,7 @@ struct ChatMiniAppView: View {
             }
             ZStack(alignment: .topLeading) {
                 if draft.isEmpty {
-                    Text(chat.running ? "Queue a follow-up…" : "Work with Codex").font(.system(size: 15)).foregroundStyle(.tertiary)
+                    Text(chat.running ? "Queue a follow-up…" : "Work with \(chat.engine.chatName)").font(.system(size: 15)).foregroundStyle(.tertiary)
                         .padding(.top, 2).allowsHitTesting(false)
                 }
                 ChatComposerInput(text: $draft, height: $inputHeight, focused: $focused, focusRequest: focusRequest,
@@ -278,6 +278,7 @@ struct ChatMiniAppView: View {
 private struct ChatResponseView: View {
     let message: LocalChatMessage
     let running: Bool
+    let engineName: String
     let feedback: (String) -> Void
     @State private var details = false
     @State private var expanded = false
@@ -330,9 +331,9 @@ private struct ChatResponseView: View {
                             }.buttonStyle(.plain)
                         }
                         if details {
-                            Text("\(message.model ?? "Codex") · \(running ? "Generating response" : "Response finished")")
+                            Text("\(message.model ?? engineName) · \(running ? "Generating response" : "Response finished")")
                                 .font(.caption).foregroundStyle(.secondary)
-                            ChatActivityLog(steps: message.activity ?? [], running: running)
+                            ChatActivityLog(steps: message.activity ?? [], running: running, engineName: engineName)
                         }
                         Divider().opacity(0.5)
                     }
@@ -382,6 +383,7 @@ private struct ChatResponseView: View {
 private struct ChatActivityLog: View {
     let steps: [ChatActivity]
     let running: Bool
+    let engineName: String
 
     private func icon(_ kind: String) -> String {
         switch kind {
@@ -424,7 +426,7 @@ private struct ChatActivityLog: View {
                                 let last = steps.last?.at
                                 HStack(spacing: 6) {
                                     ProgressView().controlSize(.mini)
-                                    Text(last.map { "Waiting for the model… last update \(max(0, Int(context.date.timeIntervalSince($0))))s ago" } ?? "Starting Codex…")
+                                    Text(last.map { "Waiting for the model… last update \(max(0, Int(context.date.timeIntervalSince($0))))s ago" } ?? "Starting \(engineName)…")
                                 }.font(.system(size: 12)).foregroundStyle(.secondary)
                             }.id("live")
                         }

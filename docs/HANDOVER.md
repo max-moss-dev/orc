@@ -5,7 +5,7 @@ Written 2026-10-27 at the end of a long session. The repo `max-moss-dev/orc` is 
 
 ## What Orc is now
 
-A macOS menu-bar / floating-window app. One built-in app, **Chat** (Codex CLI), which creates and edits **mini apps**
+A macOS menu-bar / floating-window app. One built-in app, **Chat** (Codex CLI or Claude Code CLI, chosen in Settings → Chat), which creates and edits **mini apps**
 (web bundle + optional backend). Every mini app is its own git repository. There is no orchestrator any more
 (the name "Orc" comes from that; renaming the product is an open decision, see Open questions).
 
@@ -27,7 +27,7 @@ Command Line Tools only (no Xcode). The macOS 27 SDK lacks SwiftUIMacros, so eve
 ## Code map
 
 - `Stores/AppStore.swift` (~2150 lines): app list, loading apps from `Apps/`, install/delete of chat-created apps, bridge methods. Still too big.
-- `Stores/ChatStore.swift`: chat conversations, runs Codex via `Services/ChatReplySession.swift`, handles the `orc-miniapp` and `orc-git` blocks in replies.
+- `Stores/ChatStore.swift`: chat conversations, runs the chosen engine (`AppSettings.chatWorker`, per-engine models, command line, login check and errors in `Services/ChatEngine.swift`; Claude's stream-json parser in `ClaudeStreamParser.swift`) via `Services/ChatReplySession.swift`, handles the `orc-miniapp` and `orc-git` blocks in replies.
 - `Stores/PersistenceStore.swift`: `state.json` with `.bak`, unreadable files moved aside, `schemaVersion`.
 - `Services/AppVersionControl.swift`: per-app git (commit, push, pull, remote update checks); `SecretScanner.swift` blocks commits/pushes with secrets.
 - `Services/MiniAppBackendService.swift` + `AppSandbox.swift`: backends (node/python3/bun/deno) run under `sandbox-exec`.
@@ -54,11 +54,12 @@ Backups made during the session are in `~/orc-backup-2026-10-27/` (state.json, o
 
 - Codex tasks default to `workspace-write`; chat replies run `codex exec --sandbox read-only` **inside `sandbox-exec`**
   (reads limited to the app folder, `~/.codex`, runtime install; writes only `~/.codex` and temp). Fail closed if `sandbox-exec` is missing.
+  Claude chat replies run `claude -p` (tools Read/Glob/Grep only, `dontAsk`, `--safe-mode`, prompt on stdin) inside `AppSandbox.claudeChatProfile`.
 - Backends: read the app folder (read-only), read/write `Data/<slug>`, network allowed, rest of HOME denied. User approves each backend fingerprint.
 - In an app conversation, `orc-git` can only act on that app. `installChatMiniApp` refuses other apps and unsafe paths.
 - Not encrypting data at rest (FileVault + user permissions are the boundary). Known gaps: file existence in HOME can leak through `stat`;
   the secret scan looks at the net diff only; LAN server is plain HTTP with a 6-digit pairing code.
-- Not verified end to end: a real model request through the sandboxed `codex exec`, and a real backend start through Orc under the sandbox.
+- Verified: a real Claude chat reply through the sandbox (2026-10-29). Not verified end to end: a model request through the sandboxed `codex exec` (Codex was signed out on that Mac; it reaches the API and fails with 401), and a real backend start through Orc under the sandbox.
 
 ## Release and updates (state at the end of the session)
 
@@ -92,7 +93,7 @@ Backups made during the session are in `~/orc-backup-2026-10-27/` (state.json, o
 1. Unblock the first release publish (above).
 2. "Install from GitHub" in Orc; merge-from-upstream for cloned apps (currently `pull --ff-only`).
 3. Registry/store of apps (`orc-registry` index of repos), manifest v2 enforcement (`minOrcVersion`, `install`), permission diff on update.
-4. Choose Codex vs Claude Code for chat (`AgentEngine` abstraction, onboarding, no model hard-coding; chat is Codex-only today).
+4. Codex vs Claude Code for chat is done (Settings → Chat picker; before a choice the installed CLI is used). Still open: onboarding, Claude model list is fixed aliases (sonnet/opus/haiku), Claude replies show text per message (no token streaming), existing users keep Codex because the old default was saved.
 5. Feedback: "Send feedback" → GitHub issue with diagnostics; per-app `feedback` field.
 6. Voice (dictation) out of the chat into its own module/app; it was unstable (see `tasks.md`).
 7. Redesign Chat and Settings; split `AppStore.swift` and `FloatingPanelView.swift`.

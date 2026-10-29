@@ -1,0 +1,109 @@
+import Foundation
+
+/// Reads `claude -p --output-format stream-json --verbose` lines and maps them onto the chat's activity steps,
+/// so a Claude reply looks like a Codex one in the UI.
+struct ClaudeStreamParser {
+    struct Output: Equatable {
+        var activities: [ChatActivity] = []
+        /// Text of an assistant message, to show while the reply is still running.
+        var text: String?
+        /// The final answer, from the `result` line.
+        var answer: String?
+        /// The `result` line reported a failure.
+        var error: String?
+    }
+
+    private var openTools: [String: ChatActivity] = [:]
+
+    mutating func parse(_ line: String) -> Output {
+        guard line.first == "{", let data = line.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = object["type"] as? String else { return Output() }
+        switch type {
+        case "system":
+            guard object["subtype"] as? String == "init" else { return Output() }
+            return Output(activities: [ChatActivity(id: "thread", kind: "log", title: "Session started", detail: object["model"] as? String, running: false)])
+        case "assistant":
+            return assistant(object)
+        case "user":
+            return toolResults(object)
+        case "result":
+            return result(object)
+        default:
+            return Output()
+        }
+    }
+
+    private mutating func assistant(_ object: [String: Any]) -> Output {
+        guard let message = object["message"] as? [String: Any], message["model"] as? String != "<synthetic>",
+              let blocks = message["content"] as? [[String: Any]] else { return Output() }
+        let messageID = message["id"] as? String ?? UUID().uuidString
+        var output = Output()
+        var texts: [String] = []
+        for (index, block) in blocks.enumerated() {
+            switch block["type"] as? String {
+            case "text":
+                guard let text = (block["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { continue }
+                texts.append(text)
+                output.activities.append(ChatActivity(id: "\(messageID)-\(index)", kind: "message", title: "Agent message", detail: Self.clipped(text, limit: 1500), running: false))
+            case "thinking":
+                guard let text = (block["thinking"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { continue }
+                output.activities.append(ChatActivity(id: "\(messageID)-\(index)", kind: "thinking", title: "Thought", detail: Self.clipped(text), running: false))
+            case "tool_use":
+                guard let id = block["id"] as? String else { continue }
+                let step = Self.toolStep(id: id, name: block["name"] as? String ?? "tool", input: block["input"] as? [String: Any] ?? [:])
+                openTools[id] = step
+                output.activities.append(step)
+            default:
+                continue
+            }
+        }
+        output.text = texts.isEmpty ? nil : texts.joined(separator: "\n\n")
+        return output
+    }
+
+    private mutating func toolResults(_ object: [String: Any]) -> Output {
+        guard let message = object["message"] as? [String: Any], let blocks = message["content"] as? [[String: Any]] else { return Output() }
+        var output = Output()
+        for block in blocks where block["type"] as? String == "tool_result" {
+            guard let id = block["tool_use_id"] as? String, var step = openTools.removeValue(forKey: id) else { continue }
+            let failed = block["is_error"] as? Bool == true
+            let content = Self.resultText(block["content"])
+            step.running = false
+            step.title = failed ? "Failed: " + step.title : step.title
+            step.detail = Self.clipped([step.detail, content].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: "\n\n"))
+            output.activities.append(step)
+        }
+        return output
+    }
+
+    private func result(_ object: [String: Any]) -> Output {
+        let text = (object["result"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if object["is_error"] as? Bool == true {
+            let message = text.isEmpty ? "Claude Code failed (\(object["terminal_reason"] as? String ?? "unknown reason"))." : text
+            return Output(activities: [ChatActivity(id: UUID().uuidString, kind: "error", title: "Error", detail: Self.clipped(message), running: false)], error: message)
+        }
+        return Output(activities: [ChatActivity(id: UUID().uuidString, kind: "log", title: "Turn finished", detail: nil, running: false)], answer: text)
+    }
+
+    private static func toolStep(id: String, name: String, input: [String: Any]) -> ChatActivity {
+        let target = (input["file_path"] as? String) ?? (input["pattern"] as? String) ?? (input["path"] as? String)
+        switch name {
+        case "Read": return ChatActivity(id: id, kind: "files", title: "Reading file", detail: target, running: true)
+        case "Glob": return ChatActivity(id: id, kind: "files", title: "Finding files", detail: target, running: true)
+        case "Grep": return ChatActivity(id: id, kind: "search", title: "Searching files", detail: target, running: true)
+        default: return ChatActivity(id: id, kind: "tool", title: "Calling \(name)", detail: target, running: true)
+        }
+    }
+
+    /// A tool result is a string or a list of text blocks.
+    private static func resultText(_ content: Any?) -> String {
+        if let text = content as? String { return text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let blocks = content as? [[String: Any]] ?? []
+        return blocks.compactMap { $0["text"] as? String }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func clipped(_ text: String, limit: Int = 4000) -> String {
+        text.count > limit ? String(text.prefix(limit)) + "…" : text
+    }
+}

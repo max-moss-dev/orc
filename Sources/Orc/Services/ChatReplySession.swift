@@ -30,6 +30,10 @@ final class ChatReplySession {
     private var stdoutLineBuffer = Data()
     private var stderrLineBuffer = Data()
     private var chatOnly = false
+    private var worker = WorkerKind.codex
+    private var claudeParser = ClaudeStreamParser()
+    private var claudeAnswer: String?
+    private var claudeError: String?
     private var lastStderr = ""
     private let lock = NSLock()
     private var stdoutClosed = false
@@ -55,6 +59,7 @@ final class ChatReplySession {
         imagePaths: [String] = []
     ) {
         self.chatOnly = chatOnly
+        self.worker = worker
         let command = command(
             input: input,
             projectPath: projectPath,
@@ -70,20 +75,28 @@ final class ChatReplySession {
 
         var launchExecutable = command.executable
         var launchArguments = command.arguments
-        if chatOnly, worker == .codex {
-            // Codex's own read-only sandbox still lets it read the whole disk; confine reads to the working tree, its install and ~/.codex.
+        if chatOnly {
+            // The CLIs' own sandboxes still let them read the whole disk; confine reads to the working tree, the install and the CLI's own folders.
             guard AppSandbox.isAvailable else {
                 Task { @MainActor in
                     self.eventHandler(.failed("Chat replies run inside the macOS sandbox, but /usr/bin/sandbox-exec is missing. The reply was not started."))
                 }
                 return
             }
-            let profile = AppSandbox.codexChatProfile(
-                workingDirectory: command.currentDirectory ?? NSHomeDirectory(),
-                executable: command.executable,
-                extraReadable: imagePaths.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path },
-                workingDirectoryWritable: sandbox == "workspace-write"
-            )
+            let workingDirectory = command.currentDirectory ?? NSHomeDirectory()
+            let imageDirectories = Self.imageDirectories(imagePaths)
+            let profile: String
+            switch worker {
+            case .codex:
+                profile = AppSandbox.codexChatProfile(
+                    workingDirectory: workingDirectory,
+                    executable: command.executable,
+                    extraReadable: imageDirectories,
+                    workingDirectoryWritable: sandbox == "workspace-write"
+                )
+            case .claude:
+                profile = AppSandbox.claudeChatProfile(workingDirectory: workingDirectory, executable: command.executable, extraReadable: imageDirectories)
+            }
             (launchExecutable, launchArguments) = AppSandbox.wrap(executable: command.executable, arguments: command.arguments, profile: profile)
         }
         process.executableURL = URL(fileURLWithPath: launchExecutable)
@@ -200,16 +213,21 @@ final class ChatReplySession {
         case .codex:
             return (
                 settings.codexPath,
-                [
-                    "exec",
-                    "--cd", currentDirectory,
-                    "--skip-git-repo-check",
-                    "--json",
-                    "--sandbox", chatOnly ? (sandbox ?? "read-only") : "workspace-write",
-                    "--model", model,
-                ] + (reasoningEffort.map { ["-c", "model_reasoning_effort=\"\($0)\""] } ?? [])
-                    + imagePaths.flatMap { ["--image", $0] } + ["-"],
+                WorkerKind.codexChatArguments(
+                    directory: currentDirectory,
+                    sandbox: chatOnly ? (sandbox ?? "read-only") : "workspace-write",
+                    model: model,
+                    reasoningEffort: reasoningEffort,
+                    imagePaths: imagePaths
+                ),
                 prompt,
+                currentDirectory
+            )
+        case .claude where chatOnly:
+            return (
+                settings.claudePath,
+                WorkerKind.claudeChatArguments(model: model, effort: reasoningEffort, imageDirectories: Self.imageDirectories(imagePaths)),
+                WorkerKind.claudeChatPrompt(prompt, imagePaths: imagePaths),
                 currentDirectory
             )
         case .claude:
@@ -228,6 +246,11 @@ final class ChatReplySession {
         }
     }
 
+    private static func imageDirectories(_ imagePaths: [String]) -> [String] {
+        var seen = Set<String>()
+        return imagePaths.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }.filter { seen.insert($0).inserted }
+    }
+
     private func streamClosed(isError: Bool) {
         lock.lock()
         if isError { stderrClosed = true } else { stdoutClosed = true }
@@ -242,16 +265,18 @@ final class ChatReplySession {
         outputPipe.fileHandleForReading.readabilityHandler = nil
         errorPipe.fileHandleForReading.readabilityHandler = nil
         flushLineBuffers()
-        let finalOutput = visibleOutputBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let streamed = visibleOutputBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalOutput = claudeAnswer.flatMap { $0.isEmpty ? nil : $0 } ?? streamed
         let stderrTail = lastStderr
+        let reportedError = claudeError
         lock.unlock()
         Task { @MainActor in
-            if status == 0 {
+            if status == 0 && reportedError == nil {
                 self.eventHandler(.completed(finalOutput))
             } else {
-                let message = !finalOutput.isEmpty ? finalOutput
-                    : (!stderrTail.isEmpty ? stderrTail : "Chat worker exited with status \(status).")
-                self.eventHandler(.failed(message))
+                let raw = reportedError ?? (!finalOutput.isEmpty ? finalOutput
+                    : (!stderrTail.isEmpty ? stderrTail : "Chat worker exited with status \(status)."))
+                self.eventHandler(.failed(self.chatOnly ? self.worker.readableChatError(raw) : raw))
             }
         }
     }
@@ -290,11 +315,15 @@ final class ChatReplySession {
     private func consumeLine(_ rawLine: String, isError: Bool) {
         let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !line.isEmpty else { return }
+        if worker == .claude, chatOnly, !isError {
+            consumeClaude(line)
+            return
+        }
         if let activity = Self.activity(fromJSONLine: line) {
             emit(.activity(activity))
         }
         if isError && chatOnly {
-            AppLog.error("codex stderr: \(line)")
+            AppLog.error("\(worker.chatName) stderr: \(line)")
             lastStderr = line
             emit(.activity(ChatActivity(id: UUID().uuidString, kind: "log", title: "Log", detail: line, running: false)))
             return
@@ -305,6 +334,17 @@ final class ChatReplySession {
 
         appendVisibleOutput(visibleText)
         publishSnapshot(visibleOutputBuffer)
+    }
+
+    private func consumeClaude(_ line: String) {
+        let output = claudeParser.parse(line)
+        for activity in output.activities { emit(.activity(activity)) }
+        if let text = output.text {
+            appendVisibleOutput(text)
+            publishSnapshot(visibleOutputBuffer)
+        }
+        if let answer = output.answer { claudeAnswer = answer }
+        if let error = output.error { claudeError = error }
     }
 
     private func appendVisibleOutput(_ text: String) {

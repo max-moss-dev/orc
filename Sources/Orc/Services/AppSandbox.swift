@@ -17,12 +17,18 @@ enum AppSandbox {
     /// - readOnly: subpaths inside (or outside) home that may be read.
     /// - readWrite: subpaths that may be read and written.
     /// - writeOnly: extra subpaths that may be written (temp dirs are always added).
-    static func profile(home: String, readOnly: [String], readWrite: [String], extraWritable: [String] = []) -> String {
+    /// - readFiles: single files that may be read.
+    /// - readWritePrefixes: files that may be read and written, matched by name prefix (`~/.claude.json` and its `.tmp` and `.backup` siblings).
+    static func profile(home: String, readOnly: [String], readWrite: [String], extraWritable: [String] = [],
+                        readFiles: [String] = [], readWritePrefixes: [String] = []) -> String {
         let home = canonical(home)
+        // A symlinked CLI (`~/.local/bin/claude`) is opened by its own path before it resolves, so both spellings are allowed.
+        let files = unique(readFiles + readFiles.map(canonical))
+        let prefixes = unique(readWritePrefixes.map(canonical))
         let reads = unique(readOnly.map(canonical) + readWrite.map(canonical))
         let writes = unique(readWrite.map(canonical) + extraWritable.map(canonical) + tempWritePaths)
         // Runtimes lstat every ancestor of a path while resolving it, so those folders (and only those) stay stat-able.
-        let ancestors = unique(([home] + reads.flatMap { ancestorFolders(of: $0, below: home) }))
+        let ancestors = unique(([home] + (reads + files + prefixes).flatMap { ancestorFolders(of: $0, below: home) }))
         var lines = [
             "(version 1)",
             "(allow default)",
@@ -30,8 +36,11 @@ enum AppSandbox {
             "(allow file-read-metadata" + ancestors.map { " (literal \(quote($0)))" }.joined() + ")",
         ]
         for path in reads { lines.append("(allow file-read* (subpath \(quote(path))))") }
+        for path in files { lines.append("(allow file-read* (literal \(quote(path))))") }
+        for path in prefixes { lines.append("(allow file-read* (prefix \(quote(path))))") }
         lines.append("(deny file-write* (subpath \"/\"))")
         for path in writes { lines.append("(allow file-write* (subpath \(quote(path))))") }
+        for path in prefixes { lines.append("(allow file-write* (prefix \(quote(path))))") }
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -48,6 +57,20 @@ enum AppSandbox {
         return profile(home: home,
                        readOnly: [workingDirectory] + extraReadable + runtimeRoots(forExecutable: executable, home: home),
                        readWrite: [codexHome] + (workingDirectoryWritable ? [workingDirectory] : []))
+    }
+
+    /// Profile for a Claude Code chat reply: reads the working tree and the CLI install, reads and writes its own config, state and cache,
+    /// and reads the login keychain file (the credential itself comes from the Keychain service). The rest of the home folder is denied.
+    static func claudeChatProfile(home: String = NSHomeDirectory(), workingDirectory: String, executable: String,
+                                  extraReadable: [String] = []) -> String {
+        let home = canonical(home)
+        // `~/.local/bin/claude` links into `~/.local/share/claude`; `~/.local` itself also holds other tools' data and stays closed.
+        let runtime = runtimeRoots(forExecutable: executable, home: home).filter { $0 != home + "/.local" }
+        return profile(home: home,
+                       readOnly: [workingDirectory] + extraReadable + runtime + [home + "/.local/share/claude"],
+                       readWrite: [home + "/.claude", home + "/.local/state/claude", home + "/Library/Caches/claude-cli-nodejs"],
+                       readFiles: [executable, home + "/Library/Keychains/login.keychain-db"],
+                       readWritePrefixes: [home + "/.claude.json"])
     }
 
     /// Returns `/usr/bin/sandbox-exec -p <profile> <executable> <arguments...>`.
