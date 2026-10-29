@@ -175,6 +175,7 @@ struct FloatingPanelView: View {
     private var toolbar: some View {
         HStack(spacing: 10) {
             if !isFullScreen { Color.clear.frame(width: WorkspaceChrome.trafficLightsWidth - 18, height: 1) }
+            GeometryReader { strip in
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .bottom, spacing: 4) {
@@ -205,12 +206,16 @@ struct FloatingPanelView: View {
                         .padding(.bottom, 3).padding(.leading, 2)
                         .id("new-tab-button")
                     }
-                    .frame(height: WorkspaceChrome.toolbarHeight, alignment: .bottom)
+                    .frame(minWidth: strip.size.width, minHeight: WorkspaceChrome.toolbarHeight,
+                           maxHeight: WorkspaceChrome.toolbarHeight, alignment: .bottomLeading)
+                    // Empty strip space moves the window and zooms it on double-click, like a title bar.
+                    .background(WindowDragArea())
                 }
                 .onChangeCompat(of: selectedID) { id in
                     if let id { proxy.scrollTo(id, anchor: .center) }
                     else { proxy.scrollTo("new-tab-button", anchor: .trailing) }
                 }
+            }
             }
             if let app = selectedApp, app.runtimeFolderPath != nil {
                 let repo = versionControl.state(for: app)
@@ -252,6 +257,7 @@ struct FloatingPanelView: View {
         }
         .buttonStyle(ChromeButtonStyle())
         .padding(.horizontal, 12).frame(height: WorkspaceChrome.toolbarHeight)
+        .background(WindowDragArea())
         .background(WorkspaceChrome.stripColor)
     }
 

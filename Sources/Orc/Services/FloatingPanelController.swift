@@ -96,7 +96,6 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         // Tabs live in the title bar row, like a browser: no empty bar above them.
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
-        panel.isMovableByWindowBackground = true
         panel.isReleasedWhenClosed = false
         panel.level = .normal
         panel.collectionBehavior = [.managed, .fullScreenPrimary]
@@ -126,4 +125,28 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 
     func windowDidEndLiveResize(_ notification: Notification) { windowDidResize(notification) }
     func windowDidExitFullScreen(_ notification: Notification) { windowDidResize(notification) }
+}
+
+/// Title-bar behaviour for the empty parts of the tab strip: drag moves the window, double-click follows the
+/// system setting (zoom by default). Only this view moves the window, so dragging a tab reorders it instead.
+struct WindowDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            if event.clickCount == 2 {
+                switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+                case "Minimize": window.miniaturize(nil)
+                case "None": break
+                default: window.zoom(nil)
+                }
+            } else {
+                window.performDrag(with: event)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) {}
 }
