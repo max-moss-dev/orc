@@ -3,7 +3,8 @@ import WebKit
 
 /// Keeps the mouse pointer steady inside mini app web views, for every app, whatever its CSS does.
 /// Pages that poll and rewrite the DOM under a resting pointer, or lift a card on :hover so its hit area
-/// moves, make the pointer flip between arrow and hand. This adds consistent pointer rules, breaks hover
+/// moves, or give text and icons inside a clickable area their own cursor, make the pointer flip between arrow, hand
+/// and text cursor. This adds consistent pointer rules (the whole clickable area is one target), breaks hover
 /// loops that need no mouse movement, and asks the host to refresh the pointer after DOM changes.
 enum WebPointerStabilizer {
     static let handlerName = "orcPointer"
@@ -16,7 +17,9 @@ enum WebPointerStabilizer {
         + ':where(button,input,select,textarea,[role="button"]):where(:disabled,[aria-disabled="true"]){cursor:default}'
         + ':where(input:not([type]),input[type="text"],input[type="search"],input[type="email"],input[type="url"],input[type="password"],input[type="number"],textarea){cursor:text}'
         + ':where(button,[role="button"],summary){-webkit-user-select:none;user-select:none}'
-        + ':where(button,[role="button"],a[href],summary) *{cursor:inherit}';
+        + ':where(button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary) *{cursor:inherit!important;pointer-events:none}'
+        + ':where(button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary) :is(button,a[href],input,select,textarea,summary){pointer-events:auto}'
+        + '[data-orc-pointer-root] *{cursor:inherit!important}';
       function addStyle() {
         var s = document.createElement('style');
         s.setAttribute('data-orc', 'pointer');
@@ -51,6 +54,15 @@ enum WebPointerStabilizer {
         while (h.length && now - h[0] > 1500) h.shift();
         if (h.length >= 6) { h.length = 0; settle(e.target); }
       }
+      // A clickable container whose text or icon children set another cursor makes the pointer flip over thin glyphs.
+      function promote(e) {
+        var t = e.target;
+        if (!(t instanceof Element) || getComputedStyle(t).cursor === 'pointer') return;
+        for (var n = t.parentElement, d = 0; n && d < 8; n = n.parentElement, d++) {
+          if (getComputedStyle(n).cursor === 'pointer') { n.setAttribute('data-orc-pointer-root', ''); return; }
+        }
+      }
+      document.addEventListener('mouseover', promote, true);
       document.addEventListener('mouseover', note, true);
       document.addEventListener('mouseout', note, true);
 

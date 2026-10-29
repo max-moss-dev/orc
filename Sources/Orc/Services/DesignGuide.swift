@@ -56,6 +56,7 @@ enum DesignGuide {
 
     Stable interaction (the web view's pointer flips between arrow and hand when this is ignored)
     - Never move, scale or resize the interactive element itself on :hover or :active (no translateY lift on a card or button): its hit area shifts and the pointer flickers. Show hover with background, border, shadow or brightness, or animate an inner decoration layer that has pointer-events: none.
+    - A clickable element is one target: set cursor: pointer on the whole element and never give its text or icons another cursor, so the pointer does not flip over thin glyphs.
     - When polling or refreshing data, update only what changed: keep existing DOM nodes in place, diff lists by id, set textContent only if the value differs. Do not rebuild a list or rewrite a button's label every tick under the pointer.
     - Check every querySelector result for null before using it. Show a runtime error with its real message; never blame the backend for a front-end exception.
 
