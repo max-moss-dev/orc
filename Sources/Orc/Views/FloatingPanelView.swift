@@ -185,7 +185,7 @@ struct FloatingPanelView: View {
                                 ForEach(pinnedEntries, id: \.tab.id) { entry in tabView(entry) }
                             }
                             .padding(.horizontal, 7).padding(.vertical, 5)
-                            .background(WorkspaceChrome.contentColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+                            .background(WorkspaceChrome.pinnedGroupColor, in: RoundedRectangle(cornerRadius: 14))
                             .padding(.bottom, 3).padding(.trailing, 4)
                         }
                         ForEach(openedApps.filter { !$0.tab.pinned }, id: \.tab.id) { entry in tabView(entry) }

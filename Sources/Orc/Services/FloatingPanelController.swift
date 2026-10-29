@@ -3,10 +3,17 @@ import SwiftUI
 
 enum WorkspaceChrome {
     static let toolbarHeight: CGFloat = 44
-    static let contentColor = Color(nsColor: .textBackgroundColor)
-    static let stripColor = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.085, alpha: 1) : NSColor(white: 0.84, alpha: 1)
-    })
+    static let contentColor = dynamic(dark: 0.106, light: 1)
+    static let stripColor = dynamic(dark: 0.141, light: 0.88)
+    static let pinnedGroupColor = dynamic(dark: 0.227, light: 0.95)
+
+    private static func dynamic(dark: CGFloat, light: CGFloat) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let value = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: value, green: value, blue: value, alpha: 1)
+        })
+    }
+
     /// Room the window buttons take at the left of the tab row.
     static let trafficLightsWidth: CGFloat = 78
 }
