@@ -411,6 +411,11 @@ private struct WorkspaceTab: View {
             Group {
                 if let app { AppGlyph(app: app, size: 28, iconScale: 0.46, tile: false) } else { Image(systemName: "square.grid.2x2").frame(width: 28, height: 28) }
             }
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 9).fill(AppTint.color(for: app?.runtimeID ?? app?.name ?? "").opacity(0.2))
+                }
+            }
             .overlay {
                 // The border hugs the icon tile itself.
                 RoundedRectangle(cornerRadius: 9)
