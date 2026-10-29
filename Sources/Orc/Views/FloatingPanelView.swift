@@ -409,7 +409,7 @@ private struct WorkspaceTab: View {
     private var pinnedBody: some View {
         Button(action: select) {
             Group {
-                if let app { AppGlyph(app: app, size: 28) } else { Image(systemName: "square.grid.2x2").frame(width: 28, height: 28) }
+                if let app { AppGlyph(app: app, size: 28, iconScale: 0.34) } else { Image(systemName: "square.grid.2x2").frame(width: 28, height: 28) }
             }
             .overlay {
                 // The border hugs the icon tile itself.
@@ -525,10 +525,11 @@ enum AppTint {
 private struct AppGlyph: View {
     let app: MiniAppDefinition
     let size: CGFloat
+    var iconScale: CGFloat = 0.43
     private var tint: Color { AppTint.color(for: app.runtimeID ?? app.name) }
     var body: some View {
         Image(systemName: app.icon.isEmpty ? "square.stack.3d.up" : app.icon)
-            .font(.system(size: size * 0.43, weight: .medium))
+            .font(.system(size: size * iconScale, weight: .medium))
             .foregroundStyle(tint).frame(width: size, height: size)
             .background(tint.opacity(0.17), in: RoundedRectangle(cornerRadius: size * 0.27))
     }
