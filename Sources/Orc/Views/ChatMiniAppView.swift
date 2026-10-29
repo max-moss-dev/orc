@@ -172,13 +172,11 @@ struct ChatMiniAppView: View {
             ForEach(Array(chat.queuedMessages.enumerated()), id: \.offset) { _, text in
                 Label(text, systemImage: "clock").font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
             }
-            if miniApp != nil {
-                HStack { modelMenu; Spacer(minLength: 0) }
-            }
             HStack(spacing: 10) {
                 Button(action: attachFiles) {
                     Image(systemName: "plus").font(.system(size: 16, weight: .regular))
                 }.help("Attach files or images")
+                if miniApp != nil { modelMenu.layoutPriority(-1) }
                 Spacer(minLength: 4)
                 if miniApp == nil { modelMenu }
                 Button {
