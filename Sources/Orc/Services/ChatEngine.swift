@@ -66,13 +66,18 @@ extension WorkerKind {
         }
     }
 
+    /// Codex's own list of models, kept current by the CLI.
+    static var codexModelsCache: Data? {
+        let home = ProcessInfo.processInfo.environment["CODEX_HOME"]
+            .map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+        return try? Data(contentsOf: home.appendingPathComponent("models_cache.json"))
+    }
+
     var chatModels: [ChatModelOption] {
         switch self {
         case .codex:
-            let home = ProcessInfo.processInfo.environment["CODEX_HOME"]
-                .map { URL(fileURLWithPath: $0) }
-                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
-            return Self.codexModelOptions(cache: try? Data(contentsOf: home.appendingPathComponent("models_cache.json")))
+            return Self.codexModelOptions(cache: Self.codexModelsCache)
         case .claude:
             return [ChatModelOption(id: "sonnet", name: "Sonnet"), ChatModelOption(id: "opus", name: "Opus"), ChatModelOption(id: "haiku", name: "Haiku")]
         }
@@ -96,6 +101,26 @@ extension WorkerKind {
             return ChatModelOption(id: slug, name: name, efforts: efforts)
         }
         return options.isEmpty ? fallback : options
+    }
+
+    /// The cheapest, fastest listed Codex model, judged from Codex's own `models_cache.json`: descriptions that say
+    /// fast, affordable or efficient first, then names like mini, nano, lite or luna; newer (lower priority number) wins a tie.
+    static func smallestCodexModel(cache: Data?) -> String? {
+        guard let cache, let root = try? JSONSerialization.jsonObject(with: cache) as? [String: Any],
+              let models = root["models"] as? [[String: Any]] else { return nil }
+        func rank(_ entry: [String: Any]) -> Int? {
+            let text = (entry["description"] as? String ?? "").lowercased()
+            let slug = (entry["slug"] as? String ?? "").lowercased()
+            if text.contains("fast and affordable") { return 0 }
+            if text.contains("affordable") || text.contains("fast and efficient") || text.contains("efficient") { return 1 }
+            if ["mini", "nano", "lite", "luna", "flash"].contains(where: { slug.contains($0) }) { return 2 }
+            return nil
+        }
+        return models
+            .filter { $0["visibility"] as? String == "list" && $0["slug"] is String }
+            .compactMap { entry in rank(entry).map { (entry, $0) } }
+            .min { ($0.1, $0.0["priority"] as? Int ?? .max) < ($1.1, $1.0["priority"] as? Int ?? .max) }
+            .flatMap { $0.0["slug"] as? String }
     }
 
     /// A conversation's stored model when this engine offers it, otherwise the engine's default (a Codex id never reaches Claude).

@@ -112,3 +112,36 @@ import Testing
         #expect(CommitMessageEngine.model(for: .codex, chosen: nil).effort == "low")
     }
 }
+
+
+@Suite struct SmallestModelTests {
+    private let cache = Data("""
+    {"models":[
+      {"slug":"gpt-6.1-sol","visibility":"list","priority":1,"description":"Latest workhorse model for coding and everyday work."},
+      {"slug":"gpt-reserve","visibility":"hide","priority":4,"description":"Fast and affordable agentic coding model."},
+      {"slug":"gpt-5.6-luna","visibility":"list","priority":9,"description":"Older fast and efficient model."},
+      {"slug":"gpt-6-luna","visibility":"list","priority":5,"description":"Fast and affordable model for easier tasks."}
+    ]}
+    """.utf8)
+
+    @Test func picksTheNewestListedFastAndAffordableModel() {
+        #expect(WorkerKind.smallestCodexModel(cache: cache) == "gpt-6-luna")
+    }
+
+    @Test func noCacheOrNoSmallModelMeansNil() {
+        #expect(WorkerKind.smallestCodexModel(cache: nil) == nil)
+        let only = Data(#"{"models":[{"slug":"gpt-6.1-sol","visibility":"list","priority":1,"description":"Workhorse."}]}"#.utf8)
+        #expect(WorkerKind.smallestCodexModel(cache: only) == nil)
+    }
+
+    @Test func commitMessagesUseTheSmallestModelOfEachEngine() {
+        #expect(CommitMessageEngine.model(for: .codex, chosen: "gpt-6.1-sol", codexCache: cache).id == "gpt-6-luna")
+        #expect(CommitMessageEngine.model(for: .claude, chosen: "opus", codexCache: cache).id == "haiku")
+    }
+
+    @Test func promptAsksForRealChangesNotFileNames() {
+        let prompt = CommitMessageGenerator.prompt(stat: "", diff: "", recentSubjects: [])
+        #expect(prompt.contains("not which files were edited"))
+        #expect(prompt.contains("Logic:"))
+    }
+}
