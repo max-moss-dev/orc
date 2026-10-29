@@ -5,7 +5,7 @@ enum WorkspaceChrome {
     static let toolbarHeight: CGFloat = 44
     static let contentColor = Color(nsColor: .textBackgroundColor)
     static let stripColor = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.17, alpha: 1) : NSColor(white: 0.89, alpha: 1)
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.085, alpha: 1) : NSColor(white: 0.84, alpha: 1)
     })
     /// Room the window buttons take at the left of the tab row.
     static let trafficLightsWidth: CGFloat = 78
@@ -96,6 +96,9 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         // Tabs live in the title bar row, like a browser: no empty bar above them.
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
+        // The content reaches under the title bar, where AppKit would move the window on any press and steal tab drags.
+        // The window is moved only by `WindowDragArea`, the empty part of the tab strip.
+        panel.isMovable = false
         panel.isReleasedWhenClosed = false
         panel.level = .normal
         panel.collectionBehavior = [.managed, .fullScreenPrimary]
@@ -128,23 +131,36 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
 }
 
 /// Title-bar behaviour for the empty parts of the tab strip: drag moves the window, double-click follows the
-/// system setting (zoom by default). Only this view moves the window, so dragging a tab reorders it instead.
+/// system setting (zoom by default). The window itself is not movable, so dragging a tab reorders it instead.
 struct WindowDragArea: NSViewRepresentable {
     final class DragView: NSView {
+        private var grab: NSPoint?
+
         override var mouseDownCanMoveWindow: Bool { false }
 
         override func mouseDown(with event: NSEvent) {
             guard let window else { return }
             if event.clickCount == 2 {
+                grab = nil
                 switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
                 case "Minimize": window.miniaturize(nil)
                 case "None": break
                 default: window.zoom(nil)
                 }
             } else {
-                window.performDrag(with: event)
+                // Where the pointer holds the window, relative to its origin.
+                let mouse = NSEvent.mouseLocation
+                grab = NSPoint(x: mouse.x - window.frame.origin.x, y: mouse.y - window.frame.origin.y)
             }
         }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let window, let grab, !window.styleMask.contains(.fullScreen) else { return }
+            let mouse = NSEvent.mouseLocation
+            window.setFrameOrigin(NSPoint(x: mouse.x - grab.x, y: mouse.y - grab.y))
+        }
+
+        override func mouseUp(with event: NSEvent) { grab = nil }
     }
 
     func makeNSView(context: Context) -> DragView { DragView() }
