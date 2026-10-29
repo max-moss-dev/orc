@@ -181,10 +181,9 @@ struct ChatMiniAppView: View {
                 .padding(.vertical, max(0, (32 - inputHeight) / 2))
                 if hasContent {
                     Button { send() } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 14, weight: .medium)).foregroundStyle(.white)
+                        Image(systemName: "return")
+                            .font(.system(size: 14, weight: .medium)).foregroundStyle(.primary)
                             .frame(width: 28, height: 28)
-                            .background(Color(red: 0.16, green: 0.39, blue: 0.77), in: Circle())
                     }
                     .help(chat.running ? "Queue message" : "Send message")
                 } else if chat.running {
