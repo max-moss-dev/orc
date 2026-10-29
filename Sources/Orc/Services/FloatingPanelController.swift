@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum WorkspaceChrome {
-    static let toolbarHeight: CGFloat = 38
+    static let toolbarHeight: CGFloat = 44
     static let contentColor = Color(nsColor: .textBackgroundColor)
     static let stripColor = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.17, alpha: 1) : NSColor(white: 0.89, alpha: 1)

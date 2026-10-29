@@ -183,7 +183,7 @@ struct FloatingPanelView: View {
                             }
                             .padding(.horizontal, 3).padding(.vertical, 4)
                             .background(WorkspaceChrome.contentColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 13))
-                            .padding(.bottom, 2).padding(.trailing, 4)
+                            .padding(.bottom, 5).padding(.trailing, 4)
                         }
                         ForEach(openedApps.filter { !$0.tab.pinned }, id: \.tab.id) { entry in tabView(entry) }
                         if launcherOpen {
@@ -200,7 +200,7 @@ struct FloatingPanelView: View {
                         .help("New launcher tab · ⌘T")
                         .accessibilityLabel("New launcher tab")
                         .keyboardShortcut("t", modifiers: .command)
-                        .padding(.bottom, 3).padding(.leading, 2)
+                        .padding(.bottom, 6).padding(.leading, 2)
                         .id("new-tab-button")
                     }
                     .frame(height: WorkspaceChrome.toolbarHeight, alignment: .bottom)
@@ -409,9 +409,9 @@ private struct WorkspaceTab: View {
     private var pinnedBody: some View {
         Button(action: select) {
             Group {
-                if let app { AppGlyph(app: app, size: 22) } else { Image(systemName: "square.grid.2x2") }
+                if let app { AppGlyph(app: app, size: 24) } else { Image(systemName: "square.grid.2x2") }
             }
-            .frame(width: 30, height: 26)
+            .frame(width: 34, height: 30)
             .background(Color.primary.opacity(selected ? 0.14 : hovering ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 10))
             .overlay {
                 if selected {
@@ -511,7 +511,10 @@ private struct AppGlyph: View {
     let size: CGFloat
     private var tint: Color {
         switch app.kind {
-        default: Color.primary.opacity(0.88)
+        default: Color(nsColor: NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    ? NSColor(red: 0.66, green: 0.72, blue: 0.80, alpha: 1) : NSColor(red: 0.27, green: 0.32, blue: 0.41, alpha: 1)
+            })
         }
     }
     var body: some View {
