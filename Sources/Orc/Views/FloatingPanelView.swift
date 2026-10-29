@@ -521,8 +521,8 @@ private struct OptionsRowLabel: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: icon).font(.system(size: 13)).frame(width: 18)
-                .foregroundStyle(destructive ? Color.red : Color.secondary)
-            Text(title).font(.system(size: 13)).foregroundStyle(destructive ? Color.red : Color.primary)
+                .foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : Color.secondary)
+            Text(title).font(.system(size: 13)).foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : Color.primary)
             Spacer(minLength: 0)
         }
     }
@@ -574,7 +574,7 @@ private struct WorkspaceTab: View {
     private var pinnedBody: some View {
         Button(action: select) {
             Group {
-                if let app { AppGlyph(app: app, size: 26, iconScale: 0.5, tile: false) } else { Image(systemName: "square.grid.2x2").frame(width: 26, height: 26) }
+                if let app { AppGlyph(app: app, size: 26, iconScale: 0.44, tile: false) } else { Image(systemName: "square.grid.2x2").frame(width: 26, height: 26) }
             }
             .background {
                 if selected {

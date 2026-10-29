@@ -7,6 +7,11 @@ enum WorkspaceChrome {
     static let stripColor = dynamic(dark: 0.141, light: 0.88)
     static let pinnedGroupColor = dynamic(dark: 0.227, light: 0.95)
     static let menuColor = dynamic(dark: 0.19, light: 0.98)
+    /// A warm red for destructive menu items.
+    static let destructiveColor = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.96, green: 0.45, blue: 0.33, alpha: 1) : NSColor(srgbRed: 0.80, green: 0.27, blue: 0.16, alpha: 1)
+    })
 
     private static func dynamic(dark: CGFloat, light: CGFloat) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
