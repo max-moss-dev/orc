@@ -345,6 +345,14 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func setAICommitMessages(_ enabled: Bool) {
+        var updated = settings
+        updated.aiCommitMessages = enabled
+        if updated != settings {
+            settings = updated
+        }
+    }
+
     func clearChat() {
         chatReplySessions.values.forEach { $0.terminate() }
         chatReplySessions.removeAll()

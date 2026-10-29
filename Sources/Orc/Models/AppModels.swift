@@ -612,6 +612,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     var taskModel: String?
     var taskProvider: String?
     var miniApps: [MiniAppDefinition]?
+    /// Nil means on: an empty commit message is written by the Chat engine.
+    var aiCommitMessages: Bool?
 
     static var defaultCodexPath: String { CLILocator.find("codex") ?? "codex" }
     static var defaultClaudePath: String { CLILocator.find("claude") ?? "claude" }
@@ -646,7 +648,8 @@ struct AppSettings: Codable, Equatable, Sendable {
         chatProvider: "OpenAI",
         taskModel: defaultTaskModel,
         taskProvider: "OpenAI",
-        miniApps: []
+        miniApps: [],
+        aiCommitMessages: true
     )
 
     var normalized: AppSettings {

@@ -19,7 +19,7 @@ Missing apps are re-created by the owner as normal git-backed mini apps through 
 Command Line Tools only (no Xcode). The macOS 27 SDK lacks SwiftUIMacros, so everything uses `MacOSX26.5.sdk`.
 
 - Build + bundle: `./script/build_and_run.sh --bundle` (modes: run, --bundle, --debug, --logs, --verify). Bare `swift build` fails.
-- Tests: `./script/test.sh` (Swift Testing, 40 tests; it adds the framework search paths CLT needs). No XCTest on this Mac.
+- Tests: `./script/test.sh` (Swift Testing, 81 tests; it adds the framework search paths CLT needs). No XCTest on this Mac.
 - Deployment target macOS 13 (an Intel Mac runs Ventura). macOS 14-only SwiftUI APIs go through `Views/OSCompat.swift`.
 - `swift-tools-version` is 5.9 (Xcode 15.2 on Ventura). Not verified with a real Swift 5.9 toolchain.
 - Before relaunching Orc: stop it (`pkill -x Orc`), then `./script/build_and_run.sh run`. Its data is real, see below.
@@ -30,6 +30,8 @@ Command Line Tools only (no Xcode). The macOS 27 SDK lacks SwiftUIMacros, so eve
 - `Stores/ChatStore.swift`: chat conversations, runs the chosen engine (`AppSettings.chatWorker`, per-engine models, command line, login check and errors in `Services/ChatEngine.swift`; Claude's stream-json parser in `ClaudeStreamParser.swift`) via `Services/ChatReplySession.swift`, handles the `orc-miniapp` and `orc-git` blocks in replies.
 - `Stores/PersistenceStore.swift`: `state.json` with `.bak`, unreadable files moved aside, `schemaVersion`.
 - `Services/AppVersionControl.swift`: per-app git (commit, push, pull, remote update checks); `SecretScanner.swift` blocks commits/pushes with secrets.
+  Empty commit message: `Services/CommitMessageGenerator.swift` (prompt, truncation, sanitizer, plus `CommitMessageEngine`, the one-shot sandboxed engine call via `ChatReplySession(plainPrompt:)`); fallback is `AppVersionControlView.suggestedMessage`. Toggle in Settings (`aiCommitMessages`).
+  Discard / undo: `discard`, `undoDiscard` use `git stash push -u -m "Orc discarded changes <ISO>"`; restore finds the newest such stash by message and refuses when a stashed file changed again. Stashes older than 30 days are pruned on refresh.
 - `Services/MiniAppBackendService.swift` + `AppSandbox.swift`: backends (node/python3/bun/deno) run under `sandbox-exec`.
 - `Services/AppTrash.swift`: Orc's own trash (Settings → Trash), 30 days.
 - `Services/Delivery/*`: LAN server that serves mini apps to phones (pairing, WebSocket). Spec in `docs/delivery.md`. No UI at the moment.
@@ -55,6 +57,7 @@ Backups made during the session are in `~/orc-backup-2026-10-27/` (state.json, o
 - Codex tasks default to `workspace-write`; chat replies run `codex exec --sandbox read-only` **inside `sandbox-exec`**
   (reads limited to the app folder, `~/.codex`, runtime install; writes only `~/.codex` and temp). Fail closed if `sandbox-exec` is missing.
   Claude chat replies run `claude -p` (tools Read/Glob/Grep only, `dontAsk`, `--safe-mode`, prompt on stdin) inside `AppSandbox.claudeChatProfile`.
+- The AI commit message sends the staged diff (about 12k characters, binary/lockfile bodies omitted) to the selected Chat engine, only after the secret scan passed. Off in Settings.
 - Backends: read the app folder (read-only), read/write `Data/<slug>`, network allowed, rest of HOME denied. User approves each backend fingerprint.
 - In an app conversation, `orc-git` can only act on that app. `installChatMiniApp` refuses other apps and unsafe paths.
 - Not encrypting data at rest (FileVault + user permissions are the boundary). Known gaps: file existence in HOME can leak through `stat`;

@@ -41,6 +41,13 @@ struct SettingsView: View {
                             Text("The token is kept in a file only you can read and is never written into a repository.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
+                        Divider()
+                        Toggle("Write commit messages with AI", isOn: Binding(
+                            get: { store.settings.aiCommitMessages ?? true },
+                            set: { store.setAICommitMessages($0) }
+                        ))
+                        Text("When you commit with an empty message, the staged changes are sent to the selected Chat engine to write it, after the secret scan passed.")
+                            .font(.caption).foregroundStyle(.secondary)
                         if let error = github.error { Text(error).font(.caption).foregroundStyle(.red) }
                     }.padding(8)
                 }

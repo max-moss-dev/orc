@@ -20,12 +20,19 @@ struct AppVersionControlView: View {
                         Text("\(app.name) · \(state.versionLabel)").font(.headline)
                     }
                     Spacer()
-                    if state.busy { ProgressView().controlSize(.small) }
+                    if state.busy {
+                        if state.writingMessage { Text("Writing commit message…").font(.caption).foregroundStyle(.secondary) }
+                        ProgressView().controlSize(.small)
+                    }
                 }
                 if let error = state.error {
                     Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 }
+                if let notice = state.notice {
+                    Text(notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
                 changes
+                discarded
                 Divider()
                 remote
                 Divider()
@@ -38,24 +45,67 @@ struct AppVersionControlView: View {
 
     private var changes: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(state.hasChanges ? "Uncommitted changes (\(state.changes.count))" : "No uncommitted changes")
-                .font(.subheadline.weight(.medium))
+            HStack {
+                Text(state.hasChanges ? "Uncommitted changes (\(state.changes.count))" : "No uncommitted changes")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                if state.hasChanges {
+                    Button("Discard all…") { confirmDiscard(state.changes, all: true) }
+                        .buttonStyle(.link).font(.caption).disabled(state.busy)
+                }
+            }
             ForEach(state.changes.prefix(12)) { change in
                 HStack(spacing: 8) {
                     Text(change.status).font(.caption2).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
                     Text(change.path).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Button { confirmDiscard([change], all: false) } label: { Image(systemName: "arrow.uturn.backward") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Discard this change…").disabled(state.busy)
                 }
+                .contextMenu { Button("Discard this change…") { confirmDiscard([change], all: false) }.disabled(state.busy) }
             }
             if state.changes.count > 12 { Text("…and \(state.changes.count - 12) more").font(.caption).foregroundStyle(.secondary) }
             if state.hasChanges {
                 TextField("Describe the change", text: $message, axis: .vertical).lineLimit(1...3).textFieldStyle(.roundedBorder)
-                Button("Commit as new version") {
-                    let text = message.isEmpty ? Self.suggestedMessage(state.changes) : message
-                    Task { await control.commit(app, message: text); message = "" }
+                Button(state.writingMessage ? "Writing commit message…" : "Commit as new version") {
+                    Task { await control.saveVersion(app, message: message); message = "" }
                 }.disabled(state.busy)
-                Text("Leave empty to use: \(Self.suggestedMessage(state.changes))").font(.caption2).foregroundStyle(.secondary)
+                Text(emptyMessageHint).font(.caption2).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var emptyMessageHint: String {
+        AppStore.shared.settings.aiCommitMessages ?? true
+            ? "Leave empty and AI writes the message."
+            : "Leave empty to use: \(Self.suggestedMessage(state.changes))"
+    }
+
+    @ViewBuilder private var discarded: some View {
+        if state.discardedCount > 0 {
+            HStack {
+                Text("\(state.discardedCount) discarded change set\(state.discardedCount == 1 ? "" : "s") saved for 30 days")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Restore newest") { Task { await control.undoDiscard(app) } }
+                    .buttonStyle(.link).font(.caption).disabled(state.busy)
+            }
+        }
+    }
+
+    private func confirmDiscard(_ discarded: [AppFileChange], all: Bool) {
+        guard !state.busy, let first = discarded.first else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = all ? "Discard all \(discarded.count) uncommitted change\(discarded.count == 1 ? "" : "s")?"
+            : "Discard the changes to \(first.path)?"
+        let listed = discarded.prefix(8).map { "\($0.status) \($0.path)" }.joined(separator: "\n")
+            + (discarded.count > 8 ? "\n…and \(discarded.count - 8) more" : "")
+        alert.informativeText = "\(listed)\n\nThe files go back to the last saved version (\(state.versionLabel)); new files are removed from the app folder. Orc keeps a copy for 30 days, and you can restore it with Undo."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Discard")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        Task { await control.discard(app, path: all ? nil : first.path) }
     }
 
     static func suggestedMessage(_ changes: [AppFileChange]) -> String {
@@ -130,25 +180,30 @@ struct AppVersionBanner: View {
         if state.updateAvailable {
             banner(icon: "arrow.down.circle.fill", tint: .blue,
                    text: "New version available" + (state.latestRemoteSubject.map { " · \($0)" } ?? ""),
-                   action: state.hasChanges ? "Review" : "Update") {
+                   action: state.hasChanges ? "Review" : "Update", disabled: false) {
                 if state.hasChanges { showDetails = true } else { Task { await control.pull(app) } }
             }
         } else if state.hasChanges {
             banner(icon: "square.and.pencil", tint: .orange,
                    text: "\(state.changes.count) changed file\(state.changes.count == 1 ? "" : "s") not saved as a version",
-                   action: "Commit") {
-                Task { await control.commit(app, message: AppVersionControlView.suggestedMessage(state.changes)) }
+                   action: state.writingMessage ? "Writing…" : "Commit", disabled: state.busy) {
+                Task { await control.saveVersion(app, message: "") }
+            }
+        } else if state.recentDiscard {
+            banner(icon: "arrow.uturn.backward.circle.fill", tint: .secondary,
+                   text: "Changes discarded. Orc kept a copy.", action: "Undo discard", disabled: state.busy) {
+                Task { await control.undoDiscard(app) }
             }
         }
     }
 
-    private func banner(icon: String, tint: Color, text: String, action: String, perform: @escaping () -> Void) -> some View {
+    private func banner(icon: String, tint: Color, text: String, action: String, disabled: Bool, perform: @escaping () -> Void) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon).foregroundStyle(tint)
             Text(text).font(.system(size: 12)).lineLimit(1)
             Spacer(minLength: 8)
             Button("Details") { showDetails = true }.buttonStyle(.plain).foregroundStyle(.secondary).font(.system(size: 12))
-            Button(action, action: perform).buttonStyle(.borderedProminent).controlSize(.small)
+            Button(action, action: perform).buttonStyle(.borderedProminent).controlSize(.small).disabled(disabled)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(.regularMaterial)

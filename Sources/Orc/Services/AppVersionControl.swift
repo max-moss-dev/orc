@@ -26,7 +26,14 @@ struct AppRepoState: Equatable {
     var behind = 0
     var latestRemoteSubject: String?
     var busy = false
+    var writingMessage = false
     var error: String?
+    /// Something worth saying that did not stop the action, such as the AI message falling back to the default.
+    var notice: String?
+    /// Orc's discard stashes still held in the repository.
+    var discardedCount = 0
+    /// Set when changes were just discarded in this session, so the banner can offer to undo it.
+    var recentDiscard = false
     var lastChecked: Date?
 
     var versionLabel: String { versions.first.map { "v\($0.number)" } ?? "v0" }
@@ -156,7 +163,9 @@ final class AppVersionControl: ObservableObject {
                 try Self.ensureRepository(folder)
                 var state = AppRepoState()
                 state.branch = (try? Self.git(["rev-parse", "--abbrev-ref", "HEAD"], in: folder)) ?? "main"
-                state.changes = Self.parseStatus(try Self.git(["status", "--porcelain", "-uall"], in: folder))
+                state.changes = Self.parseStatus(try Self.git(["status", "--porcelain", "-z", "--no-renames", "-uall"], in: folder, trimmed: false))
+                Self.pruneDiscardStashes(in: folder, now: Date())
+                state.discardedCount = Self.discardStashes(in: folder).count
                 state.remoteURL = try? Self.git(["remote", "get-url", "origin"], in: folder)
                 if state.remoteURL != nil {
                     if fetchRemote { _ = try? Self.git(["fetch", "origin"], in: folder, token: token) }
@@ -173,10 +182,13 @@ final class AppVersionControl: ObservableObject {
         update(app.id) { state in
             switch snapshot {
             case .success(let fresh):
-                let (busy, error) = (state.busy, state.error)
+                let kept = state
                 state = fresh
-                state.busy = busy
-                state.error = error
+                state.busy = kept.busy
+                state.writingMessage = kept.writingMessage
+                state.error = kept.error
+                state.notice = kept.notice
+                state.recentDiscard = kept.recentDiscard && fresh.discardedCount > 0
                 state.lastChecked = Date()
             case .failure(let error):
                 state.error = error.localizedDescription
@@ -196,11 +208,68 @@ final class AppVersionControl: ObservableObject {
 
     // MARK: Actions
 
+    /// Commits with the typed message. When it is empty the Chat engine writes one (if enabled in Settings), else a default one is used.
+    func saveVersion(_ app: MiniAppDefinition, message typed: String) async {
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.isEmpty else { return await commit(app, message: text) }
+        let fallback = AppVersionControlView.suggestedMessage(state(for: app).changes)
+        guard AppStore.shared.settings.aiCommitMessages ?? true, let path = app.runtimeFolderPath else {
+            return await commit(app, message: fallback)
+        }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        let settings = AppStore.shared.settings
+        update(app.id) { $0.busy = true; $0.writingMessage = true; $0.error = nil; $0.notice = nil }
+        let staged = await Task.detached { () -> Result<StagedChanges, Error> in
+            Result { try Self.stagedChanges(in: folder) }
+        }.value
+        var message = fallback
+        var notice: String?
+        switch staged {
+        case .failure(let error):
+            update(app.id) { $0.busy = false; $0.writingMessage = false; $0.error = error.localizedDescription }
+            return
+        case .success(let changes):
+            do {
+                message = try await CommitMessageGenerator.generate(stat: changes.stat, diff: changes.diff, recentSubjects: changes.subjects) {
+                    try await CommitMessageEngine.complete(prompt: $0, folder: folder, settings: settings)
+                }
+            } catch {
+                let engine = WorkerKind.chatEngine(chosen: settings.chatWorker) { $0.chatExecutable != nil }
+                notice = "\(engine.chatName) could not write the commit message (\(error.localizedDescription)). Used \"\(fallback)\"."
+            }
+        }
+        update(app.id) { $0.writingMessage = false }
+        await commit(app, message: message)
+        update(app.id) { $0.notice = notice }
+    }
+
     func commit(_ app: MiniAppDefinition, message: String) async {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        await perform(app, success: nil) { folder, _ in
+        await perform(app, success: { [weak self] in self?.update(app.id) { $0.recentDiscard = false } }) { folder, _ in
             guard !text.isEmpty else { throw GitFailure(message: "Write a short description of the change.") }
             try Self.commitScanned(in: folder, message: text)
+        }
+    }
+
+    /// Moves the changes (all, or one file) into a stash so nothing is lost, then reloads the app.
+    func discard(_ app: MiniAppDefinition, path: String? = nil) async {
+        guard !state(for: app).busy else { return }
+        await perform(app, success: { [weak self] in
+            self?.update(app.id) { $0.recentDiscard = true }
+            self?.reload?()
+        }) { folder, _ in
+            try Self.discardChanges(in: folder, paths: path.map { [$0] })
+        }
+    }
+
+    /// Brings back the newest discarded changes. A conflict or a changed file keeps the stash and reports why.
+    func undoDiscard(_ app: MiniAppDefinition) async {
+        guard !state(for: app).busy else { return }
+        await perform(app, success: { [weak self] in
+            self?.update(app.id) { $0.recentDiscard = false }
+            self?.reload?()
+        }) { folder, _ in
+            try Self.restoreNewestDiscard(in: folder)
         }
     }
 
@@ -254,7 +323,7 @@ final class AppVersionControl: ObservableObject {
         guard let path = app.runtimeFolderPath else { return }
         let folder = URL(fileURLWithPath: path, isDirectory: true)
         let token = GitHubAccountService.shared.token
-        update(app.id) { $0.busy = true; $0.error = nil }
+        update(app.id) { $0.busy = true; $0.error = nil; $0.notice = nil }
         let failure = await Task.detached { () -> String? in
             do { try work(folder, token); return nil }
             catch { return error.localizedDescription }
@@ -268,6 +337,28 @@ final class AppVersionControl: ObservableObject {
 
     /// Stages everything and commits, unless the staged diff looks like it contains secrets. Then nothing stays staged.
     nonisolated static func commitScanned(in folder: URL, message: String) throws {
+        try stageAndScan(in: folder)
+        _ = try git(identityArguments(in: folder) + ["commit", "-m", message], in: folder)
+    }
+
+    struct StagedChanges {
+        let stat: String
+        let diff: String
+        let subjects: [String]
+    }
+
+    /// What the commit message writer sees: the staged changes, only after the secret scan passed.
+    nonisolated static func stagedChanges(in folder: URL) throws -> StagedChanges {
+        try stageAndScan(in: folder)
+        let options = ["-c", "core.quotepath=false", "diff", "--cached", "--no-color", "--no-renames"]
+        return StagedChanges(
+            stat: try git(options + ["--stat", "--stat-width=120"], in: folder),
+            diff: try git(options + ["--no-ext-diff", "-U1"], in: folder),
+            subjects: ((try? git(["log", "-5", "--format=%s"], in: folder)) ?? "").split(separator: "\n").map(String.init)
+        )
+    }
+
+    nonisolated private static func stageAndScan(in folder: URL) throws {
         _ = try git(["add", "-A"], in: folder)
         let diff = try git(["-c", "core.quotepath=false", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-renames", "-U0"], in: folder)
         let findings = SecretScanner.scan(diff: diff)
@@ -275,7 +366,69 @@ final class AppVersionControl: ObservableObject {
             _ = try? git(["reset", "-q"], in: folder)
             throw GitFailure(message: SecretScanner.message(for: findings, action: "commit"))
         }
-        _ = try git(identityArguments(in: folder) + ["commit", "-m", message], in: folder)
+    }
+
+    // MARK: Discard and undo
+
+    nonisolated static let discardMarker = "Orc discarded changes"
+    nonisolated static let discardRetention: TimeInterval = 30 * 24 * 3600
+
+    struct DiscardStash: Equatable {
+        let ref: String
+        let message: String
+        let date: Date?
+    }
+
+    /// Stashes the changes (untracked files included) under a message Orc can find again. `paths` limits it to those files.
+    nonisolated static func discardChanges(in folder: URL, paths: [String]?, now: Date = Date()) throws {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let before = try? git(["rev-parse", "-q", "--verify", "refs/stash"], in: folder)
+        var arguments = identityArguments(in: folder) + ["stash", "push", "-u", "-m", "\(discardMarker) \(formatter.string(from: now))"]
+        // Literal pathspecs keep names like "new [1].txt" from being read as globs; with no pathspec they would hide untracked files.
+        if let paths { arguments = ["--literal-pathspecs"] + arguments + ["--"] + paths }
+        _ = try git(arguments, in: folder)
+        guard (try? git(["rev-parse", "-q", "--verify", "refs/stash"], in: folder)) != before else {
+            throw GitFailure(message: "There was nothing to discard.")
+        }
+    }
+
+    /// Orc's discard stashes, newest first.
+    nonisolated static func discardStashes(in folder: URL) -> [DiscardStash] {
+        guard let list = try? git(["stash", "list", "--format=%gd%x1f%gs%x1f%cI"], in: folder) else { return [] }
+        let formatter = ISO8601DateFormatter()
+        return list.split(separator: "\n").compactMap { line in
+            let fields = line.components(separatedBy: "\u{1f}")
+            guard fields.count == 3, fields[1].contains(discardMarker) else { return nil }
+            return DiscardStash(ref: fields[0], message: fields[1], date: formatter.date(from: fields[2]))
+        }
+    }
+
+    /// Drops Orc discard stashes older than 30 days (highest index first, so the other refs stay valid).
+    nonisolated static func pruneDiscardStashes(in folder: URL, now: Date) {
+        for stash in discardStashes(in: folder).reversed() where stash.date.map({ now.timeIntervalSince($0) > discardRetention }) ?? false {
+            _ = try? git(["stash", "drop", "-q", stash.ref], in: folder)
+        }
+    }
+
+    /// Pops the newest Orc discard stash. It refuses when a file in it changed since, and keeps the stash when the pop fails.
+    nonisolated static func restoreNewestDiscard(in folder: URL) throws {
+        guard let stash = discardStashes(in: folder).first else {
+            throw GitFailure(message: "There are no discarded changes to restore.")
+        }
+        let stashed = try git(["-c", "core.quotepath=false", "stash", "show", "--include-untracked", "--name-only", "-z", stash.ref], in: folder, trimmed: false)
+            .split(separator: "\0").map(String.init)
+        let current = Set(parseStatus(try git(["status", "--porcelain", "-z", "--no-renames", "-uall"], in: folder, trimmed: false)).map(\.path))
+        let changed = stashed.filter(current.contains)
+        guard changed.isEmpty else {
+            throw GitFailure(message: "Cannot restore: \(changed.prefix(3).joined(separator: ", "))\(changed.count > 3 ? " and \(changed.count - 3) more" : "") changed since you discarded it. The discarded changes are kept in the stash (\(stash.ref)).")
+        }
+        do {
+            _ = try git(identityArguments(in: folder) + ["stash", "pop", "--quiet", stash.ref], in: folder)
+        } catch {
+            let kept = discardStashes(in: folder).contains { $0.message == stash.message }
+            throw GitFailure(message: "Could not restore the discarded changes: \(error.localizedDescription)" + (kept ? " They are kept in the stash (\(stash.ref))." : ""))
+        }
     }
 
     /// Pushes HEAD after scanning what the remote does not have yet (the whole tree when there is no upstream).
@@ -320,8 +473,9 @@ final class AppVersionControl: ObservableObject {
         return arguments
     }
 
+    /// Parses `status --porcelain -z --no-renames`: NUL-separated "XY path" records with unquoted paths.
     nonisolated private static func parseStatus(_ output: String) -> [AppFileChange] {
-        output.split(separator: "\n").compactMap { line in
+        output.split(separator: "\0").compactMap { line in
             guard line.count > 3 else { return nil }
             let status = line.prefix(2).trimmingCharacters(in: .whitespaces)
             return AppFileChange(status: status == "??" ? "new" : (status.hasPrefix("D") ? "deleted" : "modified"),
@@ -341,7 +495,7 @@ final class AppVersionControl: ObservableObject {
     }
 
     /// Runs git in `folder`. The token is passed as a one-off header for github.com and never written to the remote URL.
-    nonisolated static func git(_ arguments: [String], in folder: URL, token: String? = nil) throws -> String {
+    nonisolated static func git(_ arguments: [String], in folder: URL, token: String? = nil, trimmed: Bool = true) throws -> String {
         var full = ["-C", folder.path]
         if let token, !token.isEmpty {
             let credentials = Data("x-access-token:\(token)".utf8).base64EncodedString()
@@ -369,6 +523,7 @@ final class AppVersionControl: ObservableObject {
             message = message.trimmingCharacters(in: .whitespacesAndNewlines)
             throw GitFailure(message: message.isEmpty ? "git \(arguments.first ?? "") failed." : message)
         }
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = String(decoding: data, as: UTF8.self)
+        return trimmed ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text
     }
 }
