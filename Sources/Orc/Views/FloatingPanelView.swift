@@ -118,6 +118,19 @@ struct FloatingPanelView: View {
             .padding(.horizontal, 6).padding(.bottom, 6)
         }
         .frame(minWidth: 720, minHeight: 500)
+        .overlay(alignment: .topTrailing) {
+            // Drawn inside the window, under the chevron, so it never spills past the window edge.
+            if menuOpen {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.opacity(0.001).onTapGesture { menuOpen = false }
+                    optionsMenu
+                        .padding(.top, WorkspaceChrome.toolbarHeight - 2).padding(.trailing, 8)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+                }
+                .onExitCommand { menuOpen = false }
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: menuOpen)
         .background(WorkspaceChrome.stripColor)
         .ignoresSafeArea(.container, edges: .top)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { _ in isFullScreen = true }
@@ -258,7 +271,6 @@ struct FloatingPanelView: View {
             }
             .help("Orc and app options")
             .accessibilityLabel("Orc and app options")
-            .popover(isPresented: $menuOpen, arrowEdge: .bottom) { optionsMenu }
         }
         .buttonStyle(ChromeButtonStyle())
         .padding(.horizontal, 12).frame(height: WorkspaceChrome.toolbarHeight)
@@ -290,12 +302,13 @@ struct FloatingPanelView: View {
             CompatSettingsLink { OptionsRowLabel(title: "Settings…", icon: "gearshape") }
                 .buttonStyle(OptionsRowStyle())
                 .simultaneousGesture(TapGesture().onEnded { menuOpen = false })
-            OptionsRow(title: "Reload Apps", icon: "arrow.clockwise") { menuOpen = false; store.reloadRuntimeMiniApps(announceInChat: false) }
             OptionsRow(title: "Open Apps Folder", icon: "folder.badge.gearshape") { menuOpen = false; store.openRuntimeMiniAppsFolder() }
         }
-        .padding(8)
-        .frame(width: 260)
-        .background(WorkspaceChrome.menuColor)
+        .padding(6)
+        .frame(width: 240)
+        .background(WorkspaceChrome.menuColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
     }
 
     private var launcher: some View {
