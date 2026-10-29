@@ -178,10 +178,10 @@ struct FloatingPanelView: View {
                     HStack(alignment: .bottom, spacing: 4) {
                         let pinnedEntries = openedApps.filter { $0.tab.pinned }
                         if !pinnedEntries.isEmpty {
-                            HStack(spacing: 2) {
+                            HStack(spacing: 4) {
                                 ForEach(pinnedEntries, id: \.tab.id) { entry in tabView(entry) }
                             }
-                            .padding(.horizontal, 3).padding(.vertical, 4)
+                            .padding(.horizontal, 4).padding(.vertical, 4)
                             .background(WorkspaceChrome.contentColor.opacity(0.85), in: RoundedRectangle(cornerRadius: 13))
                             .padding(.bottom, 2).padding(.trailing, 4)
                         }
@@ -409,16 +409,14 @@ private struct WorkspaceTab: View {
     private var pinnedBody: some View {
         Button(action: select) {
             Group {
-                if let app { AppGlyph(app: app, size: 22) } else { Image(systemName: "square.grid.2x2") }
+                if let app { AppGlyph(app: app, size: 28) } else { Image(systemName: "square.grid.2x2").frame(width: 28, height: 28) }
             }
-            .frame(width: 34, height: 28)
-            .background(Color.primary.opacity(selected ? 0.14 : hovering ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 10))
             .overlay {
-                if selected {
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(AppTint.color(for: app?.runtimeID ?? app?.name ?? "").opacity(0.9), lineWidth: 1.5)
-                }
+                // The border hugs the icon tile itself.
+                RoundedRectangle(cornerRadius: 28 * 0.27)
+                    .strokeBorder(selected ? AppTint.color(for: app?.runtimeID ?? app?.name ?? "").opacity(0.9) : Color.clear, lineWidth: 1.5)
             }
+            .opacity(selected || hovering ? 1 : 0.8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
