@@ -29,7 +29,7 @@ struct ChatMiniAppView: View {
     }
 
     private var canvas: Color { colorScheme == .dark ? Color(white: 0.095) : Color(white: 0.99) }
-    private var composerColor: Color { colorScheme == .dark ? Color(white: 0.205) : Color(white: 0.94) }
+    private var composerColor: Color { colorScheme == .dark ? Color(white: 0.155) : Color(white: 0.95) }
     var body: some View {
         Group {
             if showConfiguration {
