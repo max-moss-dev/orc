@@ -42,6 +42,7 @@ struct FloatingPanelView: View {
     @State private var launcherOpen = true
     @State private var appChatOpenIDs: Set<UUID> = []
     @State private var versionsOpen = false
+    @State private var isFullScreen = false
     @State private var draggingTab: UUID?
     @State private var restoredPinned = false
     @ObservedObject private var versionControl = AppVersionControl.shared
@@ -113,6 +114,9 @@ struct FloatingPanelView: View {
         }
         .frame(minWidth: 720, minHeight: 500)
         .background(.regularMaterial)
+        .ignoresSafeArea(.container, edges: .top)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { _ in isFullScreen = true }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in isFullScreen = false }
         .onAppear {
             searchFocused = true
             restorePinned()
@@ -147,6 +151,7 @@ struct FloatingPanelView: View {
 
     private var toolbar: some View {
         HStack(spacing: 10) {
+            if !isFullScreen { Color.clear.frame(width: WorkspaceChrome.trafficLightsWidth - 10, height: 1) }
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -233,7 +238,7 @@ struct FloatingPanelView: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Manage apps")
         }
         .buttonStyle(ChromeButtonStyle())
-        .padding(.horizontal, 12).frame(height: 52)
+        .padding(.horizontal, 12).frame(height: WorkspaceChrome.toolbarHeight)
     }
 
     private var launcher: some View {

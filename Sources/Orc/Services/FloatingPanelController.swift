@@ -1,6 +1,12 @@
 import AppKit
 import SwiftUI
 
+enum WorkspaceChrome {
+    static let toolbarHeight: CGFloat = 44
+    /// Room the window buttons take at the left of the tab row.
+    static let trafficLightsWidth: CGFloat = 78
+}
+
 final class WorkspaceWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -77,17 +83,40 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     private func makePanel(store: AppStore) -> WorkspaceWindow {
         let panel = WorkspaceWindow(
             contentRect: NSRect(x: 0, y: 0, width: 980, height: 680),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         panel.title = "Orc"
+        // Tabs live in the title bar row, like a browser: no empty bar above them.
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isMovableByWindowBackground = true
         panel.isReleasedWhenClosed = false
         panel.level = .normal
         panel.collectionBehavior = [.managed, .fullScreenPrimary]
         panel.minSize = NSSize(width: 720, height: 500)
         panel.delegate = self
         panel.contentView = NSHostingView(rootView: FloatingPanelView(store: store))
+        centerTrafficLights(in: panel)
         return panel
     }
+
+    /// Centres the window buttons in the tab row (`WorkspaceChrome.toolbarHeight` points tall).
+    private func centerTrafficLights(in window: NSWindow) {
+        let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        for kind in kinds {
+            guard let button = window.standardWindowButton(kind), let bar = button.superview else { continue }
+            var frame = button.frame
+            frame.origin.y = bar.bounds.height - (WorkspaceChrome.toolbarHeight + frame.height) / 2
+            button.setFrameOrigin(frame.origin)
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { centerTrafficLights(in: window) }
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) { windowDidResize(notification) }
+    func windowDidExitFullScreen(_ notification: Notification) { windowDidResize(notification) }
 }
