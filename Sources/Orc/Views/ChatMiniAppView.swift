@@ -14,7 +14,6 @@ struct ChatMiniAppView: View {
     @State private var showConfiguration = false
     @State private var focused = false
     @State private var modelMenuOpen = false
-    @State private var effortExpanded = false
     @State private var inputHeight: CGFloat = 23
     @State private var focusRequest = 0
     @State private var pasteError: String?
@@ -62,7 +61,7 @@ struct ChatMiniAppView: View {
                 ZStack(alignment: .bottomTrailing) {
                     Color.black.opacity(0.001).onTapGesture { modelMenuOpen = false }
                     modelMenuPanel
-                        .padding(.trailing, miniApp == nil ? 24 : 12)
+                        .padding(.trailing, miniApp == nil ? 32 : 16)
                         .padding(.bottom, miniApp == nil ? 58 : 48)
                         .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottomTrailing)))
                 }
@@ -224,7 +223,8 @@ struct ChatMiniAppView: View {
             }
             .padding(.horizontal, 8)
         }
-        .frame(maxWidth: 800).padding(.horizontal, miniApp == nil ? 24 : 12).padding(.bottom, miniApp == nil ? 22 : 12)
+        // Same width and side padding as the transcript, so the bar lines up with the messages.
+        .frame(maxWidth: 836).padding(.horizontal, miniApp == nil ? 32 : 16).padding(.bottom, miniApp == nil ? 22 : 12)
     }
 
     private var modelMenu: some View {
@@ -252,21 +252,15 @@ struct ChatMiniAppView: View {
                 .keyboardShortcut(index < 9 ? KeyEquivalent(Character("\(index + 1)")) : KeyEquivalent("\u{0}"), modifiers: [])
             }
             Divider().padding(.vertical, 6).padding(.horizontal, 8)
-            OptionsRow(title: "Effort", trailing: chat.effort.capitalized, disclosure: !effortExpanded) {
-                effortExpanded.toggle()
-            }
-            if effortExpanded {
-                ForEach(chat.reasoningLevels, id: \.self) { effort in
-                    OptionsRow(title: effort.capitalized, checked: effort == chat.effort) {
-                        chat.configure(effort: effort)
-                        modelMenuOpen = false
-                    }
-                    .padding(.leading, 12)
+            OptionsSectionTitle(title: "Effort")
+            ForEach(chat.reasoningLevels, id: \.self) { effort in
+                OptionsRow(title: effort.capitalized, checked: effort == chat.effort) {
+                    chat.configure(effort: effort)
+                    modelMenuOpen = false
                 }
             }
         }
         .frame(width: 230)
-        .onDisappear { effortExpanded = false }
     }
 
 
