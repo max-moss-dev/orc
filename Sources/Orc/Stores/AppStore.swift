@@ -353,6 +353,14 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func setDesignGuideEnabled(_ enabled: Bool) {
+        var updated = settings
+        updated.designGuideEnabled = enabled
+        if updated != settings {
+            settings = updated
+        }
+    }
+
     func clearChat() {
         chatReplySessions.values.forEach { $0.terminate() }
         chatReplySessions.removeAll()

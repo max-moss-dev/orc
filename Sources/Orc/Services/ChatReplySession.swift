@@ -189,6 +189,7 @@ final class ChatReplySession {
         - servesUI true: the webview loads http://127.0.0.1:PORT/ from the backend, so the backend must serve index.html (read it from ORC_APP_DIR) and its own API; the page can use plain fetch('/api/...'). Use this when the page needs a real http origin, for example YouTube/iframe embeds or media players. window.orc stays available.
         - window.orc.backend.status(), .logs(), .restart() help show backend state and errors in the UI.
         Prefer building the real feature with a backend over refusing or shipping a placeholder. A YouTube Music style app, for example, can search and list tracks through the backend (YouTube Data API needs a key the user enters; otherwise scrape public pages or use the youtube-nocookie embed) and play them with an embedded player under servesUI true. Never claim a capability is impossible when a backend can provide it.
+        \(DesignGuide.promptSection(enabled: settings.designGuideEnabled ?? true))
         All methods are on window.orc, e.g. await window.orc.getMemoryUsage(). Load no remote scripts in the page; put logic in the app files. Support narrow windows and dark/light appearance, search, sorting, useful empty/error states. Do not claim native window.orc methods beyond these; use a backend instead. Do not send private native data to remote services unless the user asked for it. For normal questions answer normally without an artifact. Installation is confirmed by the host, not by you.
 
 

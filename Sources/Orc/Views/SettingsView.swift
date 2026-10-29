@@ -11,6 +11,7 @@ struct SettingsView: View {
     @ObservedObject private var trash = AppTrash.shared
     @State private var trashError: String?
     @State private var confirmEmpty = false
+    @State private var customGuide = DesignGuide.hasOverride
 
     var body: some View {
         ScrollView {
@@ -81,6 +82,35 @@ struct SettingsView: View {
                         Text(status?.executable ?? "\(engine.chatName) was not found.").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                         if let hint = hint { Text(hint).font(.caption).foregroundStyle(.orange) }
                         Link("\(engine.chatName) documentation", destination: engine.documentationURL)
+                    }.padding(8)
+                }
+                GroupBox("Design guide") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Give the agent a design guide when it builds or edits apps", isOn: Binding(
+                            get: { store.settings.designGuideEnabled ?? true },
+                            set: { store.setDesignGuideEnabled($0) }
+                        ))
+                        Text("Calm colour, restrained motion, light and dark themes. What you ask for in a message always wins; the guide only fills what you did not mention.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        HStack {
+                            Button(customGuide ? "Edit your guide" : "Customize…") {
+                                if !DesignGuide.hasOverride {
+                                    try? DesignGuide.builtIn.write(to: DesignGuide.overrideURL, atomically: true, encoding: .utf8)
+                                }
+                                customGuide = DesignGuide.hasOverride
+                                NSWorkspace.shared.open(DesignGuide.overrideURL)
+                            }
+                            if customGuide {
+                                Button("Reset to default") {
+                                    let backup = DesignGuide.overrideURL.deletingLastPathComponent().appendingPathComponent("DESIGN.previous.md")
+                                    try? FileManager.default.removeItem(at: backup)
+                                    try? FileManager.default.moveItem(at: DesignGuide.overrideURL, to: backup)
+                                    customGuide = DesignGuide.hasOverride
+                                }
+                            }
+                        }
+                        Text(customGuide ? "Using \(DesignGuide.overrideURL.path)" : "Using the built-in guide.")
+                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }.padding(8)
                 }
                 GroupBox("Apps") {
