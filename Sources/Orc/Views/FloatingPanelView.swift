@@ -171,10 +171,10 @@ struct FloatingPanelView: View {
         }
         .onDrop(of: [.text], delegate: TabReorderDelegate(target: entry.tab, tabs: $openedTabs, dragging: $draggingTab, onMoved: savePinned))
         .contextMenu {
-            Button(entry.tab.pinned ? "Unpin Tab" : "Pin Tab") { togglePin(entry.tab.id) }
-            if entry.app.kind == "chat" { Button("Duplicate Tab") { open(entry.app, forceNew: true) } }
-            if entry.app.kind != "chat" { Button("Clone App") { clone(entry.app) } }
-            if entry.app.kind != "chat" { Button("Delete App", role: .destructive) { store.deleteMiniApp(entry.app) } }
+            Button { togglePin(entry.tab.id) } label: { Label(entry.tab.pinned ? "Unpin Tab" : "Pin Tab", systemImage: entry.tab.pinned ? "pin.slash" : "pin") }
+            if entry.app.kind == "chat" { Button { open(entry.app, forceNew: true) } label: { Label("Duplicate Tab", systemImage: "plus.square.on.square") } }
+            if entry.app.kind != "chat" { Button { clone(entry.app) } label: { Label("Clone App", systemImage: "plus.square.on.square") } }
+            if entry.app.kind != "chat" { Button(role: .destructive) { store.deleteMiniApp(entry.app) } label: { Label("Delete App", systemImage: "trash") } }
         }
         .id(entry.tab.id)
     }
@@ -330,12 +330,12 @@ struct FloatingPanelView: View {
                         ForEach(filteredApps) { app in
                             LauncherCard(app: app) { open(app, forceNew: app.kind == "chat") }
                                 .contextMenu {
-                                    Button("Open") { open(app, forceNew: false) }
-                                    if app.kind == "chat" { Button("Open in New Tab") { open(app, forceNew: true) } }
+                                    Button { open(app, forceNew: false) } label: { Label("Open", systemImage: "arrow.up.forward.app") }
+                                    if app.kind == "chat" { Button { open(app, forceNew: true) } label: { Label("Open in New Tab", systemImage: "plus.square") } }
                                     if app.kind != "chat" {
-                                        Button("Clone App") { clone(app) }
+                                        Button { clone(app) } label: { Label("Clone App", systemImage: "plus.square.on.square") }
                                         Divider()
-                                        Button("Delete App", role: .destructive) { store.deleteMiniApp(app) }
+                                        Button(role: .destructive) { store.deleteMiniApp(app) } label: { Label("Delete App", systemImage: "trash") }
                                     }
                                 }
                         }
