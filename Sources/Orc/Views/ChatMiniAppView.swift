@@ -123,7 +123,8 @@ struct ChatMiniAppView: View {
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let hasContent = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty
+        return VStack(alignment: .leading, spacing: 8) {
             if !files.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -159,26 +160,37 @@ struct ChatMiniAppView: View {
                     }
                 }
             }
-            ZStack(alignment: .topLeading) {
-                if draft.isEmpty {
-                    Text(chat.running ? "Queue a follow-up…" : "Work with \(chat.engine.chatName)").font(.system(size: 15)).foregroundStyle(.tertiary)
-                        .padding(.top, 2).allowsHitTesting(false)
-                }
-                ChatComposerInput(text: $draft, height: $inputHeight, focused: $focused, focusRequest: focusRequest,
-                                  onPasteImage: pasteImage, onSubmit: send)
-                    .frame(height: inputHeight)
-            }
-            .padding(.horizontal, 3).padding(.top, 3)
             ForEach(Array(chat.queuedMessages.enumerated()), id: \.offset) { _, text in
                 Label(text, systemImage: "clock").font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    .padding(.horizontal, 8)
             }
-            HStack(spacing: 10) {
+            HStack(alignment: .bottom, spacing: 6) {
                 Button(action: attachFiles) {
                     Image(systemName: "plus").font(.system(size: 16, weight: .regular))
                 }.help("Attach files or images")
-                if miniApp != nil { modelMenu.layoutPriority(-1) }
-                Spacer(minLength: 4)
-                if miniApp == nil { modelMenu }
+                ZStack(alignment: .topLeading) {
+                    if draft.isEmpty {
+                        Text(chat.running ? "⏎ to queue a follow-up" : "Work with \(chat.engine.chatName)  ·  ⏎ to send")
+                            .font(.system(size: 15)).foregroundStyle(.tertiary)
+                            .padding(.top, 2).allowsHitTesting(false)
+                    }
+                    ChatComposerInput(text: $draft, height: $inputHeight, focused: $focused, focusRequest: focusRequest,
+                                      onPasteImage: pasteImage, onSubmit: send)
+                        .frame(height: inputHeight)
+                }
+                .padding(.vertical, max(0, (32 - inputHeight) / 2))
+                if hasContent {
+                    Button { send() } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 14, weight: .medium)).foregroundStyle(.white)
+                            .frame(width: 28, height: 28)
+                            .background(Color(red: 0.16, green: 0.39, blue: 0.77), in: Circle())
+                    }
+                    .help(chat.running ? "Queue message" : "Send message")
+                } else if chat.running {
+                    Button { chat.stop() } label: { Image(systemName: "stop.fill").font(.system(size: 13)) }
+                        .help("Stop response")
+                }
                 Button {
                     let original = draft
                     dictation.toggle { transcript in
@@ -188,24 +200,19 @@ struct ChatMiniAppView: View {
                     Image(systemName: dictation.isRecording ? "mic.fill" : "mic")
                         .font(.system(size: 15)).foregroundStyle(dictation.isRecording ? Color.red : Color.primary)
                 }.help(dictation.isRecording ? "Stop dictation" : "Dictate message")
-                Button {
-                    if chat.running && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty { chat.stop() }
-                    else if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty {
-                        dictation.toggle { draft = $0 }
-                    } else { send() }
-                } label: {
-                    Image(systemName: draft.isEmpty && files.isEmpty ? (chat.running ? "stop.fill" : "waveform") : "arrow.up")
-                        .font(.system(size: 14, weight: .medium)).foregroundStyle(.white)
-                        .frame(width: 28, height: 28)
-                        .background(Color(red: 0.16, green: 0.39, blue: 0.77), in: Circle())
-                }
-                .help(draft.isEmpty && files.isEmpty ? (chat.running ? "Stop response" : "Start voice input") : (chat.running ? "Queue message" : "Send message"))
             }
             .buttonStyle(ChromeButtonStyle())
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .background(composerColor, in: RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(focused ? 0.14 : 0.07)))
+            HStack(spacing: 8) {
+                Text(chat.engine.chatName).font(.system(size: 12)).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                modelMenu
+                if chat.running { ProgressView().controlSize(.small).frame(width: 20, height: 20) }
+            }
+            .padding(.horizontal, 8)
         }
-        .padding(12)
-        .background(composerColor, in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.primary.opacity(focused ? 0.14 : 0.07)))
         .frame(maxWidth: 800).padding(.horizontal, miniApp == nil ? 24 : 12).padding(.bottom, miniApp == nil ? 22 : 12)
     }
 
