@@ -202,7 +202,7 @@ struct FloatingPanelView: View {
                         .help("New launcher tab · ⌘T")
                         .accessibilityLabel("New launcher tab")
                         .keyboardShortcut("t", modifiers: .command)
-                        .padding(.bottom, 6).padding(.leading, 2)
+                        .padding(.bottom, 3).padding(.leading, 2)
                         .id("new-tab-button")
                     }
                     .frame(height: WorkspaceChrome.toolbarHeight, alignment: .bottom)
