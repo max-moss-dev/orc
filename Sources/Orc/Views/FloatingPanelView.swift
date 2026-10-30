@@ -109,9 +109,8 @@ struct FloatingPanelView: View {
                         }
                         .id(tabID)
                         .frame(width: min(420, max(320, geometry.size.width * 0.38)))
-                        // No divider line: a soft shadow on the app's side separates the chat from it.
-                        .shadow(color: .black.opacity(0.45), radius: 12, x: -4, y: 0)
-                        .zIndex(1)
+                        // A hairline in the text colour at 10%: visible on any app background without being a hard edge.
+                        .overlay(alignment: .leading) { Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 1) }
                         .accessibilityIdentifier("miniapp-chat-" + app.id.uuidString)
                     }
                 }
