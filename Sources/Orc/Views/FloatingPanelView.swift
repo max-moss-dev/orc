@@ -806,7 +806,7 @@ private struct WorkspaceTab: View {
         HStack(spacing: 0) {
             Button(action: select) {
                 HStack(spacing: 7) {
-                    if let app { AppGlyph(app: app, size: 20, iconScale: 0.72, tile: false) }
+                    if let app { AppGlyph(app: app, size: 18, iconScale: 0.62, tile: false) }
                     else { Image(systemName: symbol).frame(width: 20) }
                     Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1)
                 }
