@@ -1,0 +1,117 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body, #editor { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+</style>
+</head>
+<body>
+<div id="editor"></div>
+<script src="vs/loader.js"></script>
+<script>
+  // The page is served by Orc (orc-monaco://app/), so the editor and its workers load from the app bundle, offline.
+  require.config({ paths: { vs: 'vs' } });
+  self.MonacoEnvironment = { getWorkerUrl: function () { return 'orc-monaco://app/vs/base/worker/workerMain.js'; } };
+
+  function post(message) { window.webkit.messageHandlers.orcEditor.postMessage(message); }
+
+  require(['vs/editor/editor.main'], function () {
+    var dark = true;
+    function defineThemes() {
+      monaco.editor.defineTheme('orc-dark', { base: 'vs-dark', inherit: true, rules: [], colors: {
+        'editor.background': '#00000000', 'editorGutter.background': '#00000000',
+        'editor.lineHighlightBackground': '#ffffff0d', 'editor.lineHighlightBorder': '#00000000',
+        'minimap.background': '#00000000', 'scrollbarSlider.background': '#ffffff22'
+      } });
+      monaco.editor.defineTheme('orc-light', { base: 'vs', inherit: true, rules: [], colors: {
+        'editor.background': '#00000000', 'editorGutter.background': '#00000000',
+        'editor.lineHighlightBackground': '#0000000a', 'editor.lineHighlightBorder': '#00000000',
+        'minimap.background': '#00000000'
+      } });
+    }
+    defineThemes();
+
+    var editor = monaco.editor.create(document.getElementById('editor'), {
+      theme: 'orc-dark', model: null, automaticLayout: true, minimap: { enabled: false },
+      fontFamily: "'SF Mono', Menlo, Monaco, monospace", fontSize: 12.5, lineHeight: 20,
+      scrollBeyondLastLine: false, renderWhitespace: 'selection', smoothScrolling: true,
+      padding: { top: 10, bottom: 10 }, overviewRulerLanes: 0, hideCursorInOverviewRuler: true,
+      renderLineHighlight: 'line', bracketPairColorization: { enabled: true }, tabSize: 2,
+      cursorBlinking: 'smooth', fixedOverflowWidgets: true
+    });
+
+    var models = {};   // path -> { model, savedVersion }
+
+    function isDirty(entry) { return entry.model.getAlternativeVersionId() !== entry.savedVersion; }
+
+    function report(path) {
+      var entry = models[path];
+      if (entry) post({ type: 'dirty', path: path, dirty: isDirty(entry) });
+    }
+
+    function languageOf(entry) { return entry.model.getLanguageId(); }
+
+    window.orc = {
+      open: function (path, text) {
+        var entry = models[path];
+        if (!entry) {
+          var model = monaco.editor.createModel(text, undefined, monaco.Uri.file('/' + path));
+          entry = models[path] = { model: model, savedVersion: model.getAlternativeVersionId() };
+          model.onDidChangeContent(function () { report(path); });
+        }
+        editor.setModel(entry.model);
+        editor.focus();
+        post({ type: 'language', path: path, language: languageOf(entry) });
+        report(path);
+      },
+      // The file changed on disk and has no edits here: swap the text in without a dirty mark.
+      reload: function (path, text) {
+        var entry = models[path];
+        if (!entry || isDirty(entry) || entry.model.getValue() === text) return;
+        entry.model.setValue(text);
+        entry.savedVersion = entry.model.getAlternativeVersionId();
+        report(path);
+      },
+      markSaved: function (path) {
+        var entry = models[path];
+        if (!entry) return;
+        entry.savedVersion = entry.model.getAlternativeVersionId();
+        report(path);
+      },
+      close: function (path) {
+        var entry = models[path];
+        if (!entry) return;
+        if (editor.getModel() === entry.model) editor.setModel(null);
+        entry.model.dispose();
+        delete models[path];
+      },
+      show: function (path) {
+        var entry = models[path];
+        if (entry) { editor.setModel(entry.model); editor.focus(); post({ type: 'language', path: path, language: languageOf(entry) }); }
+      },
+      clear: function () { editor.setModel(null); },
+      setTheme: function (isDark) { dark = isDark; monaco.editor.setTheme(isDark ? 'orc-dark' : 'orc-light'); },
+      saveActive: function () { saveCurrent(); },
+      focus: function () { editor.focus(); },
+      text: function (path) { var entry = models[path]; return entry ? entry.model.getValue() : null; }
+    };
+
+    function currentPath() {
+      var model = editor.getModel();
+      if (!model) return null;
+      for (var path in models) if (models[path].model === model) return path;
+      return null;
+    }
+
+    function saveCurrent() {
+      var path = currentPath();
+      if (path) post({ type: 'save', path: path, text: models[path].model.getValue() });
+    }
+
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, saveCurrent);
+    post({ type: 'ready' });
+  });
+</script>
+</body>
+</html>

@@ -45,6 +45,8 @@ struct DiffRow: Identifiable, Equatable {
 struct FileDiffView: View {
     let app: MiniAppDefinition
     let path: String
+    /// Opens the file in the app's editor.
+    var onEdit: () -> Void = {}
     @ObservedObject private var control = AppVersionControl.shared
     @State private var rows: [DiffRow]?
     @State private var reloads = 0
@@ -95,6 +97,8 @@ struct FileDiffView: View {
                 Text("+\(added)").font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(.green)
                 Text("−\(removed)").font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(WorkspaceChrome.destructiveColor)
             }
+            Button("Edit file", action: onEdit).buttonStyle(SecondaryButtonStyle())
+                .disabled(change?.status == "deleted")
             Button { wrap.toggle() } label: {
                 Image(systemName: "text.word.spacing").font(.system(size: 12))
                     .foregroundStyle(wrap ? Color.primary : Color.secondary)

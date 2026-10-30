@@ -104,6 +104,12 @@ assemble_bundle() {
   chmod +x "$contents/MacOS/$APP_NAME"
   write_info_plist "$contents/Info.plist"
 
+  # The file editor's Monaco (downloaded once into Vendor/) and the page that hosts it.
+  "$ROOT_DIR/script/vendor_monaco.sh"
+  mkdir -p "$contents/Resources/monaco"
+  ditto "$ROOT_DIR/Vendor/monaco" "$contents/Resources/monaco"
+  cp "$ROOT_DIR/Assets/monaco-editor.html" "$contents/Resources/monaco/editor.html"
+
   # ditto keeps the framework's symlinks. Orc is not sandboxed, so Sparkle's XPC services
   # are not needed (https://sparkle-project.org/documentation/sandboxing/); headers are build-time only.
   ditto "$SPARKLE_FRAMEWORK" "$fw"

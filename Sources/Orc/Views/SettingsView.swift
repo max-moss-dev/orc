@@ -78,13 +78,17 @@ struct SettingsView: View {
                 note("Connect GitHub to give each app its own repository.")
                 if GitHubAccountService.githubCLIAvailable {
                     Button("Connect with GitHub CLI") { Task { await github.connectWithGitHubCLI() } }
-                        .buttonStyle(PrimaryButtonStyle()).disabled(github.busy)
+                        .buttonStyle(PrimaryButtonStyle(compact: true)).disabled(github.busy)
                 }
                 HStack(spacing: 10) {
                     SecureField("Personal access token (repo scope)", text: $tokenInput).modifier(OrcInsetField())
-                    Button("Connect") { Task { await github.connect(token: tokenInput); tokenInput = "" } }
-                        .buttonStyle(SecondaryButtonStyle())
-                        .disabled(tokenInput.isEmpty || github.busy)
+                    if GitHubAccountService.githubCLIAvailable {
+                        Button("Connect") { Task { await github.connect(token: tokenInput); tokenInput = "" } }
+                            .buttonStyle(SecondaryButtonStyle()).disabled(tokenInput.isEmpty || github.busy)
+                    } else {
+                        Button("Connect") { Task { await github.connect(token: tokenInput); tokenInput = "" } }
+                            .buttonStyle(PrimaryButtonStyle(compact: true)).disabled(tokenInput.isEmpty || github.busy)
+                    }
                 }
                 Link("Create a token on GitHub", destination: URL(string: "https://github.com/settings/tokens/new?scopes=repo&description=Orc")!)
                     .font(.system(size: 12)).foregroundStyle(.secondary)
@@ -109,7 +113,7 @@ struct SettingsView: View {
                     set: { updater.automaticallyChecks = $0 }
                 ))
                 Button("Check for Updates…") { updater.checkForUpdates() }
-                    .buttonStyle(SecondaryButtonStyle()).disabled(!updater.canCheck)
+                    .buttonStyle(PrimaryButtonStyle(compact: true)).disabled(!updater.canCheck)
             } else {
                 note("Updates are not configured in this build.")
             }
@@ -176,7 +180,7 @@ struct SettingsView: View {
                     customGuide = DesignGuide.hasOverride
                     NSWorkspace.shared.open(DesignGuide.overrideURL)
                 }
-                .buttonStyle(SecondaryButtonStyle())
+                .buttonStyle(PrimaryButtonStyle(compact: true))
                 if customGuide {
                     Button("Reset to default") {
                         let backup = DesignGuide.overrideURL.deletingLastPathComponent().appendingPathComponent("DESIGN.previous.md")
@@ -195,7 +199,7 @@ struct SettingsView: View {
         section("Apps") {
             Text(store.runtimeMiniAppsPath).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
             WrapLayout {
-                Button("Open Apps Folder") { store.openRuntimeMiniAppsFolder() }.buttonStyle(SecondaryButtonStyle())
+                Button("Open Apps Folder") { store.openRuntimeMiniAppsFolder() }.buttonStyle(PrimaryButtonStyle(compact: true))
                 Button("Reload Apps") { store.reloadRuntimeMiniApps(announceInChat: false) }.buttonStyle(SecondaryButtonStyle())
             }
             ForEach(store.runtimeMiniAppIssues) { issue in
@@ -234,7 +238,7 @@ struct SettingsView: View {
                                 store.reloadRuntimeMiniApps(announceInChat: false)
                             } catch { trashError = error.localizedDescription }
                         }
-                        .buttonStyle(SecondaryButtonStyle())
+                        .buttonStyle(PrimaryButtonStyle(compact: true))
                         Button("Delete") { trash.delete(entry) }.buttonStyle(SecondaryButtonStyle(destructive: true))
                     }
                 }

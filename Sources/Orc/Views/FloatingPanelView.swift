@@ -8,11 +8,13 @@ private struct PanelTab: Identifiable, Equatable {
     var pinned = false
 }
 
-/// A tab showing one file's unsaved changes, opened from the versions sidebar.
-private struct DiffTab: Identifiable, Equatable {
+/// A tab that belongs to an app: one file's unsaved changes (from the versions sidebar) or the app's file editor.
+private struct AuxTab: Identifiable, Equatable {
+    enum Kind { case diff, editor }
     let id = UUID()
+    let kind: Kind
     let appID: UUID
-    let path: String
+    var path = ""
 }
 
 private struct TabReorderDelegate: DropDelegate {
@@ -45,7 +47,7 @@ struct FloatingPanelView: View {
     /// Id of the selected tab, nil for the launcher.
     @State private var selectedID: UUID?
     @State private var openedTabs: [PanelTab] = []
-    @State private var diffTabs: [DiffTab] = []
+    @State private var auxTabs: [AuxTab] = []
     @State private var settingsOpen = false
     @State private var query = ""
     @State private var launcherOpen = true
@@ -66,7 +68,7 @@ struct FloatingPanelView: View {
 
     /// The app of the selected tab; a diff tab belongs to its app, so the versions sidebar and chat stay available there.
     private var selectedApp: MiniAppDefinition? {
-        if let diff = diffTabs.first(where: { $0.id == selectedID }) { return store.miniApp(with: diff.appID) }
+        if let diff = auxTabs.first(where: { $0.id == selectedID }) { return store.miniApp(with: diff.appID) }
         return openedTabs.first { $0.id == selectedID }.flatMap { store.miniApp(with: $0.appID) }
     }
     private var isAppChatOpen: Bool { selectedID.map(appChatOpenIDs.contains) ?? false }
@@ -110,11 +112,22 @@ struct FloatingPanelView: View {
                                 SettingsView(store: store)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                             }
-                            ForEach(diffTabs.filter { $0.id == selectedID }) { tab in
+                            ForEach(auxTabs.filter { $0.kind == .diff && $0.id == selectedID }) { tab in
                                 if let diffApp = store.miniApp(with: tab.appID) {
-                                    FileDiffView(app: diffApp, path: tab.path)
+                                    FileDiffView(app: diffApp, path: tab.path, onEdit: { openEditor(diffApp, path: tab.path) })
                                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                                         .id(tab.id)
+                                }
+                            }
+                            // Editors stay alive behind the other tabs, so unsaved edits and undo history survive switching.
+                            ForEach(auxTabs.filter { $0.kind == .editor }) { tab in
+                                if let editorApp = store.miniApp(with: tab.appID), let folder = editorApp.runtimeFolderPath {
+                                    FileEditorView(model: FileEditorModel.model(for: tab.id, folder: URL(fileURLWithPath: folder, isDirectory: true)),
+                                                   app: editorApp, selected: selectedID == tab.id)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .opacity(selectedID == tab.id ? 1 : 0)
+                                        .allowsHitTesting(selectedID == tab.id)
+                                        .accessibilityHidden(selectedID != tab.id)
                                 }
                             }
                             ForEach(openedApps, id: \.tab.id) { entry in
@@ -221,13 +234,13 @@ struct FloatingPanelView: View {
             openedTabs.removeAll { !ids.contains($0.appID) }
             if openedTabs.count != before { savePinned() }
             appChatOpenIDs.formIntersection(openedTabs.map(\.id))
-            diffTabs.removeAll { !ids.contains($0.appID) }
+            auxTabs.removeAll { !ids.contains($0.appID) }
             if let selectedID, !tabExists(selectedID) { showLauncher() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .orcCloseTab)) { _ in
             // On the launcher with nothing else open there is no tab left to close, so ⌘W hides the window.
             if let selectedID { close(selectedID, force: true) }
-            else if openedTabs.isEmpty && diffTabs.isEmpty && !settingsOpen { FloatingPanelController.shared.hide() }
+            else if openedTabs.isEmpty && auxTabs.isEmpty && !settingsOpen { FloatingPanelController.shared.hide() }
             else { closeLauncher() }
         }
         .onChangeCompat(of: versionsOpen) { open in
@@ -295,8 +308,9 @@ struct FloatingPanelView: View {
                             .padding(.bottom, 6).padding(.trailing, 4)
                         }
                         ForEach(openedApps.filter { !$0.tab.pinned }, id: \.tab.id) { entry in tabView(entry) }
-                        ForEach(diffTabs) { tab in
-                            WorkspaceTab(title: (tab.path as NSString).lastPathComponent, app: nil, symbol: "plusminus", selected: selectedID == tab.id,
+                        ForEach(auxTabs) { tab in
+                            WorkspaceTab(title: tab.kind == .editor ? "\(store.miniApp(with: tab.appID)?.name ?? "App") files" : (tab.path as NSString).lastPathComponent,
+                                         app: nil, symbol: tab.kind == .editor ? "chevron.left.forwardslash.chevron.right" : "plusminus", selected: selectedID == tab.id,
                                          select: { selectedID = tab.id; searchFocused = false }, close: { close(tab.id) })
                                 .id(tab.id)
                         }
@@ -378,6 +392,12 @@ struct FloatingPanelView: View {
         VStack(alignment: .leading, spacing: 2) {
             if let app = selectedApp, app.kind != "chat" {
                 OptionsSectionTitle(title: app.name)
+                if app.runtimeFolderPath != nil {
+                    OptionsRow(title: "Edit Files", icon: "chevron.left.forwardslash.chevron.right") {
+                        menuOpen = false
+                        openEditor(app)
+                    }
+                }
                 OptionsRow(title: "Versions and GitHub", icon: "clock.arrow.circlepath") {
                     menuOpen = false
                     versionsOpen = true
@@ -522,7 +542,7 @@ struct FloatingPanelView: View {
     }
 
     private func closeLauncher() {
-        guard let last = openedTabs.last?.id ?? diffTabs.last?.id ?? (settingsOpen ? OrcSettings.tabID : nil) else { return }
+        guard let last = openedTabs.last?.id ?? auxTabs.last?.id ?? (settingsOpen ? OrcSettings.tabID : nil) else { return }
         launcherOpen = false
         selectedID = last
         searchFocused = false
@@ -554,7 +574,7 @@ struct FloatingPanelView: View {
 
     /// `force` closes a pinned tab too (⌘W); the close button and shift-⌘W keep pinned tabs.
     private func tabExists(_ id: UUID) -> Bool {
-        openedTabs.contains { $0.id == id } || diffTabs.contains { $0.id == id } || (settingsOpen && id == OrcSettings.tabID)
+        openedTabs.contains { $0.id == id } || auxTabs.contains { $0.id == id } || (settingsOpen && id == OrcSettings.tabID)
     }
 
     /// Settings open as a tab of this window, and are reused when already open.
@@ -569,17 +589,21 @@ struct FloatingPanelView: View {
         if id == OrcSettings.tabID {
             settingsOpen = false
             if selectedID == id {
-                if let last = openedTabs.last?.id ?? diffTabs.last?.id { selectedID = last } else { showLauncher() }
+                if let last = openedTabs.last?.id ?? auxTabs.last?.id { selectedID = last } else { showLauncher() }
             }
             return
         }
-        if let index = diffTabs.firstIndex(where: { $0.id == id }) {
-            let tab = diffTabs.remove(at: index)
+        if let index = auxTabs.firstIndex(where: { $0.id == id }) {
+            if auxTabs[index].kind == .editor {
+                guard FileEditorModel.model(for: id, folder: URL(fileURLWithPath: store.miniApp(with: auxTabs[index].appID)?.runtimeFolderPath ?? "/", isDirectory: true)).confirmClose() else { return }
+                FileEditorModel.release(id)
+            }
+            let tab = auxTabs.remove(at: index)
             appChatOpenIDs.remove(id)
             if selectedID == id {
                 // Back to the app the changes belong to.
                 if let owner = openedTabs.first(where: { $0.appID == tab.appID }) ?? openedTabs.last { selectedID = owner.id }
-                else if let other = diffTabs.last { selectedID = other.id }
+                else if let other = auxTabs.last { selectedID = other.id }
                 else { showLauncher() }
             }
             return
@@ -593,29 +617,43 @@ struct FloatingPanelView: View {
         if selectedID == id {
             selectedID = openedTabs.isEmpty ? nil : openedTabs[min(index, openedTabs.count - 1)].id
         }
-        let orphaned = diffTabs.filter { diff in !openedTabs.contains { $0.appID == diff.appID } }.map(\.id)
-        diffTabs.removeAll { orphaned.contains($0.id) }
+        let orphaned = auxTabs.filter { diff in !openedTabs.contains { $0.appID == diff.appID } }.map(\.id)
+        orphaned.forEach { FileEditorModel.release($0) }
+        auxTabs.removeAll { orphaned.contains($0.id) }
         appChatOpenIDs.subtract(orphaned)
         if let current = selectedID, !tabExists(current) {
-            selectedID = openedTabs.last?.id ?? diffTabs.last?.id ?? (settingsOpen ? OrcSettings.tabID : nil)
+            selectedID = openedTabs.last?.id ?? auxTabs.last?.id ?? (settingsOpen ? OrcSettings.tabID : nil)
         }
-        if openedTabs.isEmpty && diffTabs.isEmpty && !settingsOpen { showLauncher() }
+        if openedTabs.isEmpty && auxTabs.isEmpty && !settingsOpen { showLauncher() }
     }
 
     /// Shows one unsaved file's changes in a tab of its own, reusing the tab if it is already open.
     private func openDiff(_ app: MiniAppDefinition, _ change: AppFileChange) {
-        if let existing = diffTabs.first(where: { $0.appID == app.id && $0.path == change.path }) {
+        if let existing = auxTabs.first(where: { $0.kind == .diff && $0.appID == app.id && $0.path == change.path }) {
             selectedID = existing.id
         } else {
-            let tab = DiffTab(appID: app.id, path: change.path)
-            diffTabs.append(tab)
+            let tab = AuxTab(kind: .diff, appID: app.id, path: change.path)
+            auxTabs.append(tab)
             selectedID = tab.id
         }
         searchFocused = false
     }
 
+    /// Opens the app's file editor in a tab (one per app), optionally with a file already open.
+    private func openEditor(_ app: MiniAppDefinition, path: String? = nil) {
+        guard let folder = app.runtimeFolderPath else { return }
+        let tab = auxTabs.first(where: { $0.kind == .editor && $0.appID == app.id }) ?? {
+            let created = AuxTab(kind: .editor, appID: app.id)
+            auxTabs.append(created)
+            return created
+        }()
+        selectedID = tab.id
+        searchFocused = false
+        if let path { FileEditorModel.model(for: tab.id, folder: URL(fileURLWithPath: folder, isDirectory: true)).open(path) }
+    }
+
     private func cycleApp() {
-        let tabs: [UUID?] = openedTabs.map { Optional($0.id) } + diffTabs.map { Optional($0.id) } + (settingsOpen ? [OrcSettings.tabID] : []) + (launcherOpen ? [nil] : [])
+        let tabs: [UUID?] = openedTabs.map { Optional($0.id) } + auxTabs.map { Optional($0.id) } + (settingsOpen ? [OrcSettings.tabID] : []) + (launcherOpen ? [nil] : [])
         guard !tabs.isEmpty else { showLauncher(); return }
         let index = tabs.firstIndex(of: selectedID).map { ($0 + 1) % tabs.count } ?? 0
         selectedID = tabs[index]
