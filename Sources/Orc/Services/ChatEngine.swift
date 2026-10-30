@@ -39,17 +39,11 @@ extension WorkerKind {
     }
 
     var installHint: String {
-        switch self {
-        case .codex: "Install Codex and sign in with ChatGPT, then try again. See Configuration for details."
-        case .claude: "Install Claude Code and sign in by running `claude` in Terminal, then try again."
-        }
+        "Install \(chatName) by running `\(installCommand)` in Terminal, sign in with `\(loginCommand)`, then try again."
     }
 
     var loginHint: String {
-        switch self {
-        case .codex: "Sign in to Codex by running `codex login` in Terminal, then try again."
-        case .claude: "Sign in to Claude Code by running `claude` in Terminal, then try again."
-        }
+        "Sign in to \(chatName) by running `\(loginCommand)` in Terminal, then try again."
     }
 
     var documentationURL: URL {

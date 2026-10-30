@@ -3,7 +3,7 @@ import SwiftUI
 /// Orc's settings, shown as a tab of the workspace window. Each group is a card, like the versions sidebar.
 struct SettingsView: View {
     @ObservedObject var store: AppStore
-    @State private var status: ChatEngineStatus?
+    @ObservedObject private var health = ChatEngineHealth.shared
     @ObservedObject private var runs = ChatRunMonitor.shared
     @ObservedObject private var github = GitHubAccountService.shared
     @ObservedObject private var updater = AppUpdater.shared
@@ -35,10 +35,7 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity)
         }
         .background(WorkspaceChrome.contentColor)
-        .task(id: engine) {
-            status = nil
-            status = await engine.chatStatus()
-        }
+        .task(id: engine) { await health.refresh() }
     }
 
     // MARK: Building blocks
@@ -125,7 +122,10 @@ struct SettingsView: View {
                 Text("Engine").font(.system(size: 13)).foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 Picker("Engine", selection: Binding(get: { engine }, set: { store.setChatWorker($0) })) {
-                    ForEach(WorkerKind.allCases) { Text($0.chatName).tag($0) }
+                    ForEach(WorkerKind.allCases) { kind in
+                        let problem = health.problem(for: kind)
+                        Text(kind.chatName + (problem == .notInstalled ? " · not installed" : problem == .signedOut ? " · not signed in" : "")).tag(kind)
+                    }
                 }
                 .labelsHidden().fixedSize()
                 .disabled(runs.busy)
@@ -151,8 +151,11 @@ struct SettingsView: View {
             row("Version", status?.version ?? (status == nil ? "Checking…" : "Unavailable"))
             row("Sign-in", signInText)
             row("Context", "Most recent 24 messages")
-            note(status?.executable ?? "\(engine.chatName) was not found.").textSelection(.enabled)
-            if let hint { Text(hint).font(.system(size: 12)).foregroundStyle(.orange) }
+            if let problem = health.problem(for: engine) {
+                EngineProblemView(engine: engine, problem: problem)
+            } else if let path = status?.executable {
+                note(path).textSelection(.enabled)
+            }
             Link("\(engine.chatName) documentation", destination: engine.documentationURL)
                 .font(.system(size: 12)).foregroundStyle(.secondary)
         }
@@ -273,9 +276,5 @@ struct SettingsView: View {
         }
     }
 
-    private var hint: String? {
-        guard let status else { return nil }
-        if status.executable == nil { return engine.installHint }
-        return status.login == .signedOut ? engine.loginHint : nil
-    }
+    private var status: ChatEngineStatus? { health.statuses[engine] }
 }

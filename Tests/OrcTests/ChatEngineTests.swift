@@ -89,7 +89,8 @@ struct ChatEngineModelTests {
         #expect(WorkerKind.claude.readableChatError("Claude usage limit reached").contains("usage limit"))
         #expect(WorkerKind.claude.readableChatError("error: unknown option '--safe-mode'").contains("too old"))
         #expect(WorkerKind.claude.readableChatError("something else") == "something else")
-        #expect(WorkerKind.claude.loginHint.contains("`claude`"))
+        #expect(WorkerKind.claude.loginHint.contains("`claude auth login`"))
+        #expect(WorkerKind.codex.installHint.contains("`codex login`"))
     }
 }
 

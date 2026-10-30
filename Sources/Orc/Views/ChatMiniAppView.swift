@@ -15,6 +15,10 @@ struct ChatMiniAppView: View {
     @State private var modelMenuOpen = false
     @State private var historyOpen = false
     @State private var usageOpen = false
+    @State private var engineMenuOpen = false
+    @ObservedObject private var health = ChatEngineHealth.shared
+    @ObservedObject private var appStore = AppStore.shared
+    @ObservedObject private var runMonitor = ChatRunMonitor.shared
     @ObservedObject private var limits = UsageLimits.shared
     @State private var inputHeight: CGFloat = 23
     @State private var focusRequest = 0
@@ -37,6 +41,11 @@ struct ChatMiniAppView: View {
             VStack(spacing: 0) {
                 header
                 transcript
+                    .overlay(alignment: .bottom) {
+                        // Softly hides text that scrolls close to the composer.
+                        LinearGradient(colors: [canvas.opacity(0), canvas.opacity(0.92)], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 36).allowsHitTesting(false)
+                    }
                 if let error = chat.error {
                     Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                         .padding(.horizontal, 28).padding(.vertical, 8)
@@ -103,7 +112,24 @@ struct ChatMiniAppView: View {
             }
         }
         .animation(.easeOut(duration: 0.12), value: modelMenuOpen)
-        .onAppear { focused = true; chat.reloadHistory(); Task { await limits.refreshCodex() } }
+        .overlayPreferenceValue(EngineButtonAnchorKey.self) { anchor in
+            // Hangs above the engine name, left edges aligned.
+            GeometryReader { geometry in
+                if engineMenuOpen, let anchor {
+                    let button = geometry[anchor]
+                    ZStack(alignment: .topLeading) {
+                        Color.black.opacity(0.001).onTapGesture { engineMenuOpen = false }
+                        engineMenuPanel
+                            .padding(.leading, max(8, button.minX))
+                            .frame(width: geometry.size.width, height: max(0, button.minY - 4), alignment: .bottomLeading)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottomLeading)))
+                    }
+                    .onExitCommand { engineMenuOpen = false }
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: engineMenuOpen)
+        .onAppear { focused = true; chat.reloadHistory(); Task { await limits.refreshCodex(); await health.refresh() } }
         .onDisappear { dictation.stop() }
     }
 
@@ -168,6 +194,9 @@ struct ChatMiniAppView: View {
     private var composer: some View {
         let hasContent = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty
         return VStack(alignment: .leading, spacing: 8) {
+            if let problem = health.problem(for: chat.engine) {
+                EngineProblemView(engine: chat.engine, problem: problem)
+            }
             if !files.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -248,7 +277,7 @@ struct ChatMiniAppView: View {
             .background(composerColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(focused ? 0.14 : 0.07)))
             HStack(spacing: 8) {
-                Text(chat.engine.chatName).font(.system(size: 12)).foregroundStyle(.secondary)
+                engineMenu
                 Spacer(minLength: 8)
                 modelMenu
                 usageButton
@@ -257,6 +286,45 @@ struct ChatMiniAppView: View {
         }
         // Same width and side padding as the transcript, so the bar lines up with the messages.
         .frame(maxWidth: 836).padding(.horizontal, miniApp == nil ? 32 : 16).padding(.bottom, miniApp == nil ? 22 : 12)
+    }
+
+    /// The engine that answers, with a warning dot when it cannot; opens the list to switch.
+    private var engineMenu: some View {
+        let problem = health.problem(for: chat.engine)
+        return Button { engineMenuOpen.toggle(); Task { await health.refresh() } } label: {
+            HStack(spacing: 5) {
+                if problem != nil { Circle().fill(Color.orange).frame(width: 7, height: 7) }
+                Text(chat.engine.chatName).font(.system(size: 12))
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6).frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).modifier(ChromeHoverSurface())
+        .anchorPreference(key: EngineButtonAnchorKey.self, value: .bounds) { $0 }
+        .help(problem == nil ? "Switch the engine that answers" : "\(chat.engine.chatName) needs attention")
+        .accessibilityLabel("Engine: \(chat.engine.chatName)")
+    }
+
+    private var engineMenuPanel: some View {
+        OptionsMenuSurface {
+            OptionsSectionTitle(title: "Engine")
+            ForEach(WorkerKind.allCases) { engine in
+                let problem = health.problem(for: engine)
+                OptionsRow(title: engine.chatName, checked: engine == chat.engine,
+                           trailing: problem == .notInstalled ? "Not installed" : problem == .signedOut ? "Not signed in" : nil) {
+                    appStore.setChatWorker(engine)
+                    engineMenuOpen = false
+                }
+                .disabled(runMonitor.busy && engine != chat.engine)
+            }
+            if runMonitor.busy {
+                Text("Wait for the running reply to finish.").font(.system(size: 11)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+            }
+        }
+        .frame(width: 240)
     }
 
     /// A small ring with the share of the plan limit used; opens the limits panel.
@@ -447,6 +515,11 @@ private struct UsageBar: View {
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
     }
+}
+
+private struct EngineButtonAnchorKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>?
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }
 
 private struct ModelButtonAnchorKey: PreferenceKey {
