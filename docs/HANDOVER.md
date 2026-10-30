@@ -105,6 +105,7 @@ Backups made during the session are in `~/orc-backup-2026-10-27/` (state.json, o
 9. Rename the product (no orchestrator any more). The identifiers `ai.orc.pm`, `OrcPM`, `window.orc`, `orc-miniapp`, `orc-git`,
    `_orc._tcp` become public API for third-party apps, so decide before publishing.
 10. Tests for the delivery pairing and rate limit are still missing.
+11. Later: more Mac areas for mini apps, such as an edge sidebar and a dynamic-island style bar at the top of the screen, and the ability to build apps for them (canvas task `tmacareas`). Idea only; nothing built.
 
 ## Working agreements with the owner (Vlad)
 

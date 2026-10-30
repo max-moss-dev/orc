@@ -52,14 +52,15 @@ struct FloatingPanelView: View {
     @State private var query = ""
     @State private var launcherOpen = true
     @State private var appChatOpenIDs: Set<UUID> = []
-    @State private var versionsOpen = false
+    /// Tabs whose versions sidebar is open. Like the chat, it belongs to one tab, not to the window.
+    @State private var versionsOpenIDs: Set<UUID> = []
     @AppStorage("OrcSidebarWidth") private var sidebarWidth = 400.0
     @State private var isFullScreen = false
     @State private var menuOpen = false
     @State private var shortcutsOpen = false
     @State private var contextMenu: ContextMenuRequest?
     @State private var draggingTab: UUID?
-    @State private var restoredPinned = false
+    @State private var restoredWorkspace = false
     @ObservedObject private var versionControl = AppVersionControl.shared
     @ObservedObject private var backgrounds = WebBackgroundTracker.shared
     @State private var searchFocused = true
@@ -71,6 +72,14 @@ struct FloatingPanelView: View {
         if let diff = auxTabs.first(where: { $0.id == selectedID }) { return store.miniApp(with: diff.appID) }
         return openedTabs.first { $0.id == selectedID }.flatMap { store.miniApp(with: $0.appID) }
     }
+    private var versionsOpen: Bool {
+        get { selectedID.map(versionsOpenIDs.contains) ?? false }
+        nonmutating set {
+            guard let id = selectedID else { return }
+            if newValue { versionsOpenIDs.insert(id) } else { versionsOpenIDs.remove(id) }
+        }
+    }
+    private var versionsBinding: Binding<Bool> { Binding(get: { versionsOpen }, set: { versionsOpen = $0 }) }
     private var isAppChatOpen: Bool { selectedID.map(appChatOpenIDs.contains) ?? false }
 
     private func toggleAppChat() {
@@ -103,7 +112,7 @@ struct FloatingPanelView: View {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         if let app = selectedApp, app.runtimeFolderPath != nil {
-                            AppVersionBanner(app: app, showDetails: $versionsOpen,
+                            AppVersionBanner(app: app, showDetails: versionsBinding,
                                              fill: backgrounds.color(for: app.id) ?? WorkspaceChrome.contentColor).id(selectedID)
                         }
                         ZStack {
@@ -221,19 +230,19 @@ struct FloatingPanelView: View {
         .onReceive(NotificationCenter.default.publisher(for: .orcOpenSettings)) { _ in openSettings() }
         .onAppear {
             if OrcSettings.pending { openSettings() } else { searchFocused = true }
-            restorePinned()
+            restoreWorkspace()
             versionControl.startMonitoring(apps: { store.allMiniApps }, reload: { store.reloadRuntimeMiniApps(announceInChat: false) })
         }
         .onChangeCompat(of: query) { _ in highlighted = 0 }
+        .onChangeCompat(of: workspace) { _ in saveWorkspace() }
         .onChangeCompat(of: selectedID) { _ in
             if let app = selectedApp { Task { await versionControl.refresh(app) } }
         }
         .onChangeCompat(of: store.allMiniApps.map(\.id)) { ids in
-            restorePinned()
-            let before = openedTabs.count
+            restoreWorkspace()
             openedTabs.removeAll { !ids.contains($0.appID) }
-            if openedTabs.count != before { savePinned() }
-            appChatOpenIDs.formIntersection(openedTabs.map(\.id))
+            appChatOpenIDs.formIntersection(openedTabs.map(\.id) + auxTabs.map(\.id))
+            versionsOpenIDs.formIntersection(openedTabs.map(\.id) + auxTabs.map(\.id))
             auxTabs.removeAll { !ids.contains($0.appID) }
             if let selectedID, !tabExists(selectedID) { showLauncher() }
         }
@@ -276,7 +285,7 @@ struct FloatingPanelView: View {
             // The tabs reorder live under the pointer, so no floating copy of the pill follows it.
             Color.clear.frame(width: 1, height: 1)
         }
-        .onDrop(of: [.text], delegate: TabReorderDelegate(target: entry.tab, tabs: $openedTabs, dragging: $draggingTab, onMoved: savePinned))
+        .onDrop(of: [.text], delegate: TabReorderDelegate(target: entry.tab, tabs: $openedTabs, dragging: $draggingTab, onMoved: {}))
         .onRightClick { point in
             var items = [OptionsItem(title: entry.tab.pinned ? "Unpin Tab" : "Pin Tab", icon: entry.tab.pinned ? "pin.slash" : "pin") { togglePin(entry.tab.id) }]
             if entry.app.kind == "chat" {
@@ -548,28 +557,89 @@ struct FloatingPanelView: View {
         searchFocused = false
     }
 
+    // MARK: Workspace persistence
+
+    private static let workspaceKey = "OrcWorkspace"
     private static let pinnedKey = "OrcPinnedTabs"
 
-    private func savePinned() {
-        UserDefaults.standard.set(openedTabs.filter(\.pinned).map { $0.appID.uuidString }, forKey: Self.pinnedKey)
+    /// What a relaunch brings back. Tabs have new ids every launch, so these refer to each other by position.
+    private struct SavedWorkspace: Codable, Equatable {
+        struct Tab: Codable, Equatable { var appID: UUID; var pinned: Bool; var chat: Bool; var versions: Bool }
+        struct Aux: Codable, Equatable { var editor: Bool; var appID: UUID; var path: String; var chat: Bool; var versions: Bool }
+        var tabs: [Tab]
+        var aux: [Aux]
+        var settings: Bool
+        var launcher: Bool
+        /// "tab:2", "aux:0", "settings" or "launcher".
+        var selected: String
+    }
+
+    private var workspace: SavedWorkspace {
+        var selected = "launcher"
+        if let id = selectedID {
+            if let index = openedTabs.firstIndex(where: { $0.id == id }) { selected = "tab:\(index)" }
+            else if let index = auxTabs.firstIndex(where: { $0.id == id }) { selected = "aux:\(index)" }
+            else if id == OrcSettings.tabID && settingsOpen { selected = "settings" }
+        }
+        return SavedWorkspace(
+            tabs: openedTabs.map { .init(appID: $0.appID, pinned: $0.pinned, chat: appChatOpenIDs.contains($0.id), versions: versionsOpenIDs.contains($0.id)) },
+            aux: auxTabs.map { .init(editor: $0.kind == .editor, appID: $0.appID, path: $0.path, chat: appChatOpenIDs.contains($0.id), versions: versionsOpenIDs.contains($0.id)) },
+            settings: settingsOpen, launcher: launcherOpen, selected: selected)
+    }
+
+    private func saveWorkspace() {
+        guard restoredWorkspace, let data = try? JSONEncoder().encode(workspace) else { return }
+        UserDefaults.standard.set(data, forKey: Self.workspaceKey)
     }
 
     private func togglePin(_ id: UUID) {
         guard let index = openedTabs.firstIndex(where: { $0.id == id }) else { return }
         openedTabs[index].pinned.toggle()
         openedTabs = openedTabs.filter(\.pinned) + openedTabs.filter { !$0.pinned }
-        savePinned()
     }
 
-    /// Pinned tabs come back after a relaunch, once the apps have loaded.
-    private func restorePinned() {
-        guard !restoredPinned, !store.allMiniApps.isEmpty else { return }
-        restoredPinned = true
-        let ids = (UserDefaults.standard.stringArray(forKey: Self.pinnedKey) ?? []).compactMap(UUID.init)
-        let restored = ids.filter { store.miniApp(with: $0) != nil }.map { PanelTab(appID: $0, pinned: true) }
-        guard !restored.isEmpty else { return }
-        openedTabs = restored + openedTabs
-        if selectedID == nil { selectedID = restored.first?.id; launcherOpen = false }
+    /// The tabs, their order, the selected one and each tab's sidebars come back after a relaunch, once the apps have loaded.
+    private func restoreWorkspace() {
+        guard !restoredWorkspace, !store.allMiniApps.isEmpty else { return }
+        restoredWorkspace = true
+        let defaults = UserDefaults.standard
+        guard let data = defaults.data(forKey: Self.workspaceKey), let saved = try? JSONDecoder().decode(SavedWorkspace.self, from: data) else {
+            // Before whole workspaces were saved, only the pinned tabs were.
+            let ids = (defaults.stringArray(forKey: Self.pinnedKey) ?? []).compactMap(UUID.init)
+            let restored = ids.filter { store.miniApp(with: $0) != nil }.map { PanelTab(appID: $0, pinned: true) }
+            guard !restored.isEmpty else { return }
+            openedTabs = restored + openedTabs
+            if selectedID == nil { selectedID = restored.first?.id; launcherOpen = false }
+            return
+        }
+        guard openedTabs.isEmpty, auxTabs.isEmpty else { return }
+        var restoredIDs: [String: UUID] = [:]
+        var tabs: [PanelTab] = []
+        for (index, item) in saved.tabs.enumerated() where store.miniApp(with: item.appID) != nil {
+            let tab = PanelTab(appID: item.appID, pinned: item.pinned)
+            tabs.append(tab)
+            restoredIDs["tab:\(index)"] = tab.id
+            if item.chat { appChatOpenIDs.insert(tab.id) }
+            if item.versions { versionsOpenIDs.insert(tab.id) }
+        }
+        // Diffs describe changes that may be gone, so only editors come back.
+        var aux: [AuxTab] = []
+        for (index, item) in saved.aux.enumerated() where item.editor && store.miniApp(with: item.appID)?.runtimeFolderPath != nil {
+            let tab = AuxTab(kind: .editor, appID: item.appID)
+            aux.append(tab)
+            restoredIDs["aux:\(index)"] = tab.id
+            if item.chat { appChatOpenIDs.insert(tab.id) }
+            if item.versions { versionsOpenIDs.insert(tab.id) }
+        }
+        openedTabs = tabs
+        auxTabs = aux
+        settingsOpen = saved.settings
+        launcherOpen = saved.launcher || (tabs.isEmpty && aux.isEmpty && !saved.settings)
+        if saved.selected == "settings", saved.settings { selectedID = OrcSettings.tabID }
+        else if let id = restoredIDs[saved.selected] { selectedID = id }
+        else if saved.selected == "launcher", launcherOpen { selectedID = nil }
+        else { selectedID = tabs.last?.id ?? aux.last?.id ?? (settingsOpen ? OrcSettings.tabID : nil) }
+        if selectedID != nil || !launcherOpen { searchFocused = false }
     }
 
     /// `force` closes a pinned tab too (⌘W); the close button and shift-⌘W keep pinned tabs.
@@ -600,6 +670,7 @@ struct FloatingPanelView: View {
             }
             let tab = auxTabs.remove(at: index)
             appChatOpenIDs.remove(id)
+            versionsOpenIDs.remove(id)
             if selectedID == id {
                 // Back to the app the changes belong to.
                 if let owner = openedTabs.first(where: { $0.appID == tab.appID }) ?? openedTabs.last { selectedID = owner.id }
@@ -609,10 +680,9 @@ struct FloatingPanelView: View {
             return
         }
         guard let index = openedTabs.firstIndex(where: { $0.id == id }), force || !openedTabs[index].pinned else { return }
-        let wasPinned = openedTabs[index].pinned
         openedTabs.remove(at: index)
-        if wasPinned { savePinned() }
         appChatOpenIDs.remove(id)
+        versionsOpenIDs.remove(id)
         ChatStore.releaseTab(id)
         if selectedID == id {
             selectedID = openedTabs.isEmpty ? nil : openedTabs[min(index, openedTabs.count - 1)].id
@@ -621,6 +691,7 @@ struct FloatingPanelView: View {
         orphaned.forEach { FileEditorModel.release($0) }
         auxTabs.removeAll { orphaned.contains($0.id) }
         appChatOpenIDs.subtract(orphaned)
+        versionsOpenIDs.subtract(orphaned)
         if let current = selectedID, !tabExists(current) {
             selectedID = openedTabs.last?.id ?? auxTabs.last?.id ?? (settingsOpen ? OrcSettings.tabID : nil)
         }
