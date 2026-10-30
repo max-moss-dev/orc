@@ -42,6 +42,7 @@ struct FloatingPanelView: View {
     @State private var launcherOpen = true
     @State private var appChatOpenIDs: Set<UUID> = []
     @State private var versionsOpen = false
+    @AppStorage("OrcSidebarWidth") private var sidebarWidth = 400.0
     @State private var isFullScreen = false
     @State private var menuOpen = false
     @State private var shortcutsOpen = false
@@ -59,7 +60,8 @@ struct FloatingPanelView: View {
 
     private func toggleAppChat() {
         guard let id = selectedID else { return }
-        if appChatOpenIDs.contains(id) { appChatOpenIDs.remove(id) } else { appChatOpenIDs.insert(id) }
+        if appChatOpenIDs.contains(id) && !versionsOpen { appChatOpenIDs.remove(id) }
+        else { versionsOpen = false; appChatOpenIDs.insert(id) }
     }
     private var filteredApps: [MiniAppDefinition] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -103,15 +105,21 @@ struct FloatingPanelView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if isAppChatOpen, let app = selectedApp, let tabID = selectedID {
-                        ChatMiniAppView(chat: ChatStore.forMiniApp(app), miniApp: app) {
-                            appChatOpenIDs.remove(tabID)
+                    if let app = selectedApp, let tabID = selectedID {
+                        if versionsOpen, app.runtimeFolderPath != nil {
+                            ResizableSidebar(width: $sidebarWidth, available: geometry.size.width) {
+                                AppVersionControlView(app: app) { versionsOpen = false }
+                            }
+                            .id("versions-" + tabID.uuidString)
+                        } else if isAppChatOpen {
+                            ResizableSidebar(width: $sidebarWidth, available: geometry.size.width) {
+                                ChatMiniAppView(chat: ChatStore.forMiniApp(app), miniApp: app) {
+                                    appChatOpenIDs.remove(tabID)
+                                }
+                                .id(tabID)
+                                .accessibilityIdentifier("miniapp-chat-" + app.id.uuidString)
+                            }
                         }
-                        .id(tabID)
-                        .frame(width: min(420, max(320, geometry.size.width * 0.38)))
-                        // A hairline in the text colour at 10%: visible on any app background without being a hard edge.
-                        .overlay(alignment: .leading) { Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 1) }
-                        .accessibilityIdentifier("miniapp-chat-" + app.id.uuidString)
                     }
                 }
             }
@@ -168,19 +176,6 @@ struct FloatingPanelView: View {
             }
         }
         .animation(.easeOut(duration: 0.12), value: shortcutsOpen)
-        .overlay(alignment: .topTrailing) {
-            // Versions and GitHub hang under the toolbar like the options menu.
-            if versionsOpen, let app = selectedApp, app.runtimeFolderPath != nil {
-                ZStack(alignment: .topTrailing) {
-                    Color.black.opacity(0.001).onTapGesture { versionsOpen = false }
-                    AppVersionControlView(app: app)
-                        .padding(.top, WorkspaceChrome.toolbarHeight - 2).padding(.trailing, 8)
-                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
-                }
-                .onExitCommand { versionsOpen = false }
-            }
-        }
-        .animation(.easeOut(duration: 0.12), value: versionsOpen)
         .animation(.easeOut(duration: 0.12), value: menuOpen)
         .background(WorkspaceChrome.stripColor)
         .ignoresSafeArea(.container, edges: .top)
@@ -207,6 +202,10 @@ struct FloatingPanelView: View {
             if let selectedID { close(selectedID, force: true) }
             else if openedTabs.isEmpty { FloatingPanelController.shared.hide() }
             else { closeLauncher() }
+        }
+        .onChangeCompat(of: versionsOpen) { open in
+            // The right side shows the versions or the chat, not both.
+            if open, let selectedID { appChatOpenIDs.remove(selectedID) }
         }
         .onChangeCompat(of: store.requestedMiniAppID) { id in
             if let app = store.miniApp(with: id) { open(app, forceNew: false) }
@@ -316,10 +315,10 @@ struct FloatingPanelView: View {
             Button { toggleAppChat() } label: {
                 Image(systemName: "bubble.left.and.bubble.right")
                     .font(.system(size: 15))
-                    .foregroundStyle(isAppChatOpen && selectedApp != nil ? Color.primary : Color.secondary)
+                    .foregroundStyle(isAppChatOpen && !versionsOpen && selectedApp != nil ? Color.primary : Color.secondary)
                     .frame(width: 32, height: 32)
                     // Open state: a grey plate, not an accent colour.
-                    .background(Color.primary.opacity(isAppChatOpen && selectedApp != nil ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
+                    .background(Color.primary.opacity(isAppChatOpen && !versionsOpen && selectedApp != nil ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
             }
             .disabled(selectedApp == nil)
             .help(selectedApp.map { "Chat about \($0.name)" } ?? "Open an app to start its dedicated chat")

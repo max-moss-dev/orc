@@ -26,8 +26,9 @@ Placement and behaviour:
 - Behind the menu, a transparent full-size layer closes it on click. Escape closes it too (`.onExitCommand`).
 - Appear and disappear with a 0.12 s ease-out fade plus a 0.97 scale from the anchor corner.
 - Close the menu before running an action that opens something else (sheet, popover, new tab).
-- Larger panels (Versions and GitHub, `AppVersionControlView`) use the same surface, section titles and rows,
-  hang under the toolbar like the options menu, and confirm risky actions inline (Restore → Cancel / Restore) rather than with an alert.
+- Larger content (Versions and GitHub) is not a menu but a right sidebar, like the app chat: `ResizableSidebar` in
+  `OrcControls.swift`. Its left edge drags to resize (300 pt up to 60% of the window, remembered, shared by chat and versions);
+  the chat and versions never show at once. Risky actions inside it confirm inline (Restore → Cancel / Restore), not with an alert.
 
 ## Tab bar
 
@@ -39,9 +40,10 @@ Placement and behaviour:
   The selected pinned tab gets the app colour at 20% plus a 1.5 pt border in the app colour.
 - The content sits inset 6 pt left, right and bottom, radius 10, framed by the tab-bar colour.
 
-## Buttons
+## Buttons and controls
 
 - Main action: `PrimaryButtonStyle` (solid pill in the text colour, inverted text). Never the system blue `.borderedProminent`.
+- Checkboxes: `OrcCheckboxStyle` (rounded square filled with the text colour), never the system checkbox.
 - Toolbar icons: `ChromeButtonStyle` (32 pt target, grey hover plate).
 
 ## Colours
