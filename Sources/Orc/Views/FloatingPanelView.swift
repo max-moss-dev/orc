@@ -268,6 +268,8 @@ struct FloatingPanelView: View {
             store.requestedMiniAppID = nil
         }
         .background {
+            Button("Reload App") { if let app = selectedApp, app.kind != "chat" { store.reloadPage(of: app) } }
+                .keyboardShortcut("r", modifiers: .command).hidden()
             Button("Find an App", action: showLauncher)
                 .keyboardShortcut("k", modifiers: .command).hidden()
             Button("Next App", action: cycleApp)
@@ -363,18 +365,6 @@ struct FloatingPanelView: View {
             }
             }
             if let app = selectedApp, app.runtimeFolderPath != nil {
-                let stale = store.staleApps.contains(app.id)
-                Button { store.reloadPage(of: app) } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14))
-                        .foregroundStyle(stale ? Color.primary : Color.secondary)
-                        .frame(width: 32, height: 32)
-                        .overlay(alignment: .topTrailing) {
-                            if stale { Circle().fill(Color.orange).frame(width: 7, height: 7).offset(x: -4, y: 4) }
-                        }
-                }
-                .help(stale ? "The files of \(app.name) changed. Reload the page to see the change." : "Reload \(app.name)")
-                .accessibilityLabel("Reload app")
                 Button { toggleEditor(app) } label: {
                     Image(systemName: "folder")
                         .font(.system(size: 15))

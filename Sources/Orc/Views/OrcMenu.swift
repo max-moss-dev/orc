@@ -140,6 +140,7 @@ enum OrcShortcuts {
             Item(title: "Close tab", keys: ["⌘", "W"]),
             Item(title: "Next tab", keys: ["⌃", "⇥"]),
             Item(title: "Find an app", keys: ["⌘", "K"]),
+            Item(title: "Reload the app", keys: ["⌘", "R"]),
         ]),
         Group(title: "Chat", items: [
             Item(title: "Send message", keys: ["⏎"]),
