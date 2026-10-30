@@ -15,6 +15,7 @@ struct ChatMiniAppView: View {
     @State private var modelMenuOpen = false
     @State private var addMenuOpen = false
     @State private var contextOpen = false
+    @State private var scrolledAway = false
     @State private var historyOpen = false
     @State private var usageOpen = false
     @State private var engineMenuOpen = false
@@ -203,6 +204,7 @@ struct ChatMiniAppView: View {
     }
 
     private var transcript: some View {
+        GeometryReader { viewport in
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 32) {
@@ -220,13 +222,40 @@ struct ChatMiniAppView: View {
                             .id(message.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
+                        .background(GeometryReader { marker in
+                            Color.clear.preference(key: TranscriptBottomKey.self, value: marker.frame(in: .named("chatScroll")).maxY)
+                        })
                 }
                 .padding(.horizontal, miniApp == nil ? 32 : 16).padding(.top, 20).padding(.bottom, 28)
                 .frame(maxWidth: 900).frame(maxWidth: .infinity)
             }
+            .coordinateSpace(name: "chatScroll")
+            .onPreferenceChange(TranscriptBottomKey.self) { bottom in
+                let away = bottom > viewport.size.height + 48
+                if away != scrolledAway { scrolledAway = away }
+            }
             .compatDefaultScrollAnchorBottom()
             .onChangeCompat(of: chat.current?.messages.count) { _ in proxy.scrollTo("bottom", anchor: .bottom) }
             .onChangeCompat(of: chat.selectedID) { _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            .overlay(alignment: .bottom) {
+                if scrolledAway {
+                    Button { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } } label: {
+                        Image(systemName: "arrow.down").font(.system(size: 13, weight: .semibold))
+                            .frame(width: 32, height: 32)
+                            .background(composerColor, in: Circle())
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.14)))
+                            .shadow(color: .black.opacity(0.25), radius: 4, y: 1)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 14)
+                    .help("Scroll to the end")
+                    .accessibilityLabel("Scroll to the end")
+                    .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: scrolledAway)
+        }
         }
     }
 
@@ -588,6 +617,12 @@ struct ChatMiniAppView: View {
         draft = ""; files = []; inputHeight = 23
         focused = true; focusRequest += 1
     }
+}
+
+/// Where the end of the transcript sits in the scroll view; far below the visible area when the user has scrolled up.
+private struct TranscriptBottomKey: PreferenceKey {
+    static var defaultValue: CGFloat = .infinity
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 private struct ContextButtonAnchorKey: PreferenceKey {
