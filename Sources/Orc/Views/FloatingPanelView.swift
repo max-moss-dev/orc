@@ -72,6 +72,12 @@ struct FloatingPanelView: View {
         if let diff = auxTabs.first(where: { $0.id == selectedID }) { return store.miniApp(with: diff.appID) }
         return openedTabs.first { $0.id == selectedID }.flatMap { store.miniApp(with: $0.appID) }
     }
+    /// The app whose editor tab is selected, for the toolbar's Files button.
+    private var selectedEditorApp: MiniAppDefinition? {
+        guard let tab = auxTabs.first(where: { $0.id == selectedID && $0.kind == .editor }) else { return nil }
+        return store.miniApp(with: tab.appID)
+    }
+
     private var versionsOpen: Bool {
         get { selectedID.map(versionsOpenIDs.contains) ?? false }
         nonmutating set {
@@ -341,7 +347,7 @@ struct FloatingPanelView: View {
                         .help(launcherOpen ? "Go to the new tab · ⌘T" : "New launcher tab · ⌘T")
                         .accessibilityLabel("New launcher tab")
                         .keyboardShortcut("t", modifiers: .command)
-                        .padding(.bottom, 3).padding(.leading, 2)
+                        .padding(.bottom, 8).padding(.leading, 2)
                         .id("new-tab-button")
                     }
                     .frame(minWidth: strip.size.width, minHeight: WorkspaceChrome.toolbarHeight,
@@ -356,6 +362,15 @@ struct FloatingPanelView: View {
             }
             }
             if let app = selectedApp, app.runtimeFolderPath != nil {
+                Button { openEditor(app) } label: {
+                    Image(systemName: "folder")
+                        .font(.system(size: 15))
+                        .foregroundStyle(selectedEditorApp?.id == app.id ? Color.primary : Color.secondary)
+                        .frame(width: 32, height: 32)
+                        .background(Color.primary.opacity(selectedEditorApp?.id == app.id ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
+                }
+                .help("Files of \(app.name): open and edit them")
+                .accessibilityLabel("Files")
                 let repo = versionControl.state(for: app)
                 Button { versionsOpen.toggle() } label: {
                     GitHubMark()
@@ -779,7 +794,7 @@ private struct WorkspaceTab: View {
         HStack(spacing: 0) {
             Button(action: select) {
                 HStack(spacing: 7) {
-                    if let app { AppGlyph(app: app, size: 20) }
+                    if let app { AppGlyph(app: app, size: 20, iconScale: 0.72, tile: false) }
                     else { Image(systemName: symbol).frame(width: 20) }
                     Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1)
                 }
