@@ -274,6 +274,13 @@ struct FloatingPanelView: View {
                 .keyboardShortcut("k", modifiers: .command).hidden()
             Button("Next App", action: cycleApp)
                 .keyboardShortcut(.tab, modifiers: .control).hidden()
+            Button("Grab a Screenshot") {
+                if let app = selectedApp, let tabID = selectedID {
+                    let store = app.kind == "chat" ? ChatStore.forTab(tabID) : (isAppChatOpen ? ChatStore.forMiniApp(app) : nil)
+                    if let store { NotificationCenter.default.post(name: .orcGrabScreenshot, object: store) }
+                }
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift]).hidden()
             Button("Keyboard Shortcuts") { menuOpen = false; shortcutsOpen.toggle() }
                 .keyboardShortcut("/", modifiers: .command).hidden()
         }

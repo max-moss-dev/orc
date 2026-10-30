@@ -146,6 +146,7 @@ enum OrcShortcuts {
             Item(title: "Send message", keys: ["⏎"]),
             Item(title: "New line or list item", keys: ["⇧", "⏎"]),
             Item(title: "Paste an image", keys: ["⌘", "V"]),
+            Item(title: "Grab a screenshot", keys: ["⌘", "⇧", "S"]),
             Item(title: "Close the menu", keys: ["⎋"]),
         ]),
         Group(title: "Orc", items: [

@@ -16,6 +16,8 @@ struct ClaudeStreamParser {
     }
 
     private var openTools: [String: ChatActivity] = [:]
+    /// Prompt size of the latest model call: what the conversation weighs in the context window right now.
+    private var lastContext = 0
     // Partial messages: what each block of the message being streamed has so far.
     private var streamMessageID = UUID().uuidString
     private var streamBlocks: [Int: (kind: String, text: String)] = [:]
@@ -87,6 +89,10 @@ struct ClaudeStreamParser {
         guard let message = object["message"] as? [String: Any], message["model"] as? String != "<synthetic>",
               let blocks = message["content"] as? [[String: Any]] else { return Output() }
         let messageID = message["id"] as? String ?? UUID().uuidString
+        if let usage = message["usage"] as? [String: Any] {
+            let size = (usage["input_tokens"] as? Int ?? 0) + (usage["cache_read_input_tokens"] as? Int ?? 0) + (usage["cache_creation_input_tokens"] as? Int ?? 0)
+            if size > 0 { lastContext = size }
+        }
         var output = Output()
         var texts: [String] = []
         for (index, block) in blocks.enumerated() {
@@ -135,7 +141,8 @@ struct ClaudeStreamParser {
         // Same "input N, output M tokens" wording as Codex, so the chat can total it for either engine.
         let usage = object["usage"] as? [String: Any]
         let input = (usage?["input_tokens"] as? Int ?? 0) + (usage?["cache_read_input_tokens"] as? Int ?? 0) + (usage?["cache_creation_input_tokens"] as? Int ?? 0)
-        let detail = usage.map { _ in "input \(input), output \(usage?["output_tokens"] as? Int ?? 0) tokens" }
+        let context = lastContext > 0 ? ", context \(lastContext)" : ""
+        let detail = usage.map { _ in "input \(input), output \(usage?["output_tokens"] as? Int ?? 0) tokens" + context }
         return Output(activities: [ChatActivity(id: UUID().uuidString, kind: "log", title: "Turn finished", detail: detail, running: false)], answer: text)
     }
 

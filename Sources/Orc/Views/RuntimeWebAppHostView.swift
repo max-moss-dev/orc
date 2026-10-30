@@ -46,7 +46,7 @@ private struct RuntimeWebView: NSViewRepresentable {
     var miniApp: MiniAppDefinition
     var folderURL: URL
     var entryURL: URL
-    /// Changes whenever a file of the app changes; it only marks the page as out of date.
+    /// Changes whenever a file of the app changes; the page loads again.
     var versionToken: String
     /// Changes when the page should be loaded again.
     var reloadCount: Int
@@ -90,7 +90,7 @@ private struct RuntimeWebView: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.store = store
         coordinator.miniApp = miniApp
-        let signature = entryURL.path + "::\(reloadCount)"
+        let signature = entryURL.path + "::\(reloadCount)::" + versionToken
         guard coordinator.lastSignature != signature else {
             if coordinator.loadedVersionToken != versionToken {
                 let id = miniApp.id, store = store

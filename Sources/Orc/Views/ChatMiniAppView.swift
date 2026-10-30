@@ -13,6 +13,8 @@ struct ChatMiniAppView: View {
     @Binding private var files: [URL]
     @State private var focused = false
     @State private var modelMenuOpen = false
+    @State private var addMenuOpen = false
+    @State private var contextOpen = false
     @State private var historyOpen = false
     @State private var usageOpen = false
     @State private var engineMenuOpen = false
@@ -95,6 +97,42 @@ struct ChatMiniAppView: View {
             }
         }
         .animation(.easeOut(duration: 0.12), value: usageOpen)
+        .overlayPreferenceValue(ContextButtonAnchorKey.self) { anchor in
+            GeometryReader { geometry in
+                if contextOpen, let anchor {
+                    let button = geometry[anchor]
+                    ZStack(alignment: .topLeading) {
+                        Color.black.opacity(0.001).onTapGesture { contextOpen = false }
+                        contextPanel
+                            .padding(.trailing, max(0, geometry.size.width - button.maxX))
+                            .frame(width: geometry.size.width, height: max(0, button.minY - 4), alignment: .bottomTrailing)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottomTrailing)))
+                    }
+                    .onExitCommand { contextOpen = false }
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: contextOpen)
+        .overlayPreferenceValue(AddButtonAnchorKey.self) { anchor in
+            // Opens upward from the plus button, left edges aligned.
+            GeometryReader { geometry in
+                if addMenuOpen, let anchor {
+                    let button = geometry[anchor]
+                    ZStack(alignment: .topLeading) {
+                        Color.black.opacity(0.001).onTapGesture { addMenuOpen = false }
+                        addMenuPanel
+                            .padding(.leading, max(0, button.minX))
+                            .frame(width: geometry.size.width, height: max(0, button.minY - 4), alignment: .bottomLeading)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottomLeading)))
+                    }
+                    .onExitCommand { addMenuOpen = false }
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: addMenuOpen)
+        .onReceive(NotificationCenter.default.publisher(for: .orcGrabScreenshot)) { note in
+            if (note.object as? ChatStore) === chat { grabScreenshot() }
+        }
         .overlayPreferenceValue(ModelButtonAnchorKey.self) { anchor in
             // Hangs above the model button, right edges aligned, wherever the composer sits.
             GeometryReader { geometry in
@@ -239,9 +277,11 @@ struct ChatMiniAppView: View {
                                  onEdit: { chat.removeQueued(index); draft = text; focused = true; focusRequest += 1 })
             }
             HStack(alignment: .bottom, spacing: 6) {
-                Button(action: attachFiles) {
+                Button { addMenuOpen.toggle() } label: {
                     Image(systemName: "plus").font(.system(size: 16, weight: .regular))
-                }.help("Attach files or images")
+                }
+                .help("Add a file or a screenshot")
+                .anchorPreference(key: AddButtonAnchorKey.self, value: .bounds) { $0 }
                 ZStack(alignment: .topLeading) {
                     if draft.isEmpty {
                         Text(chat.running ? "⏎ to queue a follow-up" : "Work with \(chat.engine.chatName)  ·  ⏎ to send")
@@ -282,6 +322,7 @@ struct ChatMiniAppView: View {
                 engineMenu
                 Spacer(minLength: 8)
                 modelMenu
+                contextIndicator
                 usageButton
             }
             .padding(.horizontal, 8)
@@ -327,6 +368,69 @@ struct ChatMiniAppView: View {
             }
         }
         .frame(width: 240)
+    }
+
+    /// Just the share of the context window the conversation fills, orange then red as it is time to start a new chat; opens the details.
+    @ViewBuilder private var contextIndicator: some View {
+        if let usage = chat.contextUsage {
+            Button { contextOpen.toggle() } label: {
+                Text("\(contextPercent(usage))%")
+                    .font(.system(size: 12)).lineLimit(1)
+                    .foregroundStyle(contextColor(usage))
+                    .padding(.horizontal, 6).frame(minHeight: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).modifier(ChromeHoverSurface())
+            .anchorPreference(key: ContextButtonAnchorKey.self, value: .bounds) { $0 }
+            .help("Context used")
+            .accessibilityLabel("Context used: \(contextPercent(usage)) percent")
+        }
+    }
+
+    private func contextPercent(_ usage: (used: Int, limit: Int)) -> Int {
+        min(100, Int((Double(usage.used) / Double(usage.limit) * 100).rounded()))
+    }
+
+    private func contextColor(_ usage: (used: Int, limit: Int)) -> Color {
+        let percent = contextPercent(usage)
+        return percent >= 90 ? Color.red : percent >= 70 ? Color.orange : Color.secondary
+    }
+
+    private var contextPanel: some View {
+        OptionsMenuSurface {
+            OptionsSectionTitle(title: "Context window")
+            if let usage = chat.contextUsage {
+                let percent = Double(contextPercent(usage))
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Used").font(.system(size: 13))
+                        Spacer(minLength: 8)
+                        Text("\(ChatResponseView.compact(usage.used)) of \(ChatResponseView.compact(usage.limit)) tokens")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text("\(Int(percent))%").font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .frame(width: 38, alignment: .trailing)
+                    }
+                    GeometryReader { bar in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.12))
+                            Capsule().fill(UsageBar.color(for: percent)).frame(width: max(4, bar.size.width * percent / 100))
+                        }
+                    }
+                    .frame(height: 5)
+                    HStack {
+                        Text("Left").font(.system(size: 13))
+                        Spacer(minLength: 8)
+                        Text("\(ChatResponseView.compact(max(0, usage.limit - usage.used))) tokens").font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                Text(percent >= 70 ? "The chat is getting long. Start a new chat for better answers." : "Measured at the last reply. Each message sends the whole conversation again.")
+                    .font(.system(size: 11)).foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8).padding(.top, 2).padding(.bottom, 4)
+            }
+        }
+        .frame(width: 320)
     }
 
     /// A small ring with the share of the plan limit used; opens the limits panel.
@@ -378,7 +482,7 @@ struct ChatMiniAppView: View {
     private var modelMenu: some View {
         Button { modelMenuOpen.toggle() } label: {
             (Text(chat.selectedModelName) + Text(" " + chat.effort.capitalized).foregroundColor(.secondary))
-                .font(.system(size: 13))
+                .font(.system(size: 13)).lineLimit(1).fixedSize()
                 .padding(.horizontal, 6).frame(minHeight: 32)
                 .contentShape(Rectangle())
         }
@@ -437,6 +541,20 @@ struct ChatMiniAppView: View {
     }
 
 
+    private var addMenuPanel: some View {
+        OptionsMenuSurface {
+            OptionsRow(title: "Add file", icon: "paperclip") { addMenuOpen = false; attachFiles() }
+            OptionsRow(title: "Grab a screenshot", icon: "camera.viewfinder", trailing: "⌘⇧S") { addMenuOpen = false; grabScreenshot() }
+        }
+        .frame(width: 230)
+    }
+
+    private func grabScreenshot() {
+        Task {
+            if let url = await ScreenshotService.capture() { files.append(url); pasteError = nil; focused = true; focusRequest += 1 }
+        }
+    }
+
     private func attachFiles() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
@@ -470,6 +588,21 @@ struct ChatMiniAppView: View {
         draft = ""; files = []; inputHeight = 23
         focused = true; focusRequest += 1
     }
+}
+
+private struct ContextButtonAnchorKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>?
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
+private struct AddButtonAnchorKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>?
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
+extension Notification.Name {
+    /// ⌘⇧S: grab a screenshot into the chat named by the notification's object.
+    static let orcGrabScreenshot = Notification.Name("OrcGrabScreenshot")
 }
 
 private struct HistoryButtonAnchorKey: PreferenceKey {

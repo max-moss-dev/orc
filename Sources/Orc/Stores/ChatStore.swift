@@ -166,6 +166,19 @@ final class ChatStore: ObservableObject {
 
     var current: LocalConversation? { conversations.first { $0.id == selectedID } }
 
+    /// How full the model's context window is, from the latest finished reply of the selected conversation.
+    /// Claude reports the size of its last model call; Codex only its turn input.
+    var contextUsage: (used: Int, limit: Int)? {
+        guard let steps = current?.messages.last(where: { $0.activity?.contains { $0.title == "Turn finished" } == true })?.activity,
+              let detail = steps.last(where: { $0.title == "Turn finished" })?.detail else { return nil }
+        func number(_ pattern: String) -> Int? {
+            guard let match = detail.range(of: pattern, options: .regularExpression) else { return nil }
+            return Int(detail[match].filter(\.isNumber))
+        }
+        guard let used = number("context \\d+") ?? number("input \\d+"), used > 0 else { return nil }
+        return (used, engine == .claude ? 200_000 : 258_000)
+    }
+
     private init(miniApp: MiniAppDefinition? = nil, freshTab: Bool = false) {
         self.miniApp = miniApp
         directory = miniApp.map {
