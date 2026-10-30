@@ -557,7 +557,13 @@ private struct OpenAppPill: View {
         }
         .buttonStyle(.plain).fixedSize(horizontal: true, vertical: false)
         .disabled(app == nil)
-        .onHover { hovering = $0 }
+        .onHover { inside in
+            guard inside != hovering else { return }
+            hovering = inside
+            // One steady hand over the whole card, pushed and popped in pairs so it cannot flicker or leak.
+            if app != nil { if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() } }
+        }
+        .onDisappear { if hovering, app != nil { NSCursor.pop(); hovering = false } }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .accessibilityLabel("Open \(app?.name ?? "app")")
     }
