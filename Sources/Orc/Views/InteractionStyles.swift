@@ -81,6 +81,7 @@ struct SecondaryButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
+                .lineLimit(1).fixedSize()
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : Color.primary)
                 .padding(.horizontal, 11).frame(minHeight: 26)
@@ -136,6 +137,7 @@ struct PrimaryButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
+                .lineLimit(1).fixedSize()
                 .font(.system(size: compact ? 12 : 13, weight: .semibold))
                 .foregroundStyle(scheme == .dark ? Color.black : Color.white)
                 .padding(.horizontal, compact ? 11 : 14)

@@ -168,7 +168,7 @@ struct SettingsView: View {
                 set: { store.setDesignGuideEnabled($0) }
             ))
             note("Calm colour, restrained motion, light and dark themes. What you ask for in a message always wins; the guide only fills what you did not mention.")
-            HStack(spacing: 8) {
+            WrapLayout {
                 Button(customGuide ? "Edit your guide" : "Customize…") {
                     if !DesignGuide.hasOverride {
                         try? DesignGuide.builtIn.write(to: DesignGuide.overrideURL, atomically: true, encoding: .utf8)
@@ -194,7 +194,7 @@ struct SettingsView: View {
     private var appsSection: some View {
         section("Apps") {
             Text(store.runtimeMiniAppsPath).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-            HStack(spacing: 8) {
+            WrapLayout {
                 Button("Open Apps Folder") { store.openRuntimeMiniAppsFolder() }.buttonStyle(SecondaryButtonStyle())
                 Button("Reload Apps") { store.reloadRuntimeMiniApps(announceInChat: false) }.buttonStyle(SecondaryButtonStyle())
             }

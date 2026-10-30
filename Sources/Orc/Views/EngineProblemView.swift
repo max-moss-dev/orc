@@ -29,7 +29,7 @@ struct EngineProblemView: View {
             case .signedOut:
                 step("Sign in by running this in Terminal", engine.loginCommand)
             }
-            HStack(spacing: 8) {
+            WrapLayout {
                 Button("Open Terminal") {
                     NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"))
                 }
