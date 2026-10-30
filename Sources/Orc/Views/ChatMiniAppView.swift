@@ -517,14 +517,19 @@ private struct ChatResponseView: View {
                                 HStack(spacing: 8) {
                                     if running { OrcLoader(size: 16) }
                                     Text("\(running ? "Working" : "Worked") for \(Self.duration(end.timeIntervalSince(start)))")
-                                    if running, let latest = message.activity?.last(where: { !ChatActivityLog.isBookkeeping($0) }) {
-                                        Text("· \(latest.title)").lineLimit(1)
+                                    if running {
+                                        Text("· \(message.activity?.last(where: { !ChatActivityLog.isBookkeeping($0) })?.title ?? "Thinking…")").lineLimit(1)
                                     }
                                     if !running, let tokens = ChatActivityLog.totalTokens(message.activity ?? []) {
                                         Text("· \(Self.compact(tokens)) tokens").foregroundStyle(.tertiary)
                                     }
                                     Image(systemName: details ? "chevron.down" : "chevron.right").font(.system(size: 11))
-                                }.font(.system(size: 14)).foregroundStyle(.secondary)
+                                    Spacer(minLength: 0)
+                                }
+                                .font(.system(size: 14)).foregroundStyle(.secondary)
+                                // The whole row opens the steps, not only the words.
+                                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                                .contentShape(Rectangle())
                             }.buttonStyle(.plain)
                         }
                         if details {
@@ -534,7 +539,10 @@ private struct ChatResponseView: View {
                     }
                 }
                 if message.text.isEmpty {
-                    HStack(spacing: 8) { OrcLoader(size: 16); Text(message.activity?.last(where: { !ChatActivityLog.isBookkeeping($0) })?.title ?? "Thinking…").foregroundStyle(.secondary) }
+                    // The header above already shows the loader and the current step; only a reply without one needs its own.
+                    if message.startedAt == nil {
+                        HStack(spacing: 8) { OrcLoader(size: 16); Text("Thinking…").foregroundStyle(.secondary) }
+                    }
                 } else {
                     ChatMarkdown(text: message.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
