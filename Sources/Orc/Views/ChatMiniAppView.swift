@@ -14,6 +14,8 @@ struct ChatMiniAppView: View {
     @State private var focused = false
     @State private var modelMenuOpen = false
     @State private var historyOpen = false
+    @State private var usageOpen = false
+    @ObservedObject private var limits = UsageLimits.shared
     @State private var inputHeight: CGFloat = 23
     @State private var focusRequest = 0
     @State private var pasteError: String?
@@ -67,6 +69,23 @@ struct ChatMiniAppView: View {
             }
         }
         .animation(.easeOut(duration: 0.12), value: historyOpen)
+        .overlayPreferenceValue(UsageButtonAnchorKey.self) { anchor in
+            // Hangs above the ring, right edges aligned.
+            GeometryReader { geometry in
+                if usageOpen, let anchor {
+                    let button = geometry[anchor]
+                    ZStack(alignment: .topLeading) {
+                        Color.black.opacity(0.001).onTapGesture { usageOpen = false }
+                        usagePanel
+                            .padding(.trailing, max(0, geometry.size.width - button.maxX))
+                            .frame(width: geometry.size.width, height: max(0, button.minY - 4), alignment: .bottomTrailing)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottomTrailing)))
+                    }
+                    .onExitCommand { usageOpen = false }
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: usageOpen)
         .overlayPreferenceValue(ModelButtonAnchorKey.self) { anchor in
             // Hangs above the model button, right edges aligned, wherever the composer sits.
             GeometryReader { geometry in
@@ -84,7 +103,7 @@ struct ChatMiniAppView: View {
             }
         }
         .animation(.easeOut(duration: 0.12), value: modelMenuOpen)
-        .onAppear { focused = true; chat.reloadHistory() }
+        .onAppear { focused = true; chat.reloadHistory(); Task { await limits.refreshCodex() } }
         .onDisappear { dictation.stop() }
     }
 
@@ -232,11 +251,58 @@ struct ChatMiniAppView: View {
                 Text(chat.engine.chatName).font(.system(size: 12)).foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 modelMenu
+                usageButton
             }
             .padding(.horizontal, 8)
         }
         // Same width and side padding as the transcript, so the bar lines up with the messages.
         .frame(maxWidth: 836).padding(.horizontal, miniApp == nil ? 32 : 16).padding(.bottom, miniApp == nil ? 22 : 12)
+    }
+
+    /// A small ring with the share of the plan limit used; opens the limits panel.
+    private var usageButton: some View {
+        let snapshot = limits.snapshot(for: chat.engine)
+        return Button { usageOpen.toggle(); Task { await limits.refreshCodex() } } label: {
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.18), lineWidth: 2)
+                Circle().trim(from: 0, to: CGFloat((snapshot?.peak ?? 0) / 100))
+                    .stroke(UsageBar.color(for: snapshot?.peak ?? 0), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 14, height: 14)
+            .frame(width: 32, height: 32).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).modifier(ChromeHoverSurface())
+        .anchorPreference(key: UsageButtonAnchorKey.self, value: .bounds) { $0 }
+        .help(snapshot.map { "Plan limits: \(Int($0.peak.rounded()))% of the busiest window used" } ?? "Plan limits")
+        .accessibilityLabel("Plan limits")
+    }
+
+    private var usagePanel: some View {
+        let snapshot = limits.snapshot(for: chat.engine)
+        return OptionsMenuSurface {
+            HStack {
+                OptionsSectionTitle(title: "\(chat.engine.chatName) · plan limits")
+                Spacer()
+            }
+            if let snapshot {
+                ForEach(snapshot.windows, id: \.label) { window in UsageBar(window: window) }
+                Text("Updated \(Self.ago(snapshot.updatedAt))").font(.system(size: 11)).foregroundStyle(.tertiary)
+                    .padding(.horizontal, 8).padding(.top, 2)
+            } else {
+                Text(chat.engine == .claude ? "Limits appear after the first reply." : "Limits appear after Codex has run once.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 6)
+            }
+        }
+        .frame(width: 320)
+    }
+
+    private static func ago(_ date: Date) -> String {
+        let seconds = Int(Date().timeIntervalSince(date))
+        if seconds < 60 { return "just now" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: Date())
     }
 
     private var modelMenu: some View {
@@ -339,6 +405,48 @@ struct ChatMiniAppView: View {
 private struct HistoryButtonAnchorKey: PreferenceKey {
     static var defaultValue: Anchor<CGRect>?
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
+private struct UsageButtonAnchorKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>?
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
+/// One limit window: its name, when it resets, the percentage and a bar.
+private struct UsageBar: View {
+    let window: UsageWindow
+
+    /// Neutral until the limit is close, then amber and red.
+    static func color(for percent: Double) -> Color {
+        percent >= 90 ? WorkspaceChrome.destructiveColor : percent >= 75 ? Color(red: 0.95, green: 0.7, blue: 0.3) : Color.primary.opacity(0.8)
+    }
+
+    private var reset: String {
+        let formatter = DateFormatter()
+        let soon = window.resetsAt.timeIntervalSinceNow < 20 * 3600
+        formatter.setLocalizedDateFormatFromTemplate(soon ? "j:mm" : "EEE j:mm")
+        return "Resets " + (soon ? "at " : "") + formatter.string(from: window.resetsAt)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(window.label).font(.system(size: 13))
+                Spacer(minLength: 8)
+                Text(reset).font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("\(Int(window.percent.rounded()))%").font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .frame(width: 38, alignment: .trailing)
+            }
+            GeometryReader { bar in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.12))
+                    Capsule().fill(Self.color(for: window.percent)).frame(width: max(4, bar.size.width * window.percent / 100))
+                }
+            }
+            .frame(height: 5)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+    }
 }
 
 private struct ModelButtonAnchorKey: PreferenceKey {

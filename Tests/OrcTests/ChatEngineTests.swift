@@ -201,3 +201,23 @@ struct ClaudeSandboxTests {
         #expect(try run(profile, executable, ["auth", "status"], cwd: NSTemporaryDirectory()) == 0)
     }
 }
+
+@Suite struct UsageLimitsTests {
+    @Test func readsClaudeWindowsAsPercentages() throws {
+        let json = #"{"status":"allowed","unifiedWindows":{"seven_day":{"utilization":0.5,"resetsAt":1793577600},"five_hour":{"utilization":0.42,"resetsAt":1793329800}}}"#
+        let info = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let windows = UsageLimits.parseClaude(info)
+        #expect(windows.map(\.label) == ["5-hour limit", "Weekly · all models"])
+        #expect(windows.map { Int($0.percent.rounded()) } == [42, 50])
+        #expect(windows[0].resetsAt == Date(timeIntervalSince1970: 1793329800))
+    }
+
+    @Test func readsCodexLimitsAndIgnoresIncompleteOnes() throws {
+        let json = #"{"primary":{"used_percent":4.0,"window_minutes":300,"resets_at":1793106874},"secondary":{"used_percent":12,"window_minutes":10080,"resets_at":1793618934},"credits":null}"#
+        let limits = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let windows = UsageLimits.parseCodex(limits)
+        #expect(windows.map(\.label) == ["5-hour limit", "Weekly limit"])
+        #expect(windows.map { Int($0.percent) } == [4, 12])
+        #expect(UsageLimits.parseCodex(["primary": ["used_percent": 1]]).isEmpty)
+    }
+}

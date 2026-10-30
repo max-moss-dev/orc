@@ -28,6 +28,15 @@ struct ClaudeStreamParser {
             return assistant(object)
         case "user":
             return toolResults(object)
+        case "rate_limit_event":
+            if let info = object["rate_limit_info"] as? [String: Any] {
+                let windows = UsageLimits.parseClaude(info)
+                if !windows.isEmpty {
+                    let snapshot = UsageSnapshot(windows: windows, updatedAt: Date())
+                    Task { @MainActor in UsageLimits.shared.record(snapshot, for: .claude) }
+                }
+            }
+            return Output()
         case "result":
             return result(object)
         default:
