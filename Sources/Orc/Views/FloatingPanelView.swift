@@ -362,7 +362,7 @@ struct FloatingPanelView: View {
             }
             }
             if let app = selectedApp, app.runtimeFolderPath != nil {
-                Button { openEditor(app) } label: {
+                Button { toggleEditor(app) } label: {
                     Image(systemName: "folder")
                         .font(.system(size: 15))
                         .foregroundStyle(selectedEditorApp?.id == app.id ? Color.primary : Color.secondary)
@@ -725,6 +725,16 @@ struct FloatingPanelView: View {
             selectedID = tab.id
         }
         searchFocused = false
+    }
+
+    /// The Files button: shows the editor, and from the editor goes back to the app's own tab. The editor stays open behind it.
+    private func toggleEditor(_ app: MiniAppDefinition) {
+        if selectedEditorApp?.id == app.id, let owner = openedTabs.first(where: { $0.appID == app.id }) {
+            selectedID = owner.id
+            searchFocused = false
+        } else {
+            openEditor(app)
+        }
     }
 
     /// Opens the app's file editor in a tab (one per app), optionally with a file already open.
