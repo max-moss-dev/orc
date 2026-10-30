@@ -111,8 +111,10 @@ struct PrimaryButtonStyle: ButtonStyle {
                 .foregroundStyle(scheme == .dark ? Color.black : Color.white)
                 .padding(.horizontal, compact ? 11 : 14)
                 .frame(minHeight: compact ? 24 : 30)
-                .background(Color.primary.opacity(configuration.isPressed ? 0.72 : hovering ? 0.86 : 0.94),
+                .background(Color.primary.opacity(configuration.isPressed ? 0.62 : hovering && enabled ? 1 : 0.8),
                             in: RoundedRectangle(cornerRadius: compact ? 7 : 9))
+                .shadow(color: .black.opacity(hovering && enabled && !configuration.isPressed ? 0.28 : 0), radius: 6, y: 2)
+                .scaleEffect(configuration.isPressed ? 0.97 : hovering && enabled ? 1.03 : 1)
                 .contentShape(RoundedRectangle(cornerRadius: compact ? 7 : 9))
                 .opacity(enabled ? 1 : 0.45)
                 .onHover { hovering = $0 }

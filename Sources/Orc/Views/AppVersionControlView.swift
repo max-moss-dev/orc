@@ -15,6 +15,8 @@ private struct VersionCard: ViewModifier {
 struct AppVersionControlView: View {
     let app: MiniAppDefinition
     var onClose: () -> Void = {}
+    /// Opens the file's changes in their own tab.
+    var onOpenDiff: (AppFileChange) -> Void = { _ in }
     @ObservedObject private var control = AppVersionControl.shared
     @ObservedObject private var github = GitHubAccountService.shared
     @Environment(\.colorScheme) private var scheme
@@ -25,7 +27,6 @@ struct AppVersionControlView: View {
     @State private var hoveredVersion: String?
     @State private var hoveredChange: String?
     @State private var confirmDelete: String?
-    @State private var diffFile: AppFileChange?
     /// Advanced mode shows the destructive version actions.
     @AppStorage("appVersionsAdvanced") private var advanced = false
 
@@ -59,9 +60,6 @@ struct AppVersionControlView: View {
         }
         .background(canvas)
         .task { await control.refresh(app) }
-        .sheet(item: $diffFile) { change in
-            FileDiffSheet(app: app, change: change)
-        }
     }
 
     private var header: some View {
@@ -109,7 +107,7 @@ struct AppVersionControlView: View {
                         .background(Color.primary.opacity(hoveredChange == change.id ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .contentShape(Rectangle())
                         .onHover { hoveredChange = $0 ? change.id : (hoveredChange == change.id ? nil : hoveredChange) }
-                        .onTapGesture { diffFile = change }
+                        .onTapGesture { onOpenDiff(change) }
                         .help("Show what changed in \(change.path)")
                         .accessibilityAddTraits(.isButton)
                     }
@@ -329,60 +327,6 @@ struct AppVersionControlView: View {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
         return formatter.localizedString(for: date, relativeTo: Date())
-    }
-}
-
-/// What changed in one file since the last saved version, as a coloured unified diff.
-private struct FileDiffSheet: View {
-    let app: MiniAppDefinition
-    let change: AppFileChange
-    @Environment(\.dismiss) private var dismiss
-    @State private var lines: [String]?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Text(change.path).font(.system(size: 13, weight: .semibold, design: .monospaced)).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-                Button { dismiss() } label: { Image(systemName: "xmark") }
-                    .buttonStyle(ChromeButtonStyle()).foregroundStyle(.secondary).keyboardShortcut(.cancelAction).help("Close")
-            }
-            .padding(.horizontal, 16).frame(height: 44)
-            Divider()
-            if let lines {
-                ScrollView([.vertical, .horizontal]) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                            Text(line.isEmpty ? " " : line)
-                                .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                                .foregroundStyle(Self.color(line))
-                                .padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Self.tint(line))
-                        }
-                    }
-                    .padding(.vertical, 8).fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 0, alignment: .leading)
-                }
-            } else {
-                OrcLoader(size: 18).frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .frame(minWidth: 560, idealWidth: 720, minHeight: 360, idealHeight: 520)
-        .task {
-            let text = await AppVersionControl.shared.diff(for: change, in: app)
-            lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        }
-    }
-
-    private static func color(_ line: String) -> Color {
-        if line.hasPrefix("@@") { return .blue }
-        return line.hasPrefix("+") || line.hasPrefix("-") ? .primary : .secondary
-    }
-
-    private static func tint(_ line: String) -> Color {
-        if line.hasPrefix("+") { return Color.green.opacity(0.14) }
-        if line.hasPrefix("-") { return Color.red.opacity(0.14) }
-        return .clear
     }
 }
 

@@ -8,6 +8,13 @@ private struct PanelTab: Identifiable, Equatable {
     var pinned = false
 }
 
+/// A tab showing one file's unsaved changes, opened from the versions sidebar.
+private struct DiffTab: Identifiable, Equatable {
+    let id = UUID()
+    let appID: UUID
+    let path: String
+}
+
 private struct TabReorderDelegate: DropDelegate {
     let target: PanelTab
     @Binding var tabs: [PanelTab]
@@ -38,6 +45,7 @@ struct FloatingPanelView: View {
     /// Id of the selected tab, nil for the launcher.
     @State private var selectedID: UUID?
     @State private var openedTabs: [PanelTab] = []
+    @State private var diffTabs: [DiffTab] = []
     @State private var query = ""
     @State private var launcherOpen = true
     @State private var appChatOpenIDs: Set<UUID> = []
@@ -51,10 +59,14 @@ struct FloatingPanelView: View {
     @State private var restoredPinned = false
     @ObservedObject private var versionControl = AppVersionControl.shared
     @ObservedObject private var backgrounds = WebBackgroundTracker.shared
-    @FocusState private var searchFocused: Bool
+    @State private var searchFocused = true
+    /// Index into `filteredApps` of the card Tab has moved to; Return opens it.
+    @State private var highlighted = 0
 
+    /// The app of the selected tab; a diff tab belongs to its app, so the versions sidebar and chat stay available there.
     private var selectedApp: MiniAppDefinition? {
-        openedTabs.first { $0.id == selectedID }.flatMap { store.miniApp(with: $0.appID) }
+        if let diff = diffTabs.first(where: { $0.id == selectedID }) { return store.miniApp(with: diff.appID) }
+        return openedTabs.first { $0.id == selectedID }.flatMap { store.miniApp(with: $0.appID) }
     }
     private var isAppChatOpen: Bool { selectedID.map(appChatOpenIDs.contains) ?? false }
 
@@ -93,6 +105,13 @@ struct FloatingPanelView: View {
                         }
                         ZStack {
                             if selectedID == nil { launcher }
+                            ForEach(diffTabs.filter { $0.id == selectedID }) { tab in
+                                if let diffApp = store.miniApp(with: tab.appID) {
+                                    FileDiffView(app: diffApp, path: tab.path)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .id(tab.id)
+                                }
+                            }
                             ForEach(openedApps, id: \.tab.id) { entry in
                                 MiniAppContent(store: store, miniApp: entry.app, tabID: entry.tab.id)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -108,7 +127,7 @@ struct FloatingPanelView: View {
                     if let app = selectedApp, let tabID = selectedID {
                         if versionsOpen, app.runtimeFolderPath != nil {
                             ResizableSidebar(width: $sidebarWidth, available: geometry.size.width) {
-                                AppVersionControlView(app: app) { versionsOpen = false }
+                                AppVersionControlView(app: app, onClose: { versionsOpen = false }, onOpenDiff: { openDiff(app, $0) })
                             }
                             .id("versions-" + tabID.uuidString)
                         } else if isAppChatOpen {
@@ -186,6 +205,7 @@ struct FloatingPanelView: View {
             restorePinned()
             versionControl.startMonitoring(apps: { store.allMiniApps }, reload: { store.reloadRuntimeMiniApps(announceInChat: false) })
         }
+        .onChangeCompat(of: query) { _ in highlighted = 0 }
         .onChangeCompat(of: selectedID) { _ in
             if let app = selectedApp { Task { await versionControl.refresh(app) } }
         }
@@ -195,7 +215,8 @@ struct FloatingPanelView: View {
             openedTabs.removeAll { !ids.contains($0.appID) }
             if openedTabs.count != before { savePinned() }
             appChatOpenIDs.formIntersection(openedTabs.map(\.id))
-            if let selectedID, !openedTabs.contains(where: { $0.id == selectedID }) { showLauncher() }
+            diffTabs.removeAll { !ids.contains($0.appID) }
+            if let selectedID, !openedTabs.contains(where: { $0.id == selectedID }), !diffTabs.contains(where: { $0.id == selectedID }) { showLauncher() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .orcCloseTab)) { _ in
             // On the launcher with nothing else open there is no tab left to close, so ⌘W hides the window.
@@ -268,6 +289,11 @@ struct FloatingPanelView: View {
                             .padding(.bottom, 6).padding(.trailing, 4)
                         }
                         ForEach(openedApps.filter { !$0.tab.pinned }, id: \.tab.id) { entry in tabView(entry) }
+                        ForEach(diffTabs) { tab in
+                            WorkspaceTab(title: (tab.path as NSString).lastPathComponent, app: nil, symbol: "plusminus", selected: selectedID == tab.id,
+                                         select: { selectedID = tab.id; searchFocused = false }, close: { close(tab.id) })
+                                .id(tab.id)
+                        }
                         if launcherOpen {
                             WorkspaceTab(title: "New tab", app: nil, selected: selectedID == nil,
                                          select: showLauncher, close: closeLauncher)
@@ -369,6 +395,14 @@ struct FloatingPanelView: View {
     }
 
     private var launcher: some View {
+        ScrollViewReader { proxy in launcherContent
+            .onChangeCompat(of: highlighted) { _ in
+                if let id = highlightedApp?.id { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) } }
+            }
+        }
+    }
+
+    private var launcherContent: some View {
         ScrollView {
             VStack(alignment: .center, spacing: 32) {
                 VStack(spacing: 10) {
@@ -383,9 +417,10 @@ struct FloatingPanelView: View {
                 }.padding(.top, 26)
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Find an app…", text: $query)
-                        .textFieldStyle(.plain).focused($searchFocused)
-                        .onSubmit { if let app = filteredApps.first { open(app, forceNew: app.kind == "chat") } }
+                    LauncherSearchField(text: $query, focused: $searchFocused, placeholder: "Find an app…",
+                                        onTab: { moveHighlight($0) },
+                                        onSubmit: { if let app = highlightedApp { open(app, forceNew: app.kind == "chat") } })
+                        .frame(height: 20)
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                             .buttonStyle(.plain).help("Clear search")
@@ -398,7 +433,8 @@ struct FloatingPanelView: View {
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 20)], spacing: 16) {
                         ForEach(filteredApps) { app in
-                            LauncherCard(app: app) { open(app, forceNew: app.kind == "chat") }
+                            LauncherCard(app: app, highlighted: app.id == highlightedApp?.id) { open(app, forceNew: app.kind == "chat") }
+                                .id(app.id)
                                 .onRightClick { point in
                                     var items = [OptionsItem(title: "Open", icon: "arrow.up.forward.app") { open(app, forceNew: false) }]
                                     if app.kind == "chat" {
@@ -421,9 +457,22 @@ struct FloatingPanelView: View {
         }
     }
 
+    private var highlightedApp: MiniAppDefinition? {
+        let apps = filteredApps
+        return apps.indices.contains(highlighted) ? apps[highlighted] : apps.first
+    }
+
+    /// Tab (+1) and Shift-Tab (-1) walk through the cards while the search field keeps the keyboard focus.
+    private func moveHighlight(_ step: Int) {
+        let count = filteredApps.count
+        guard count > 0 else { return }
+        highlighted = ((highlighted + step) % count + count) % count
+    }
+
     private func showLauncher() {
         launcherOpen = true
         query = ""
+        highlighted = 0
         selectedID = nil
         searchFocused = true
     }
@@ -487,6 +536,17 @@ struct FloatingPanelView: View {
 
     /// `force` closes a pinned tab too (⌘W); the close button and shift-⌘W keep pinned tabs.
     private func close(_ id: UUID, force: Bool = false) {
+        if let index = diffTabs.firstIndex(where: { $0.id == id }) {
+            let tab = diffTabs.remove(at: index)
+            appChatOpenIDs.remove(id)
+            if selectedID == id {
+                // Back to the app the changes belong to.
+                if let owner = openedTabs.first(where: { $0.appID == tab.appID }) ?? openedTabs.last { selectedID = owner.id }
+                else if let other = diffTabs.last { selectedID = other.id }
+                else { showLauncher() }
+            }
+            return
+        }
         guard let index = openedTabs.firstIndex(where: { $0.id == id }), force || !openedTabs[index].pinned else { return }
         let wasPinned = openedTabs[index].pinned
         openedTabs.remove(at: index)
@@ -496,11 +556,29 @@ struct FloatingPanelView: View {
         if selectedID == id {
             selectedID = openedTabs.isEmpty ? nil : openedTabs[min(index, openedTabs.count - 1)].id
         }
-        if openedTabs.isEmpty { showLauncher() }
+        let orphaned = diffTabs.filter { diff in !openedTabs.contains { $0.appID == diff.appID } }.map(\.id)
+        diffTabs.removeAll { orphaned.contains($0.id) }
+        appChatOpenIDs.subtract(orphaned)
+        if let current = selectedID, !openedTabs.contains(where: { $0.id == current }), !diffTabs.contains(where: { $0.id == current }) {
+            selectedID = openedTabs.last?.id ?? diffTabs.last?.id
+        }
+        if openedTabs.isEmpty && diffTabs.isEmpty { showLauncher() }
+    }
+
+    /// Shows one unsaved file's changes in a tab of its own, reusing the tab if it is already open.
+    private func openDiff(_ app: MiniAppDefinition, _ change: AppFileChange) {
+        if let existing = diffTabs.first(where: { $0.appID == app.id && $0.path == change.path }) {
+            selectedID = existing.id
+        } else {
+            let tab = DiffTab(appID: app.id, path: change.path)
+            diffTabs.append(tab)
+            selectedID = tab.id
+        }
+        searchFocused = false
     }
 
     private func cycleApp() {
-        let tabs: [UUID?] = openedTabs.map { Optional($0.id) } + (launcherOpen ? [nil] : [])
+        let tabs: [UUID?] = openedTabs.map { Optional($0.id) } + diffTabs.map { Optional($0.id) } + (launcherOpen ? [nil] : [])
         guard !tabs.isEmpty else { showLauncher(); return }
         let index = tabs.firstIndex(of: selectedID).map { ($0 + 1) % tabs.count } ?? 0
         selectedID = tabs[index]
@@ -512,6 +590,8 @@ struct FloatingPanelView: View {
 private struct WorkspaceTab: View {
     let title: String
     let app: MiniAppDefinition?
+    /// Icon for a tab that has no app (the launcher, a diff).
+    var symbol = "square.grid.2x2"
     let selected: Bool
     var pinned = false
     var fill: Color = WorkspaceChrome.contentColor
@@ -529,7 +609,7 @@ private struct WorkspaceTab: View {
     private var pinnedBody: some View {
         Button(action: select) {
             Group {
-                if let app { AppGlyph(app: app, size: 26, iconScale: 0.44, tile: false) } else { Image(systemName: "square.grid.2x2").frame(width: 26, height: 26) }
+                if let app { AppGlyph(app: app, size: 26, iconScale: 0.44, tile: false) } else { Image(systemName: symbol).frame(width: 26, height: 26) }
             }
             .background {
                 if selected {
@@ -554,7 +634,7 @@ private struct WorkspaceTab: View {
             Button(action: select) {
                 HStack(spacing: 7) {
                     if let app { AppGlyph(app: app, size: 20) }
-                    else { Image(systemName: "square.grid.2x2").frame(width: 20) }
+                    else { Image(systemName: symbol).frame(width: 20) }
                     Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1)
                 }
                 .padding(.leading, 10).padding(.trailing, 4)
@@ -607,6 +687,7 @@ private struct TopRoundedShape: Shape {
 
 private struct LauncherCard: View {
     let app: MiniAppDefinition
+    var highlighted = false
     var action: () -> Void
     @State private var hovering = false
 
@@ -619,7 +700,8 @@ private struct LauncherCard: View {
                     .frame(height: 32, alignment: .top)
             }
             .frame(maxWidth: .infinity).padding(.vertical, 18).padding(.horizontal, 10)
-            .background(Color.primary.opacity(hovering ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 18))
+            .background(Color.primary.opacity(highlighted ? 0.08 : hovering ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.primary.opacity(highlighted ? 0.18 : 0), lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(.plain).onHover { hovering = $0 }

@@ -63,4 +63,13 @@ import Testing
         let added = AppVersionControl.diffText(for: AppFileChange(status: "new", path: "b.txt"), in: folder)
         #expect(added.contains("+fresh"))
     }
+
+    @Test func diffRowsCarryLineNumbers() {
+        let rows = DiffRow.parse("@@ -7,3 +7,3 @@\n keep\n-old\n+new\n tail\n")
+        #expect(rows.map(\.kind) == [.hunk, .context, .removed, .added, .context])
+        #expect(rows[1].old == 7 && rows[1].new == 7)
+        #expect(rows[2].old == 8 && rows[2].new == nil)
+        #expect(rows[3].old == nil && rows[3].new == 8)
+        #expect(rows[4].old == 9 && rows[4].new == 9)
+    }
 }
