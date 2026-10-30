@@ -1071,7 +1071,8 @@ private struct ChatActivityLog: View {
         }
     }
 
-    private var work: [ChatActivity] { steps.filter { !Self.isBookkeeping($0) } }
+    /// The text being written is already shown as the reply under the steps, so its live copy is left out of the list.
+    private var work: [ChatActivity] { steps.filter { !Self.isBookkeeping($0) && !($0.kind == "message" && $0.title == "Writing") } }
 
     var body: some View {
         if work.isEmpty && !running {

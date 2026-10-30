@@ -15,6 +15,7 @@ struct AppVersionControlView: View {
     @State private var confirmRestore: String?
     @State private var hoveredVersion: String?
     @State private var hoveredChange: String?
+    @State private var showAllChanges = false
     @State private var confirmDelete: String?
     /// Edit mode shows rename and delete on every version.
     @AppStorage("appVersionsAdvanced") private var editing = false
@@ -80,7 +81,7 @@ struct AppVersionControlView: View {
             if state.hasChanges {
                 sectionTitle("Unsaved changes · \(state.changes.count)")
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(state.changes.prefix(12)) { change in
+                    ForEach(showAllChanges ? state.changes : Array(state.changes.prefix(12))) { change in
                         HStack(spacing: 10) {
                             Text(Self.shortStatus(change.status)).font(.system(size: 10, weight: .bold, design: .monospaced))
                                 .foregroundStyle(Self.statusColor(change.status)).frame(width: 14)
@@ -99,7 +100,8 @@ struct AppVersionControlView: View {
                         .accessibilityAddTraits(.isButton)
                     }
                     if state.changes.count > 12 {
-                        Text("…and \(state.changes.count - 12) more").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 2)
+                        Button(showAllChanges ? "Show fewer" : "…and \(state.changes.count - 12) more") { showAllChanges.toggle() }
+                            .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 2)
                     }
                 }
                 TextField(emptyMessageHint, text: $message, axis: .vertical).lineLimit(1...4)

@@ -58,6 +58,7 @@ struct FloatingPanelView: View {
     @State private var isFullScreen = false
     @State private var menuOpen = false
     @State private var shortcutsOpen = false
+    @State private var capabilitiesOpen = false
     @State private var contextMenu: ContextMenuRequest?
     @State private var draggingTab: UUID?
     @State private var restoredWorkspace = false
@@ -227,6 +228,23 @@ struct FloatingPanelView: View {
                 .onExitCommand { shortcutsOpen = false }
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if capabilitiesOpen, let app = selectedApp {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.opacity(0.001).onTapGesture { capabilitiesOpen = false }
+                    AppCapabilitiesPanel(app: app) {
+                        capabilitiesOpen = false
+                        versionsOpen = false
+                        appChatOpenIDs.insert(app.id)
+                        ChatStore.forMiniApp(app).send(AppCapabilitiesPanel.addPrompt)
+                    }
+                    .padding(.top, WorkspaceChrome.toolbarHeight - 2).padding(.trailing, 8)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+                }
+                .onExitCommand { capabilitiesOpen = false }
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: capabilitiesOpen)
         .animation(.easeOut(duration: 0.12), value: shortcutsOpen)
         .animation(.easeOut(duration: 0.12), value: menuOpen)
         .background(WorkspaceChrome.stripColor)
@@ -435,6 +453,13 @@ struct FloatingPanelView: View {
                     OptionsRow(title: "Edit Files", icon: "chevron.left.forwardslash.chevron.right") {
                         menuOpen = false
                         openEditor(app)
+                    }
+                }
+                if app.runtimeWebManifest != nil {
+                    OptionsRow(title: "Tools and Skills", icon: "wrench.and.screwdriver",
+                               trailing: (app.runtimeWebManifest?.tools?.count).flatMap { $0 > 0 ? String($0) : nil }) {
+                        menuOpen = false
+                        capabilitiesOpen = true
                     }
                 }
                 OptionsRow(title: "Versions and GitHub", icon: "clock.arrow.circlepath") {
