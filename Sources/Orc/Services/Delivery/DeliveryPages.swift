@@ -219,7 +219,7 @@ enum DeliveryPages {
         },
       };
       for (const name of ['getCapabilities', 'getStorageUsage', 'scanStorageFolders', 'getCPUUsage', 'getLargeContainerUsage',
-        'getContainerDiskUsage', 'getContainerUsage', 'performContainerAction', 'getMemoryUsage', 'getActiveApps',
+        'getContainerDiskUsage', 'getContainerUsage', 'performContainerAction', 'getMemoryUsage', 'getActiveApps', 'getAppIcon',
         'getClipboardHistory', 'removeClipboardItem', 'performActiveAppAction', 'getAppState', 'setAppState', 'createTask',
         'listTasks', 'getTask', 'appendTask', 'copyToClipboard', 'openURL', 'runTerminalCommand', 'startTerminalSession',
         'listTerminalSessions', 'readTerminalSession', 'sendTerminalInput', 'stopTerminalSession', 'reloadApps']) {

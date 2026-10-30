@@ -628,6 +628,13 @@ final class AppStore: ObservableObject {
                  "cpuPercent": app.cpuPercent as Any? ?? NSNull(), "isSuspended": app.isSuspended,
                  "isActive": app.isActive, "isHost": app.processID == ProcessInfo.processInfo.processIdentifier, "windowCount": app.windowCount, "helperProcessCount": app.helperProcessCount]
             }])
+        case "getAppIcon":
+            try ensureRuntimeWebPermission(.activeAppsRead, in: manifest)
+            guard let url = AppIconService.dataURL(pid: params["pid"] as? Int, bundleIdentifier: params["bundleIdentifier"] as? String,
+                                                   path: params["path"] as? String, size: params["size"] as? Int ?? 64) else {
+                return runtimeWebSuccessPayload(message: "No icon for this app", extra: ["dataURL": NSNull()])
+            }
+            return runtimeWebSuccessPayload(message: "App icon", extra: ["dataURL": url])
         case "performActiveAppAction":
             try ensureRuntimeWebPermission(.activeAppsControl, in: manifest)
             guard let pid = params["pid"] as? Int, let app = activeApps.first(where: { Int($0.processID) == pid }),

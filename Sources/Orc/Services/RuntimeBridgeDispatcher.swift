@@ -15,7 +15,7 @@ enum RuntimeBridgeDispatcher {
     /// device itself (clipboard, openURL) or not offered there (terminal, process control).
     static let relayableMethods: Set<String> = [
         "getCapabilities", "getCPUUsage", "getMemoryUsage", "getStorageUsage", "scanStorageFolders",
-        "getActiveApps", "getLargeContainerUsage", "getContainerUsage", "getContainerDiskUsage",
+        "getActiveApps", "getAppIcon", "getLargeContainerUsage", "getContainerUsage", "getContainerDiskUsage",
         "performContainerAction", "getAppState", "setAppState", "createTask", "listTasks", "getTask",
         "appendTask", "reloadApps", "getBackendStatus", "getBackendLogs", "restartBackend",
     ]

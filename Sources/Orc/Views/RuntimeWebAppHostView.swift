@@ -158,6 +158,7 @@ private struct RuntimeWebView: NSViewRepresentable {
                     performContainerAction(params) { return this.invoke('performContainerAction', params); },
                     getMemoryUsage() { return this.invoke('getMemoryUsage'); },
                     getActiveApps(params = {}) { return this.invoke('getActiveApps', params); },
+                    getAppIcon(params) { return this.invoke('getAppIcon', params); },
                     performActiveAppAction(params) { return this.invoke('performActiveAppAction', params); },
                     getAppState() { return this.invoke('getAppState'); },
                     setAppState(params) { return this.invoke('setAppState', params); },
