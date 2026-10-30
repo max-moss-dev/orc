@@ -387,6 +387,23 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// The model new chats start with on `engine`; nil goes back to the engine's own default.
+    func setDefaultChatModel(_ model: String?, for engine: WorkerKind) {
+        var updated = settings
+        var models = updated.defaultChatModels ?? [:]
+        models[engine.rawValue] = model
+        updated.defaultChatModels = models.isEmpty ? nil : models
+        if updated != settings { settings = updated }
+    }
+
+    func setDefaultChatEffort(_ effort: String?, for engine: WorkerKind) {
+        var updated = settings
+        var efforts = updated.defaultChatEfforts ?? [:]
+        efforts[engine.rawValue] = effort
+        updated.defaultChatEfforts = efforts.isEmpty ? nil : efforts
+        if updated != settings { settings = updated }
+    }
+
     func setDesignGuideEnabled(_ enabled: Bool) {
         var updated = settings
         updated.designGuideEnabled = enabled

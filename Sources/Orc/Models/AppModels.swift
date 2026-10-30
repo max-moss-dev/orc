@@ -615,6 +615,9 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// Nil means on: an empty commit message is written by the Chat engine.
     var aiCommitMessages: Bool?
     var designGuideEnabled: Bool?
+    /// The model and reasoning effort a chat starts with, per engine (keyed by `WorkerKind.rawValue`). Nil means the engine's own default.
+    var defaultChatModels: [String: String]?
+    var defaultChatEfforts: [String: String]?
 
     static var defaultCodexPath: String { CLILocator.find("codex") ?? "codex" }
     static var defaultClaudePath: String { CLILocator.find("claude") ?? "claude" }

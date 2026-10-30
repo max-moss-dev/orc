@@ -117,11 +117,17 @@ final class ChatStore: ObservableObject {
         return options
     }
     /// A conversation keeps its model id; an id from the other engine falls back to this engine's default.
-    var selectedModel: String { WorkerKind.resolvedChatModel(current?.model, in: models, default: engine.defaultChatModel) }
+    var selectedModel: String { WorkerKind.resolvedChatModel(current?.model, in: models, default: defaultModel) }
+    /// What a chat starts with: the model chosen in Settings for this engine, else the engine's own default.
+    var defaultModel: String {
+        WorkerKind.resolvedChatModel(AppStore.shared.settings.defaultChatModels?[engine.rawValue], in: models, default: engine.defaultChatModel)
+    }
     var selectedModelName: String { models.first { $0.id == selectedModel }?.name ?? selectedModel }
 
     var reasoningLevels: [String] { models.first { $0.id == selectedModel }?.efforts ?? ["low", "medium", "high"] }
-    var effort: String { WorkerKind.resolvedChatEffort(current?.effort, levels: reasoningLevels) }
+    var effort: String {
+        WorkerKind.resolvedChatEffort(current?.effort ?? AppStore.shared.settings.defaultChatEfforts?[engine.rawValue], levels: reasoningLevels)
+    }
 
     func configure(effort: String) {
         guard let i = conversations.firstIndex(where: { $0.id == selectedID }) else { return }
@@ -254,9 +260,9 @@ final class ChatStore: ObservableObject {
         let context = conversations[index].messages.suffix(24).map {
             "\($0.isUser ? "User" : "Assistant"):\n\($0.text)"
         }.joined(separator: "\n\n")
-        let model = WorkerKind.resolvedChatModel(conversations[index].model, in: models, default: engine.defaultChatModel)
+        let model = WorkerKind.resolvedChatModel(conversations[index].model, in: models, default: defaultModel)
         let levels = models.first { $0.id == model }?.efforts ?? ["low", "medium", "high"]
-        let effort = WorkerKind.resolvedChatEffort(conversations[index].effort, levels: levels)
+        let effort = WorkerKind.resolvedChatEffort(conversations[index].effort ?? AppStore.shared.settings.defaultChatEfforts?[engine.rawValue], levels: levels)
         let reply = LocalChatMessage(isUser: false, text: "", startedAt: Date(), model: model)
         conversations[index].messages.append(reply)
         save()

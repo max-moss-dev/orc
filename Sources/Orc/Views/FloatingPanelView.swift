@@ -310,13 +310,12 @@ struct FloatingPanelView: View {
                                          select: showLauncher, close: closeLauncher)
                                 .id("launcher")
                         }
-                        Button(action: showLauncher) {
+                        Button(action: newTab) {
                             Image(systemName: "plus").font(.system(size: 12, weight: .semibold))
                                 .frame(width: 24, height: 24)
                         }
                         .buttonStyle(ChromeButtonStyle())
-                        .disabled(launcherOpen)
-                        .help("New launcher tab · ⌘T")
+                        .help(launcherOpen ? "Go to the new tab · ⌘T" : "New launcher tab · ⌘T")
                         .accessibilityLabel("New launcher tab")
                         .keyboardShortcut("t", modifiers: .command)
                         .padding(.bottom, 3).padding(.leading, 2)
@@ -476,6 +475,16 @@ struct FloatingPanelView: View {
         let count = filteredApps.count
         guard count > 0 else { return }
         highlighted = ((highlighted + step) % count + count) % count
+    }
+
+    /// ⌘T and the plus button: open the launcher tab, or switch to it when it is already open (there is only one).
+    private func newTab() {
+        if launcherOpen {
+            selectedID = nil
+            searchFocused = true
+        } else {
+            showLauncher()
+        }
     }
 
     private func showLauncher() {
@@ -724,10 +733,9 @@ private struct LauncherCard: View {
             VStack(spacing: 12) {
                 AppGlyph(app: app, size: 58)
                 Text(app.name).font(.system(size: 12, weight: .medium))
-                    .lineLimit(2).multilineTextAlignment(.center)
-                    .frame(height: 32, alignment: .top)
+                    .lineLimit(1).truncationMode(.tail)
             }
-            .frame(maxWidth: .infinity).padding(.vertical, 18).padding(.horizontal, 10)
+            .frame(maxWidth: .infinity).padding(.vertical, 16).padding(.horizontal, 10)
             .background(Color.primary.opacity(highlighted ? 0.08 : hovering ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.primary.opacity(highlighted ? 0.18 : 0), lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: 18))

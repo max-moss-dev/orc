@@ -131,7 +131,23 @@ struct SettingsView: View {
                 .disabled(runs.busy)
                 .help(runs.busy ? "Wait for the running reply to finish." : "The CLI that answers in Chat.")
             }
-            row("Default model", engine.chatModels.first { $0.id == engine.defaultChatModel }?.name ?? engine.defaultChatModel)
+            HStack {
+                Text("Default model").font(.system(size: 13)).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Picker("Default model", selection: Binding(get: { defaultModel }, set: { store.setDefaultChatModel($0, for: engine) })) {
+                    ForEach(models) { Text($0.name).tag($0.id) }
+                }
+                .labelsHidden().fixedSize()
+            }
+            HStack {
+                Text("Default effort").font(.system(size: 13)).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Picker("Default effort", selection: Binding(get: { defaultEffort }, set: { store.setDefaultChatEffort($0, for: engine) })) {
+                    ForEach(effortLevels, id: \.self) { Text($0.capitalized).tag($0) }
+                }
+                .labelsHidden().fixedSize()
+            }
+            note("New chats start with this model and effort. You can still change them per chat in the composer.")
             row("Version", status?.version ?? (status == nil ? "Checking…" : "Unavailable"))
             row("Sign-in", signInText)
             row("Context", "Most recent 24 messages")
@@ -235,6 +251,18 @@ struct SettingsView: View {
 
     private var engine: WorkerKind {
         WorkerKind.chatEngine(chosen: store.settings.chatWorker) { $0.chatExecutable != nil }
+    }
+
+    private var models: [ChatModelOption] { engine.chatModels }
+
+    private var defaultModel: String {
+        WorkerKind.resolvedChatModel(store.settings.defaultChatModels?[engine.rawValue], in: models, default: engine.defaultChatModel)
+    }
+
+    private var effortLevels: [String] { models.first { $0.id == defaultModel }?.efforts ?? ["low", "medium", "high"] }
+
+    private var defaultEffort: String {
+        WorkerKind.resolvedChatEffort(store.settings.defaultChatEfforts?[engine.rawValue], levels: effortLevels)
     }
 
     private var signInText: String {
