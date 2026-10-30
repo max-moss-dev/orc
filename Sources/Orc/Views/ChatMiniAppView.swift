@@ -600,7 +600,7 @@ private struct ChatMarkdown: View {
                     let lines = block.components(separatedBy: "\n")
                     ScrollView(.horizontal) {
                         Text(lines.dropFirst().filter { $0 != "```" }.joined(separator: "\n"))
-                            .font(.system(size: 12, design: .monospaced)).textSelection(.enabled).padding(14)
+                            .font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled).padding(14)
                     }.background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
@@ -610,7 +610,7 @@ private struct ChatMarkdown: View {
                     }
                 }
             }
-        }.font(.system(size: 15)).lineSpacing(5).textSelection(.enabled)
+        }.font(.system(size: 13.5)).lineSpacing(4).foregroundStyle(Color.primary.opacity(0.86)).textSelection(.enabled)
     }
 
     @ViewBuilder private func markdownLine(_ line: String) -> some View {
@@ -622,7 +622,7 @@ private struct ChatMarkdown: View {
             }
         } else if trimmed.hasPrefix("#") {
             let title = trimmed.drop(while: { $0 == "#" || $0 == " " })
-            inline(String(title)).font(.system(size: trimmed.hasPrefix("##") ? 17 : 21, weight: .semibold))
+            inline(String(title)).font(.system(size: trimmed.hasPrefix("##") ? 15.5 : 19, weight: .semibold))
         } else {
             inline(line)
         }

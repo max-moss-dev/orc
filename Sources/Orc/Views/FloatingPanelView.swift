@@ -103,7 +103,6 @@ struct FloatingPanelView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     if isAppChatOpen, let app = selectedApp, let tabID = selectedID {
-                        Divider()
                         ChatMiniAppView(chat: ChatStore.forMiniApp(app), miniApp: app) {
                             appChatOpenIDs.remove(tabID)
                         }
