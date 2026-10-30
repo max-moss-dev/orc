@@ -183,6 +183,19 @@ final class ChatStore: ObservableObject {
         save()
     }
 
+    /// Removes a conversation that is not answering; the selection moves to the next one, or a fresh chat.
+    func delete(_ id: UUID) {
+        guard !runningIDs.contains(id), let index = conversations.firstIndex(where: { $0.id == id }) else { return }
+        conversations.remove(at: index)
+        touched.remove(id)
+        queued[id] = nil
+        queuedFiles[id] = nil
+        if selectedID == id {
+            selectedID = conversations.isEmpty ? nil : conversations[min(index, conversations.count - 1)].id
+        }
+        if conversations.isEmpty { newChat(forceNew: true) } else { save() }
+    }
+
     /// Picks up conversations other stores created or changed.
     func reloadHistory() {
         guard let disk = try? JSONDecoder().decode([LocalConversation].self, from: Data(contentsOf: file)) else { return }

@@ -56,8 +56,10 @@ struct ChatMiniAppView: View {
                     let button = geometry[anchor]
                     ZStack(alignment: .topLeading) {
                         Color.black.opacity(0.001).onTapGesture { historyOpen = false }
+                        let width = min(340, geometry.size.width - 24)
                         historyPanel
-                            .offset(x: button.minX, y: button.maxY + 4)
+                            .frame(width: width)
+                            .offset(x: max(12, min(button.minX, geometry.size.width - width - 12)), y: button.maxY + 4)
                             .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topLeading)))
                     }
                     .onExitCommand { historyOpen = false }
@@ -89,7 +91,7 @@ struct ChatMiniAppView: View {
     private var header: some View {
         HStack(spacing: 8) {
             if let miniApp {
-                Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(.indigo)
+                Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(.secondary)
                 Text("\(miniApp.name) chat").font(.system(size: 12, weight: .semibold)).lineLimit(1)
             }
             Button { historyOpen.toggle() } label: {
@@ -258,11 +260,14 @@ struct ChatMiniAppView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(chat.conversations) { conversation in
-                        OptionsRow(title: conversation.title,
-                                   icon: chat.isRunning(conversation.id) ? "ellipsis.circle" : nil,
-                                   checked: conversation.id == chat.current?.id) {
+                        OptionsDeletableRow(title: conversation.title,
+                                            icon: chat.isRunning(conversation.id) ? "ellipsis.circle" : nil,
+                                            checked: conversation.id == chat.current?.id,
+                                            canDelete: !chat.isRunning(conversation.id)) {
                             historyOpen = false
                             chat.select(conversation.id); files = []; draft = ""; focusRequest += 1
+                        } delete: {
+                            chat.delete(conversation.id)
                         }
                     }
                 }
@@ -270,7 +275,6 @@ struct ChatMiniAppView: View {
             .frame(maxHeight: 360)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: 340)
     }
 
     /// Opens upward from the model button, inside the chat, in Orc's menu style. Number keys pick a model while it is open.
@@ -400,7 +404,6 @@ private struct ChatResponseView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                             ChatActivityLog(steps: message.activity ?? [], running: running, engineName: engineName)
                         }
-                        Divider().opacity(0.5)
                     }
                 }
                 if message.text.isEmpty {

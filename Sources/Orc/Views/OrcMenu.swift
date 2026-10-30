@@ -102,3 +102,29 @@ struct OptionsRow: View {
         .buttonStyle(OptionsRowStyle())
     }
 }
+
+/// A menu row with a trailing delete button that appears on hover, for lists the user can prune (chats).
+struct OptionsDeletableRow: View {
+    let title: String
+    var icon: String?
+    var checked = false
+    var canDelete = true
+    let action: () -> Void
+    let delete: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            OptionsRow(title: title, icon: icon, checked: checked && !hovering, action: action)
+            if canDelete && hovering {
+                Button(action: delete) {
+                    Image(systemName: "trash").font(.system(size: 12)).foregroundStyle(WorkspaceChrome.destructiveColor)
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Delete")
+            }
+        }
+        .onHover { hovering = $0 }
+    }
+}

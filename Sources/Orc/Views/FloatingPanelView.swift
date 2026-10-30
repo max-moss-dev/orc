@@ -286,8 +286,10 @@ struct FloatingPanelView: View {
             Button { toggleAppChat() } label: {
                 Image(systemName: "bubble.left.and.bubble.right")
                     .font(.system(size: 15))
-                    .foregroundStyle(isAppChatOpen && selectedApp != nil ? Color.indigo : Color.secondary)
+                    .foregroundStyle(isAppChatOpen && selectedApp != nil ? Color.primary : Color.secondary)
                     .frame(width: 32, height: 32)
+                    // Open state: a grey plate, not an accent colour.
+                    .background(Color.primary.opacity(isAppChatOpen && selectedApp != nil ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
             }
             .disabled(selectedApp == nil)
             .help(selectedApp.map { "Chat about \($0.name)" } ?? "Open an app to start its dedicated chat")
