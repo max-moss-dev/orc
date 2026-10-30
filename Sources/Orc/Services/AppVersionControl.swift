@@ -16,6 +16,15 @@ struct AppVersion: Identifiable, Equatable {
     let date: Date?
 }
 
+struct DeletedVersion: Equatable {
+    let number: Int
+    let subject: String
+    /// The history before the delete, and where the history ended after it.
+    let backupSHA: String
+    let headSHA: String
+    let backupRef: String
+}
+
 struct AppRepoState: Equatable {
     var branch = "main"
     var changes: [AppFileChange] = []
@@ -34,6 +43,8 @@ struct AppRepoState: Equatable {
     var discardedCount = 0
     /// Set when changes were just discarded in this session, so the banner can offer to undo it.
     var recentDiscard = false
+    /// The version deleted last, while the history still ends where the delete left it, so the panel can offer to undo it.
+    var deletedVersion: DeletedVersion?
     var lastChecked: Date?
 
     var versionLabel: String { versions.first.map { "v\($0.number)" } ?? "v0" }
@@ -189,6 +200,7 @@ final class AppVersionControl: ObservableObject {
                 state.error = kept.error
                 state.notice = kept.notice
                 state.recentDiscard = kept.recentDiscard && fresh.discardedCount > 0
+                state.deletedVersion = kept.deletedVersion.flatMap { $0.headSHA == fresh.versions.first?.sha ? $0 : nil }
                 state.lastChecked = Date()
             case .failure(let error):
                 state.error = error.localizedDescription
@@ -284,8 +296,26 @@ final class AppVersionControl: ObservableObject {
     /// Removes one version from the history. Later versions stay; a backup ref keeps the old history reachable.
     func deleteVersion(_ app: MiniAppDefinition, _ version: AppVersion) async {
         guard !state(for: app).busy else { return }
-        await perform(app, success: { [weak self] in self?.reload?(app) }) { folder, _ in
-            try Self.deleteVersion(in: folder, sha: version.sha)
+        final class Box: @unchecked Sendable { var backup: (sha: String, ref: String, head: String)? }
+        let box = Box()
+        await perform(app, success: { [weak self] in
+            if let backup = box.backup {
+                self?.update(app.id) { $0.deletedVersion = DeletedVersion(number: version.number, subject: version.subject, backupSHA: backup.sha, headSHA: backup.head, backupRef: backup.ref) }
+            }
+            self?.reload?(app)
+        }) { folder, _ in
+            box.backup = try Self.deleteVersion(in: folder, sha: version.sha)
+        }
+    }
+
+    /// Puts the history back as it was before the last delete. Refused when anything was saved since.
+    func undoDeleteVersion(_ app: MiniAppDefinition) async {
+        guard !state(for: app).busy, let deleted = state(for: app).deletedVersion else { return }
+        await perform(app, success: { [weak self] in
+            self?.update(app.id) { $0.deletedVersion = nil }
+            self?.reload?(app)
+        }) { folder, _ in
+            try Self.undoDelete(in: folder, deleted: deleted)
         }
     }
 
@@ -484,7 +514,8 @@ final class AppVersionControl: ObservableObject {
 
     /// Drops `sha` from the current branch with `rebase --onto sha^ sha`. Refuses the first version, versions already on GitHub
     /// (that would need a force push) and a dirty tree. A conflict aborts the rebase and leaves the history untouched.
-    nonisolated static func deleteVersion(in folder: URL, sha: String) throws {
+    @discardableResult
+    nonisolated static func deleteVersion(in folder: URL, sha: String) throws -> (sha: String, ref: String, head: String) {
         guard try git(["status", "--porcelain", "-uall"], in: folder).isEmpty else {
             throw GitFailure(message: "Save or discard the current changes before deleting a version.")
         }
@@ -499,13 +530,29 @@ final class AppVersionControl: ObservableObject {
             throw GitFailure(message: "That version is not in this app's history.")
         }
         let stamp = String(Int(Date().timeIntervalSince1970))
-        _ = try git(["update-ref", "refs/orc-backup/\(stamp)", "HEAD"], in: folder)
+        let ref = "refs/orc-backup/\(stamp)"
+        _ = try git(["update-ref", ref, "HEAD"], in: folder)
+        let before = try git(["rev-parse", "HEAD"], in: folder)
         do {
-            _ = try git(identityArguments(in: folder) + ["rebase", "--onto", sha + "^", sha], in: folder)
+            // A later version that only repeated this one's change becomes empty; it is still a version, so it stays.
+            _ = try git(identityArguments(in: folder) + ["rebase", "--empty=keep", "--onto", sha + "^", sha], in: folder)
         } catch {
             _ = try? git(["rebase", "--abort"], in: folder)
             throw GitFailure(message: "Could not delete this version because later versions depend on it: \(error.localizedDescription)")
         }
+        return (before, ref, try git(["rev-parse", "HEAD"], in: folder))
+    }
+
+    /// Resets the branch to the history `deleted` was taken from. Only while nothing was saved or changed since the delete.
+    nonisolated static func undoDelete(in folder: URL, deleted: DeletedVersion) throws {
+        guard try git(["status", "--porcelain", "-uall"], in: folder).isEmpty else {
+            throw GitFailure(message: "Save or discard the current changes before undoing the delete.")
+        }
+        guard try git(["rev-parse", "HEAD"], in: folder) == deleted.headSHA else {
+            throw GitFailure(message: "The history changed after the delete, so it cannot be undone.")
+        }
+        _ = try git(["reset", "--hard", deleted.backupSHA], in: folder)
+        _ = try? git(["update-ref", "-d", deleted.backupRef], in: folder)
     }
 
     /// Rewords `sha` by recreating it and every later version with `git commit-tree`: same files, same authors and dates,

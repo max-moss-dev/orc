@@ -31,6 +31,33 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("c.txt").path))
     }
 
+    @Test func deletingAVersionKeepsALaterOneThatBecomesEmpty() throws {
+        let folder = try makeRepo()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try commit("a.txt", "a\n", in: folder)
+        _ = try commit("b.txt", "two\n", in: folder)
+        _ = try commit("b.txt", "three\n", in: folder)
+        // "Restore v2" then "Restore v3": once the first restore is gone, the second changes nothing, but it is still a version.
+        let restoreTwo = try commit("b.txt", "two\n", in: folder)
+        _ = try commit("b.txt", "three\n", in: folder)
+        try AppVersionControl.deleteVersion(in: folder, sha: restoreTwo)
+        #expect(try AppVersionControl.git(["rev-list", "--count", "HEAD"], in: folder) == "4")
+        #expect(try String(contentsOf: folder.appendingPathComponent("b.txt"), encoding: .utf8) == "three\n")
+    }
+
+    @Test func undoPutsTheDeletedVersionBack() throws {
+        let folder = try makeRepo()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try commit("a.txt", "a\n", in: folder)
+        let middle = try commit("b.txt", "b\n", in: folder)
+        let head = try commit("c.txt", "c\n", in: folder)
+        let backup = try AppVersionControl.deleteVersion(in: folder, sha: middle)
+        let deleted = DeletedVersion(number: 2, subject: "add b.txt", backupSHA: backup.sha, headSHA: backup.head, backupRef: backup.ref)
+        try AppVersionControl.undoDelete(in: folder, deleted: deleted)
+        #expect(try AppVersionControl.git(["rev-parse", "HEAD"], in: folder) == head)
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("b.txt").path))
+    }
+
     @Test func firstVersionAndDirtyTreeAreRefused() throws {
         let folder = try makeRepo()
         defer { try? FileManager.default.removeItem(at: folder) }

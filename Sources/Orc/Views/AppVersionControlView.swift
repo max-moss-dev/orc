@@ -264,6 +264,15 @@ struct AppVersionControlView: View {
                 .buttonStyle(ChromeButtonStyle()).frame(height: 24)
                 .help(editing ? "Done editing versions" : "Edit versions: rename or delete them")
             }
+            if let deleted = state.deletedVersion {
+                HStack(spacing: 8) {
+                    Text("Deleted v\(deleted.number) \u{201C}\(deleted.subject)\u{201D}").font(.system(size: 12)).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 6)
+                    Button("Undo") { Task { await control.undoDeleteVersion(app) } }
+                        .buttonStyle(SubtleButtonStyle()).font(.system(size: 12)).disabled(state.busy || state.hasChanges)
+                }
+            }
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(state.versions.enumerated()), id: \.element.id) { index, version in
                     versionRow(version, current: index == 0)
