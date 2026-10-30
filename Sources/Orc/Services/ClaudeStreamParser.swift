@@ -84,7 +84,11 @@ struct ClaudeStreamParser {
             let message = text.isEmpty ? "Claude Code failed (\(object["terminal_reason"] as? String ?? "unknown reason"))." : text
             return Output(activities: [ChatActivity(id: UUID().uuidString, kind: "error", title: "Error", detail: Self.clipped(message), running: false)], error: message)
         }
-        return Output(activities: [ChatActivity(id: UUID().uuidString, kind: "log", title: "Turn finished", detail: nil, running: false)], answer: text)
+        // Same "input N, output M tokens" wording as Codex, so the chat can total it for either engine.
+        let usage = object["usage"] as? [String: Any]
+        let input = (usage?["input_tokens"] as? Int ?? 0) + (usage?["cache_read_input_tokens"] as? Int ?? 0) + (usage?["cache_creation_input_tokens"] as? Int ?? 0)
+        let detail = usage.map { _ in "input \(input), output \(usage?["output_tokens"] as? Int ?? 0) tokens" }
+        return Output(activities: [ChatActivity(id: UUID().uuidString, kind: "log", title: "Turn finished", detail: detail, running: false)], answer: text)
     }
 
     private static func toolStep(id: String, name: String, input: [String: Any]) -> ChatActivity {

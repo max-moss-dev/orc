@@ -354,6 +354,22 @@ private struct ChatResponseView: View {
     @State private var copied = false
     @State private var hovering = false
 
+    /// "9s", "1m 28s".
+    static func duration(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds))
+        return total < 60 ? "\(total)s" : "\(total / 60)m \(total % 60)s"
+    }
+
+    /// "950", "4.6k", "12k", "1.2M".
+    static func compact(_ count: Int) -> String {
+        switch count {
+        case ..<1000: return "\(count)"
+        case ..<10_000: return String(format: "%.1fk", Double(count) / 1000)
+        case ..<1_000_000: return "\(count / 1000)k"
+        default: return String(format: "%.1fM", Double(count) / 1_000_000)
+        }
+    }
+
     private func attachmentURL(at index: Int, name: String) -> URL {
         if let paths = message.attachmentPaths, paths.indices.contains(index) {
             return URL(fileURLWithPath: paths[index])
@@ -391,23 +407,26 @@ private struct ChatResponseView: View {
                             let end = message.finishedAt ?? (running ? context.date : start)
                             Button { details.toggle() } label: {
                                 HStack(spacing: 8) {
-                                    Text("\(running ? "Working" : "Worked") for \(max(0, Int(end.timeIntervalSince(start))))s")
-                                    if running, let latest = message.activity?.last {
+                                    if running { OrcLoader(size: 16) }
+                                    Text("\(running ? "Working" : "Worked") for \(Self.duration(end.timeIntervalSince(start)))")
+                                    if running, let latest = message.activity?.last(where: { !ChatActivityLog.isBookkeeping($0) }) {
                                         Text("· \(latest.title)").lineLimit(1)
+                                    }
+                                    if !running, let tokens = ChatActivityLog.totalTokens(message.activity ?? []) {
+                                        Text("· \(Self.compact(tokens)) tokens").foregroundStyle(.tertiary)
                                     }
                                     Image(systemName: details ? "chevron.down" : "chevron.right").font(.system(size: 11))
                                 }.font(.system(size: 14)).foregroundStyle(.secondary)
                             }.buttonStyle(.plain)
                         }
                         if details {
-                            Text("\(message.model ?? engineName) · \(running ? "Generating response" : "Response finished")")
-                                .font(.caption).foregroundStyle(.secondary)
-                            ChatActivityLog(steps: message.activity ?? [], running: running, engineName: engineName)
+                            ChatActivityLog(steps: message.activity ?? [], running: running, engineName: engineName,
+                                            model: message.model)
                         }
                     }
                 }
                 if message.text.isEmpty {
-                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text(message.activity?.last?.title ?? "Thinking…").foregroundStyle(.secondary) }
+                    HStack(spacing: 8) { OrcLoader(size: 16); Text(message.activity?.last(where: { !ChatActivityLog.isBookkeeping($0) })?.title ?? "Thinking…").foregroundStyle(.secondary) }
                 } else {
                     ChatMarkdown(text: message.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -445,62 +464,110 @@ private struct ChatResponseView: View {
     }
 }
 
+/// The steps of one reply, shown the way Claude Code lists them: a coloured mark and a bright verb per step,
+/// the target or output in a mono block under it, and a footer with the model and token count.
 private struct ChatActivityLog: View {
     let steps: [ChatActivity]
     let running: Bool
     let engineName: String
+    var model: String?
+    @State private var expanded: Set<String> = []
 
-    private func icon(_ kind: String) -> String {
+    /// Session start and turn end are bookkeeping, not work; they feed the footer instead of the list.
+    static func isBookkeeping(_ step: ChatActivity) -> Bool {
+        step.kind == "log" && ["Session started", "Turn finished", "Model is working"].contains(step.title)
+    }
+
+    static func totalTokens(_ steps: [ChatActivity]) -> Int? {
+        guard let detail = steps.last(where: { $0.title == "Turn finished" })?.detail,
+              let regex = try? NSRegularExpression(pattern: "input (\\d+), output (\\d+)"),
+              let match = regex.firstMatch(in: detail, range: NSRange(detail.startIndex..., in: detail)),
+              let input = Range(match.range(at: 1), in: detail).flatMap({ Int(detail[$0]) }),
+              let output = Range(match.range(at: 2), in: detail).flatMap({ Int(detail[$0]) }) else { return nil }
+        return input + output
+    }
+
+    private func style(_ kind: String) -> (icon: String, color: Color) {
         switch kind {
-        case "thinking": "brain"
-        case "command": "terminal"
-        case "files": "doc.text"
-        case "tool": "wrench.and.screwdriver"
-        case "search": "magnifyingglass"
-        case "plan": "checklist"
-        case "message": "text.bubble"
-        case "error": "exclamationmark.triangle"
-        default: "text.alignleft"
+        case "thinking": ("brain", Color(red: 0.75, green: 0.62, blue: 0.95))
+        case "command": ("terminal", Color(red: 0.55, green: 0.82, blue: 0.6))
+        case "files": ("doc.text", Color(red: 0.5, green: 0.72, blue: 0.98))
+        case "tool": ("wrench.and.screwdriver", Color(red: 0.95, green: 0.72, blue: 0.4))
+        case "search": ("magnifyingglass", Color(red: 0.5, green: 0.85, blue: 0.85))
+        case "plan": ("checklist", Color(red: 0.95, green: 0.7, blue: 0.55))
+        case "message": ("text.bubble", Color.secondary)
+        case "error": ("exclamationmark.triangle.fill", WorkspaceChrome.destructiveColor)
+        default: ("circle.fill", Color.secondary)
         }
     }
 
+    private var work: [ChatActivity] { steps.filter { !Self.isBookkeeping($0) } }
+
     var body: some View {
-        if steps.isEmpty && !running {
-            Text("No steps were reported.").font(.caption).foregroundStyle(.secondary)
+        if work.isEmpty && !running {
+            Text("No steps were reported.").font(.system(size: 12)).foregroundStyle(.secondary)
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(steps) { step in
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: icon(step.kind)).frame(width: 14)
-                                    Text(step.title).fontWeight(.medium)
-                                    if step.running && running { ProgressView().controlSize(.mini) }
-                                }
-                                if let detail = step.detail, !detail.isEmpty {
-                                    Text(detail).font(.system(size: 11, design: .monospaced))
-                                        .lineLimit(12).textSelection(.enabled).padding(.leading, 20)
-                                }
-                            }
-                            .foregroundStyle(step.kind == "error" ? Color.red : Color.secondary)
-                            .font(.system(size: 12)).id(step.id)
-                        }
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(work) { step in row(step) }
                         if running {
                             TimelineView(.periodic(from: .now, by: 1)) { context in
                                 let last = steps.last?.at
-                                HStack(spacing: 6) {
-                                    ProgressView().controlSize(.mini)
-                                    Text(last.map { "Waiting for the model… last update \(max(0, Int(context.date.timeIntervalSince($0))))s ago" } ?? "Starting \(engineName)…")
+                                HStack(spacing: 8) {
+                                    OrcLoader(size: 14)
+                                    Text(last.map { "Waiting for the model… \(max(0, Int(context.date.timeIntervalSince($0))))s since the last update" } ?? "Starting \(engineName)…")
                                 }.font(.system(size: 12)).foregroundStyle(.secondary)
                             }.id("live")
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                        footer
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                 }
-                .frame(maxHeight: 260)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
-                .onChangeCompat(of: steps.count) { _ in proxy.scrollTo(running ? "live" : steps.last?.id, anchor: .bottom) }
+                .frame(maxHeight: 300)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .onChangeCompat(of: steps.count) { _ in proxy.scrollTo(running ? "live" : work.last?.id, anchor: .bottom) }
             }
+        }
+    }
+
+    private func row(_ step: ChatActivity) -> some View {
+        let look = style(step.kind)
+        let detail = step.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let open = expanded.contains(step.id)
+        let long = detail.split(separator: "\n", omittingEmptySubsequences: false).count > 3 || detail.count > 240
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: look.icon).font(.system(size: 11, weight: .semibold)).foregroundStyle(look.color).frame(width: 16)
+                Text(step.title).font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(step.kind == "error" ? WorkspaceChrome.destructiveColor : Color.primary)
+                if step.running && running { OrcLoader(size: 12) }
+                Spacer(minLength: 0)
+                if long {
+                    Button { if open { expanded.remove(step.id) } else { expanded.insert(step.id) } } label: {
+                        Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold))
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help(open ? "Collapse" : "Show all")
+                }
+            }
+            if !detail.isEmpty {
+                Text(detail).font(.system(size: 12, design: .monospaced)).foregroundStyle(Color.primary.opacity(0.72))
+                    .lineLimit(open ? 60 : 3).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .padding(.leading, 24)
+            }
+        }
+        .id(step.id)
+    }
+
+    @ViewBuilder private var footer: some View {
+        let parts = [model ?? engineName,
+                     Self.totalTokens(steps).map { ChatResponseView.compact($0) + " tokens" }].compactMap { $0 }
+        if !running {
+            Text(parts.joined(separator: " · ")).font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
 }
