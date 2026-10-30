@@ -53,6 +53,38 @@ enum ClipboardImageAttachment {
     }
 }
 
+/// Typing "- " (or "* ") at the start of a line turns it into a bullet, and a new line inside a bullet continues the list.
+/// An empty bullet followed by a new line ends it. Pure functions over the text so the editing rules are testable.
+enum ComposerListFormat {
+    static let bullet = "• "
+
+    /// The edit for typing a space right after a lone "-" or "*" at the start of its line (indent allowed).
+    static func bulletEdit(in text: String, caret: Int) -> (range: NSRange, replacement: String)? {
+        let ns = text as NSString
+        guard caret >= 1, caret <= ns.length else { return nil }
+        let line = ns.lineRange(for: NSRange(location: caret - 1, length: 0))
+        let before = ns.substring(with: NSRange(location: line.location, length: caret - line.location))
+        let trimmed = before.trimmingCharacters(in: .whitespaces)
+        guard trimmed == "-" || trimmed == "*" else { return nil }
+        let indent = String(before.prefix { $0 == " " || $0 == "\t" })
+        return (NSRange(location: line.location, length: caret - line.location), indent + bullet)
+    }
+
+    /// The edit for a new line (Shift+Return) when the caret is in a bullet line: continue it, or end the list when it is empty.
+    static func newlineEdit(in text: String, caret: Int) -> (range: NSRange, replacement: String)? {
+        let ns = text as NSString
+        guard caret >= 0, caret <= ns.length else { return nil }
+        let line = ns.lineRange(for: NSRange(location: max(0, min(caret, ns.length - (caret == ns.length && caret > 0 ? 1 : 0))), length: 0))
+        let current = ns.substring(with: NSRange(location: line.location, length: caret - line.location))
+        let indent = String(current.prefix { $0 == " " || $0 == "\t" })
+        guard current.dropFirst(indent.count).hasPrefix(bullet) else { return nil }
+        if current.dropFirst(indent.count) == bullet[...] {
+            return (NSRange(location: line.location, length: caret - line.location), "")
+        }
+        return (NSRange(location: caret, length: 0), "\n" + indent + bullet)
+    }
+}
+
 struct ChatComposerInput: NSViewRepresentable {
     @Binding var text: String
     @Binding var height: CGFloat
@@ -196,11 +228,27 @@ final class ComposerTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if (event.keyCode == 36 || event.keyCode == 76), !event.modifierFlags.contains(.shift), !hasMarkedText() {
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+        if isReturn, !event.modifierFlags.contains(.shift), !hasMarkedText() {
             onSubmit?()
             return
         }
+        if isReturn, event.modifierFlags.contains(.shift), !hasMarkedText(), selectedRange().length == 0,
+           let edit = ComposerListFormat.newlineEdit(in: string, caret: selectedRange().location) {
+            insertText(edit.replacement, replacementRange: edit.range)
+            return
+        }
         super.keyDown(with: event)
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        if let typed = string as? String, typed == " ", !hasMarkedText(), selectedRange().length == 0,
+           replacementRange.location == NSNotFound,
+           let edit = ComposerListFormat.bulletEdit(in: self.string, caret: selectedRange().location) {
+            super.insertText(edit.replacement, replacementRange: edit.range)
+            return
+        }
+        super.insertText(string, replacementRange: replacementRange)
     }
 
     override func layout() { super.layout(); onResize?() }

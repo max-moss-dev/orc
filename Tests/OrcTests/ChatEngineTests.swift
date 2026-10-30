@@ -221,3 +221,25 @@ struct ClaudeSandboxTests {
         #expect(UsageLimits.parseCodex(["primary": ["used_percent": 1]]).isEmpty)
     }
 }
+
+@Suite struct ComposerListFormatTests {
+    @Test func dashSpaceBecomesABullet() {
+        let edit = ComposerListFormat.bulletEdit(in: "-", caret: 1)
+        #expect(edit?.replacement == "• ")
+        #expect(edit?.range == NSRange(location: 0, length: 1))
+        let second = ComposerListFormat.bulletEdit(in: "• one\n*", caret: 7)
+        #expect(second?.range == NSRange(location: 6, length: 1))
+        #expect(ComposerListFormat.bulletEdit(in: "a -", caret: 3) == nil)
+        #expect(ComposerListFormat.bulletEdit(in: "--", caret: 2) == nil)
+    }
+
+    @Test func newlineContinuesOrEndsTheList() {
+        let continued = ComposerListFormat.newlineEdit(in: "• one", caret: 5)
+        #expect(continued?.replacement == "\n• ")
+        #expect(continued?.range == NSRange(location: 5, length: 0))
+        let ended = ComposerListFormat.newlineEdit(in: "• one\n• ", caret: 8)
+        #expect(ended?.replacement == "")
+        #expect(ended?.range == NSRange(location: 6, length: 2))
+        #expect(ComposerListFormat.newlineEdit(in: "plain", caret: 5) == nil)
+    }
+}

@@ -44,6 +44,7 @@ struct FloatingPanelView: View {
     @State private var versionsOpen = false
     @State private var isFullScreen = false
     @State private var menuOpen = false
+    @State private var shortcutsOpen = false
     @State private var contextMenu: ContextMenuRequest?
     @State private var draggingTab: UUID?
     @State private var restoredPinned = false
@@ -108,6 +109,9 @@ struct FloatingPanelView: View {
                         }
                         .id(tabID)
                         .frame(width: min(420, max(320, geometry.size.width * 0.38)))
+                        // No divider line: a soft shadow on the app's side separates the chat from it.
+                        .shadow(color: .black.opacity(0.45), radius: 12, x: -4, y: 0)
+                        .zIndex(1)
                         .accessibilityIdentifier("miniapp-chat-" + app.id.uuidString)
                     }
                 }
@@ -154,6 +158,18 @@ struct FloatingPanelView: View {
             }
         }
         .overlay(alignment: .topTrailing) {
+            if shortcutsOpen {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.opacity(0.001).onTapGesture { shortcutsOpen = false }
+                    ShortcutsPanel()
+                        .padding(.top, WorkspaceChrome.toolbarHeight - 2).padding(.trailing, 8)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+                }
+                .onExitCommand { shortcutsOpen = false }
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: shortcutsOpen)
+        .overlay(alignment: .topTrailing) {
             // Versions and GitHub hang under the toolbar like the options menu.
             if versionsOpen, let app = selectedApp, app.runtimeFolderPath != nil {
                 ZStack(alignment: .topTrailing) {
@@ -187,6 +203,12 @@ struct FloatingPanelView: View {
             appChatOpenIDs.formIntersection(openedTabs.map(\.id))
             if let selectedID, !openedTabs.contains(where: { $0.id == selectedID }) { showLauncher() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .orcCloseTab)) { _ in
+            // On the launcher with nothing else open there is no tab left to close, so ⌘W hides the window.
+            if let selectedID { close(selectedID, force: true) }
+            else if openedTabs.isEmpty { FloatingPanelController.shared.hide() }
+            else { closeLauncher() }
+        }
         .onChangeCompat(of: store.requestedMiniAppID) { id in
             if let app = store.miniApp(with: id) { open(app, forceNew: false) }
             store.requestedMiniAppID = nil
@@ -196,10 +218,8 @@ struct FloatingPanelView: View {
                 .keyboardShortcut("k", modifiers: .command).hidden()
             Button("Next App", action: cycleApp)
                 .keyboardShortcut(.tab, modifiers: .control).hidden()
-            Button("Close Current App") {
-                if let selectedID { close(selectedID) } else { closeLauncher() }
-            }
-            .keyboardShortcut("w", modifiers: [.command, .shift]).hidden()
+            Button("Keyboard Shortcuts") { menuOpen = false; shortcutsOpen.toggle() }
+                .keyboardShortcut("/", modifiers: .command).hidden()
         }
     }
 
@@ -344,6 +364,7 @@ struct FloatingPanelView: View {
                 .buttonStyle(OptionsRowStyle())
                 .simultaneousGesture(TapGesture().onEnded { menuOpen = false })
             OptionsRow(title: "Open Apps Folder", icon: "folder.badge.gearshape") { menuOpen = false; store.openRuntimeMiniAppsFolder() }
+            OptionsRow(title: "Keyboard Shortcuts", icon: "keyboard", trailing: "⌘/") { menuOpen = false; shortcutsOpen = true }
         }
         .modifier(OptionsMenuChrome())
         .frame(width: 240)
@@ -466,9 +487,12 @@ struct FloatingPanelView: View {
         if selectedID == nil { selectedID = restored.first?.id; launcherOpen = false }
     }
 
-    private func close(_ id: UUID) {
-        guard let index = openedTabs.firstIndex(where: { $0.id == id }), !openedTabs[index].pinned else { return }
+    /// `force` closes a pinned tab too (⌘W); the close button and shift-⌘W keep pinned tabs.
+    private func close(_ id: UUID, force: Bool = false) {
+        guard let index = openedTabs.firstIndex(where: { $0.id == id }), force || !openedTabs[index].pinned else { return }
+        let wasPinned = openedTabs[index].pinned
         openedTabs.remove(at: index)
+        if wasPinned { savePinned() }
         appChatOpenIDs.remove(id)
         ChatStore.releaseTab(id)
         if selectedID == id {

@@ -128,3 +128,56 @@ struct OptionsDeletableRow: View {
         .onHover { hovering = $0 }
     }
 }
+
+/// Every keyboard shortcut Orc offers, in one place: the panel below and the docs read from it.
+enum OrcShortcuts {
+    struct Item: Identifiable { let id = UUID(); let title: String; let keys: [String] }
+    struct Group: Identifiable { let id = UUID(); let title: String; let items: [Item] }
+
+    static let groups: [Group] = [
+        Group(title: "Tabs", items: [
+            Item(title: "New tab", keys: ["⌘", "T"]),
+            Item(title: "Close tab", keys: ["⌘", "W"]),
+            Item(title: "Next tab", keys: ["⌃", "⇥"]),
+            Item(title: "Find an app", keys: ["⌘", "K"]),
+        ]),
+        Group(title: "Chat", items: [
+            Item(title: "Send message", keys: ["⏎"]),
+            Item(title: "New line or list item", keys: ["⇧", "⏎"]),
+            Item(title: "Paste an image", keys: ["⌘", "V"]),
+            Item(title: "Close the menu", keys: ["⎋"]),
+        ]),
+        Group(title: "Orc", items: [
+            Item(title: "Show or hide Orc", keys: ["⌃", "⌥", "Space"]),
+            Item(title: "Keyboard shortcuts", keys: ["⌘", "/"]),
+        ]),
+    ]
+}
+
+/// The shortcuts list, in the same menu style as the rest of Orc.
+struct ShortcutsPanel: View {
+    var body: some View {
+        OptionsMenuSurface {
+            ForEach(Array(OrcShortcuts.groups.enumerated()), id: \.element.id) { index, group in
+                if index > 0 { Divider().padding(.vertical, 6).padding(.horizontal, 8) }
+                OptionsSectionTitle(title: group.title)
+                ForEach(group.items) { item in
+                    HStack {
+                        Text(item.title).font(.system(size: 13))
+                        Spacer(minLength: 12)
+                        HStack(spacing: 3) {
+                            ForEach(Array(item.keys.enumerated()), id: \.offset) { _, key in
+                                Text(key).font(.system(size: 11, weight: .medium))
+                                    .frame(minWidth: 18, minHeight: 18).padding(.horizontal, key.count > 1 ? 5 : 0)
+                                    .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
+                            }
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8).frame(height: 28)
+                }
+            }
+        }
+        .frame(width: 300)
+    }
+}

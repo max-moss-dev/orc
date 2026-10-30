@@ -24,9 +24,24 @@ enum WorkspaceChrome {
     static let trafficLightsWidth: CGFloat = 78
 }
 
+extension Notification.Name {
+    /// ⌘W in the workspace window: close the current tab instead of the window.
+    static let orcCloseTab = Notification.Name("OrcCloseTab")
+}
+
 final class WorkspaceWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    // Handled here, before the main menu, whose Close item would close the whole window.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "w" {
+            NotificationCenter.default.post(name: .orcCloseTab, object: nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 @MainActor
