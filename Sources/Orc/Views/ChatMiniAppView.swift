@@ -177,7 +177,8 @@ struct ChatMiniAppView: View {
                         }.frame(maxWidth: .infinity).padding(.top, 100).padding(.bottom, 80)
                     }
                     ForEach(chat.current?.messages ?? []) { message in
-                        ChatResponseView(message: message, running: chat.running && message.id == chat.current?.messages.last?.id, engineName: chat.engine.chatName)
+                        ChatResponseView(message: message, running: chat.running && message.id == chat.current?.messages.last?.id, engineName: chat.engine.chatName,
+                                         onApproveShell: { chat.approveShell(message.id) }, onDenyShell: { chat.denyShell(message.id) })
                             .id(message.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
@@ -527,10 +528,115 @@ private struct ModelButtonAnchorKey: PreferenceKey {
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }
 
+/// The app the chat just made or changed, as a card that opens it.
+private struct OpenAppPill: View {
+    let appID: UUID
+    @State private var hovering = false
+
+    var body: some View {
+        let app = AppStore.shared.miniApp(with: appID)
+        let tint = AppTint.color(for: app?.runtimeID ?? app?.name ?? "")
+        Button { AppStore.shared.requestedMiniAppID = appID } label: {
+            HStack(spacing: 12) {
+                Image(systemName: app?.icon.isEmpty == false ? app!.icon : "square.stack.3d.up")
+                    .font(.system(size: 17, weight: .medium)).foregroundStyle(tint)
+                    .frame(width: 38, height: 38)
+                    .background(tint.opacity(0.17), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(app?.name ?? "App removed").font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    Text(app == nil ? "This app is no longer installed" : "Open app").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 16)
+                Image(systemName: "arrow.up.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .frame(minWidth: 260, alignment: .leading)
+            .background(Color.primary.opacity(hovering && app != nil ? 0.09 : 0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(hovering && app != nil ? 0.18 : 0.09), lineWidth: 0.5))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain).fixedSize(horizontal: true, vertical: false)
+        .disabled(app == nil)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .accessibilityLabel("Open \(app?.name ?? "app")")
+    }
+}
+
+/// A command the chat wants to run. The user sees exactly what it is and approves or denies it; nothing runs before that.
+private struct ShellRequestCard: View {
+    let request: ChatShellRequest
+    let onApprove: () -> Void
+    let onDeny: () -> Void
+    @State private var showOutput = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "terminal").foregroundStyle(.secondary)
+                Text(title).font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 0)
+                if request.status == "running" { OrcLoader(size: 14) }
+            }
+            if let reason = request.reason, !reason.isEmpty {
+                Text(reason).font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            Text(request.command)
+                .font(.system(size: 12.5, design: .monospaced)).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10).background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            if let folder = request.folder {
+                Text("Runs in \(folder)").font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+            }
+            if request.status == "pending" {
+                WrapLayout {
+                    Button("Run command", action: onApprove).buttonStyle(PrimaryButtonStyle(compact: true))
+                    Button("Deny", action: onDeny).buttonStyle(SecondaryButtonStyle())
+                }
+            }
+            if request.status == "done", let output = request.output {
+                Button { showOutput.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: showOutput ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
+                        Text("Output")
+                    }
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                }.buttonStyle(.plain)
+                if showOutput {
+                    ScrollView {
+                        Text(output.isEmpty ? "(no output)" : output)
+                            .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 220).padding(10)
+                    .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
+    }
+
+    private var title: String {
+        switch request.status {
+        case "pending": "Run this command?"
+        case "running": "Running…"
+        case "denied": "Not run: you denied it"
+        case "expired": "Not run: this request is out of date"
+        default:
+            request.timedOut == true ? "Stopped after \(Int(ChatShellRunner.timeout)) seconds" : (request.exitCode == 0 ? "Ran successfully" : "Finished with exit code \(request.exitCode ?? -1)")
+        }
+    }
+}
+
 private struct ChatResponseView: View {
     let message: LocalChatMessage
     let running: Bool
     let engineName: String
+    var onApproveShell: () -> Void = {}
+    var onDenyShell: () -> Void = {}
     @State private var details = false
     @State private var copied = false
     @State private var hovering = false
@@ -620,12 +726,11 @@ private struct ChatResponseView: View {
                     ChatMarkdown(text: message.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                if let request = message.shell {
+                    ShellRequestCard(request: request, onApprove: onApproveShell, onDeny: onDenyShell)
+                }
                 if let appID = message.createdAppID {
-                    Button {
-                        AppStore.shared.requestedMiniAppID = appID
-                    } label: { Label("Open App", systemImage: "arrow.up.forward.app") }
-                    .buttonStyle(.bordered)
-                    .disabled(AppStore.shared.miniApp(with: appID) == nil)
+                    OpenAppPill(appID: appID)
                 }
                 if !running, !message.text.isEmpty {
                     HStack(spacing: 10) {

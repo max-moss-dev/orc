@@ -616,6 +616,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     var aiCommitMessages: Bool?
     var designGuideEnabled: Bool?
     /// The model and reasoning effort a chat starts with, per engine (keyed by `WorkerKind.rawValue`). Nil means the engine's own default.
+    /// Nil means off: Chat may only propose shell commands when this is on, and each one still needs approval.
+    var chatShellEnabled: Bool?
     var defaultChatModels: [String: String]?
     var defaultChatEfforts: [String: String]?
 

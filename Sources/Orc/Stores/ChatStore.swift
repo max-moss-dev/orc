@@ -33,6 +33,8 @@ struct LocalChatMessage: Codable, Identifiable {
     var attachmentPaths: [String]?
     var createdAppID: UUID?
     var activity: [ChatActivity]?
+    /// A command the chat proposed, waiting for the user's approval or already decided.
+    var shell: ChatShellRequest?
 }
 
 struct LocalConversation: Codable, Identifiable {
@@ -164,6 +166,7 @@ final class ChatStore: ObservableObject {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: file.path) {
                 conversations = try JSONDecoder().decode([LocalConversation].self, from: Data(contentsOf: file))
+                Self.expirePendingCommands(&conversations)
             }
         } catch { self.error = "Could not load saved chats: \(error.localizedDescription)" }
         // A stopped process cannot resume after relaunch. Preserve partial replies without a perpetual spinner.
@@ -220,14 +223,63 @@ final class ChatStore: ObservableObject {
 
     /// Sends now, or queues behind the reply that is still being generated in this conversation.
     func send(_ text: String, files: [URL] = []) {
+        guard let chatID = selectedID else { return }
+        submit(text, files: files, chatID: chatID)
+    }
+
+    private func submit(_ text: String, files: [URL], chatID: UUID) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let chatID = selectedID else { return }
+        guard !text.isEmpty else { return }
         if runningIDs.contains(chatID) {
             queued[chatID, default: []].append(text)
             queuedFiles[chatID, default: []].append(files)
             return
         }
         start(text, files: files, chatID: chatID)
+    }
+
+    /// Requests left over from an earlier launch are stale: what they were for is gone, so they never run.
+    static func expirePendingCommands(_ conversations: inout [LocalConversation]) {
+        for i in conversations.indices {
+            for j in conversations[i].messages.indices where conversations[i].messages[j].shell?.status == "pending" || conversations[i].messages[j].shell?.status == "running" {
+                conversations[i].messages[j].shell?.status = "expired"
+            }
+        }
+    }
+
+    /// Runs the command the user approved, then tells the chat what happened so it can carry on.
+    func approveShell(_ messageID: UUID) {
+        guard let i = conversations.firstIndex(where: { $0.messages.contains { $0.id == messageID } }),
+              let j = conversations[i].messages.firstIndex(where: { $0.id == messageID }),
+              var request = conversations[i].messages[j].shell, request.status == "pending" else { return }
+        let chatID = conversations[i].id
+        request.status = "running"
+        conversations[i].messages[j].shell = request
+        save()
+        let folder = URL(fileURLWithPath: request.folder ?? directory.path, isDirectory: true)
+        let command = request.command
+        Task { @MainActor in
+            let result = await ChatShellRunner.run(command, in: folder)
+            guard let i = self.conversations.firstIndex(where: { $0.id == chatID }),
+                  let j = self.conversations[i].messages.firstIndex(where: { $0.id == messageID }) else { return }
+            var done = self.conversations[i].messages[j].shell ?? request
+            done.status = "done"
+            done.exitCode = result.exitCode
+            done.output = result.output
+            done.timedOut = result.timedOut
+            self.conversations[i].messages[j].shell = done
+            self.save()
+            let ending = result.timedOut ? "It was stopped after \(Int(ChatShellRunner.timeout)) seconds." : "Exit code \(result.exitCode)."
+            self.submit("I approved and ran: \(command)\n\(ending)\nOutput:\n\(result.output.isEmpty ? "(no output)" : result.output)", files: [], chatID: chatID)
+        }
+    }
+
+    func denyShell(_ messageID: UUID) {
+        guard let i = conversations.firstIndex(where: { $0.messages.contains { $0.id == messageID } }),
+              let j = conversations[i].messages.firstIndex(where: { $0.id == messageID }),
+              conversations[i].messages[j].shell?.status == "pending" else { return }
+        conversations[i].messages[j].shell?.status = "denied"
+        save()
     }
 
     private func start(_ text: String, files: [URL], chatID: UUID) {
@@ -274,6 +326,8 @@ final class ChatStore: ObservableObject {
         case .codex: settings.codexPath = executable
         case .claude: settings.claudePath = executable
         }
+        let shellEnabled = AppStore.shared.settings.chatShellEnabled == true
+        settings.chatShellEnabled = shellEnabled
         let session = ChatReplySession { [weak self] event in
             guard let self, self.runs[chatID]?.token == run.token,
                   let i = self.conversations.firstIndex(where: { $0.id == chatID }),
@@ -286,12 +340,16 @@ final class ChatStore: ObservableObject {
                 self.conversations[i].messages[j].activity = Array(steps.suffix(300))
             case .updated(let text):
                 let visible = text.components(separatedBy: ChatMiniAppArtifact.marker).first?
-                    .components(separatedBy: ChatGitCommand.marker).first ?? text
+                    .components(separatedBy: ChatGitCommand.marker).first?
+                    .components(separatedBy: ChatShellRequest.marker).first ?? text
                 self.conversations[i].messages[j].text = visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Building miniapp…" : visible
             case .completed(let text):
                 self.conversations[i].messages[j].finishedAt = Date()
                 let git = ChatGitCommand.extract(from: text)
-                let text = git?.visibleText ?? text
+                let afterGit = git?.visibleText ?? text
+                // A proposed command waits for the user's approval; it only counts when the setting is on.
+                let shell = shellEnabled ? ChatShellRequest.extract(from: afterGit) : nil
+                let text = shell?.visibleText ?? afterGit
                 do {
                     if let result = try ChatMiniAppArtifact.extract(from: text) {
                         let app = try AppStore.shared.installChatMiniApp(result.artifact, scopedApp: scopedApp)
@@ -303,6 +361,13 @@ final class ChatStore: ObservableObject {
                 } catch {
                     self.error = "Could not install miniapp: \(error.localizedDescription)"
                     self.conversations[i].messages[j].text = "The app could not be installed. Ask me to regenerate it."
+                }
+                if var request = shell?.request {
+                    request.folder = scopedApp?.runtimeFolderPath ?? self.directory.path
+                    self.conversations[i].messages[j].shell = request
+                    if self.conversations[i].messages[j].text.isEmpty || self.conversations[i].messages[j].text == "No response was returned. Please try again." {
+                        self.conversations[i].messages[j].text = "I would like to run a command. Check it below."
+                    }
                 }
                 if let command = git?.command {
                     let resolved = ChatGitCommand.resolveTarget(commandTarget: command.targetAppID, scopedApp: scopedApp) { AppStore.shared.miniApp(with: $0) }

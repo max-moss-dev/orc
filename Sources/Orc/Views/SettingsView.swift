@@ -152,6 +152,11 @@ struct SettingsView: View {
                 .labelsHidden().fixedSize()
             }
             note("New chats start with this model and effort. You can still change them per chat in the composer.")
+            toggle("Let Chat propose shell commands", isOn: Binding(
+                get: { store.settings.chatShellEnabled ?? false },
+                set: { store.setChatShellEnabled($0) }
+            ))
+            note("Off by default. When on, Chat can ask to run a command: you see exactly what it is and approve or deny each one. Approved commands run in the app's folder with a 2 minute limit, and Chat gets the output.")
             row("Version", status?.version ?? (status == nil ? "Checking…" : "Unavailable"))
             row("Sign-in", signInText)
             row("Context", "Most recent 24 messages")

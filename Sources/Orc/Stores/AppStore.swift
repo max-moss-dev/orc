@@ -404,6 +404,12 @@ final class AppStore: ObservableObject {
         if updated != settings { settings = updated }
     }
 
+    func setChatShellEnabled(_ enabled: Bool) {
+        var updated = settings
+        updated.chatShellEnabled = enabled
+        if updated != settings { settings = updated }
+    }
+
     func setDesignGuideEnabled(_ enabled: Bool) {
         var updated = settings
         updated.designGuideEnabled = enabled
