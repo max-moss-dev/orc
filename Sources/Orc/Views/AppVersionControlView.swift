@@ -16,8 +16,10 @@ struct AppVersionControlView: View {
     @State private var hoveredVersion: String?
     @State private var hoveredChange: String?
     @State private var confirmDelete: String?
-    /// Advanced mode shows the destructive version actions.
-    @AppStorage("appVersionsAdvanced") private var advanced = false
+    /// Edit mode shows rename and delete on every version.
+    @AppStorage("appVersionsAdvanced") private var editing = false
+    @State private var renaming: String?
+    @State private var renameText = ""
 
     private var state: AppRepoState { control.state(for: app) }
     private var canvas: Color { scheme == .dark ? Color(white: 0.095) : Color(white: 0.99) }
@@ -63,19 +65,6 @@ struct AppVersionControlView: View {
                 if state.writingMessage { Text("Writing message…").font(.system(size: 11)).foregroundStyle(.secondary) }
                 OrcLoader(size: 14)
             }
-            Button { advanced.toggle(); confirmDelete = nil } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "wrench.and.screwdriver").font(.system(size: 11))
-                    Text("Advanced").font(.system(size: 12, weight: .medium))
-                }
-                .foregroundStyle(advanced ? Color.primary : Color.secondary)
-                .padding(.horizontal, 9).frame(height: 26)
-                // On: a clear plate with an edge. Off: bare text that lights up on hover.
-                .background(Color.primary.opacity(advanced ? 0.16 : 0), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(advanced ? 0.25 : 0), lineWidth: 0.5))
-            }
-            .buttonStyle(ChromeButtonStyle())
-            .help(advanced ? "Advanced options are on: versions can be deleted. Click to hide." : "Advanced options: delete versions")
             Button(action: onClose) { Image(systemName: "xmark") }.help("Close")
         }
         .buttonStyle(ChromeButtonStyle()).foregroundStyle(.secondary)
@@ -258,7 +247,23 @@ struct AppVersionControlView: View {
 
     private var history: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Versions")
+            HStack {
+                sectionTitle("Versions")
+                Spacer(minLength: 8)
+                Button { editing.toggle(); confirmDelete = nil; renaming = nil } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: editing ? "checkmark" : "pencil").font(.system(size: 10, weight: .semibold))
+                        Text(editing ? "Done" : "Edit").font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(editing ? Color.primary : Color.secondary)
+                    .padding(.horizontal, 9).frame(height: 24)
+                    // On: a clear plate with an edge. Off: bare text that lights up on hover.
+                    .background(Color.primary.opacity(editing ? 0.16 : 0), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(editing ? 0.25 : 0), lineWidth: 0.5))
+                }
+                .buttonStyle(ChromeButtonStyle()).frame(height: 24)
+                .help(editing ? "Done editing versions" : "Edit versions: rename or delete them")
+            }
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(state.versions.enumerated()), id: \.element.id) { index, version in
                     versionRow(version, current: index == 0)
@@ -269,23 +274,39 @@ struct AppVersionControlView: View {
     }
 
     /// One version. Hovering an older one offers Restore, which asks once inline before replacing the files.
+    /// In edit mode every version shows Rename and Delete. The current version is lightly highlighted.
     private func versionRow(_ version: AppVersion, current: Bool) -> some View {
         let hovered = hoveredVersion == version.id
         let confirming = confirmRestore == version.id
         let deleting = confirmDelete == version.id
+        let isRenaming = renaming == version.id
         let first = version.number == 1
+        let plate = hovered || confirming || deleting || isRenaming ? 0.06 : (current ? 0.04 : 0)
         return HStack(alignment: .center, spacing: 12) {
             Text("v\(version.number)").font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary).frame(width: 30, alignment: .leading)
+                .foregroundStyle(current ? Color.primary : Color.secondary).frame(width: 30, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
-                Text(version.subject).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
-                HStack(spacing: 6) {
-                    if let date = version.date { Text(Self.relative(date)).font(.system(size: 11)).foregroundStyle(.secondary) }
-                    if current { Text("Current").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary) }
+                if isRenaming {
+                    TextField("Version name", text: $renameText).modifier(OrcInsetField())
+                        .onSubmit { commitRename(version) }
+                } else {
+                    Text(version.subject).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
+                    HStack(spacing: 6) {
+                        if let date = version.date { Text(Self.relative(date)).font(.system(size: 11)).foregroundStyle(.secondary) }
+                        if current {
+                            Text("Current").font(.system(size: 10, weight: .semibold)).foregroundStyle(.primary.opacity(0.8))
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(Color.primary.opacity(0.1), in: Capsule())
+                        }
+                    }
                 }
             }
-            Spacer(minLength: 6)
-            if confirming {
+            if !isRenaming { Spacer(minLength: 6) }
+            if isRenaming {
+                Button("Cancel") { renaming = nil }.buttonStyle(SubtleButtonStyle()).font(.system(size: 12))
+                Button("Save") { commitRename(version) }.buttonStyle(PrimaryButtonStyle(compact: true))
+                    .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } else if confirming {
                 Button("Cancel") { confirmRestore = nil }.buttonStyle(SubtleButtonStyle()).font(.system(size: 12))
                 Button("Restore") {
                     confirmRestore = nil
@@ -299,26 +320,37 @@ struct AppVersionControlView: View {
                     Task { await control.deleteVersion(app, version) }
                 }
                 .buttonStyle(DestructiveButtonStyle())
-            } else if hovered {
-                if !current {
-                    Button("Restore…") { confirmRestore = version.id }
-                        .buttonStyle(SubtleButtonStyle()).font(.system(size: 12))
-                        .disabled(state.busy || state.hasChanges)
-                        .help(state.hasChanges ? "Save or discard the current changes first" : "Make this the app's current version")
-                }
-                if advanced && !first {
-                    Button("Delete…") { confirmDelete = version.id }
-                        .buttonStyle(SubtleButtonStyle(destructive: true)).font(.system(size: 12))
+            } else if editing {
+                Button { renameText = version.subject; renaming = version.id } label: { Image(systemName: "pencil").font(.system(size: 11)) }
+                    .buttonStyle(SubtleButtonStyle()).disabled(state.busy)
+                    .help("Rename this version")
+                if !first {
+                    Button { confirmDelete = version.id } label: { Image(systemName: "trash").font(.system(size: 11)) }
+                        .buttonStyle(SubtleButtonStyle(destructive: true))
                         .disabled(state.busy || state.hasChanges)
                         .help(state.hasChanges ? "Save or discard the current changes first" : "Remove this version from the history. Later versions stay.")
                 }
+            } else if hovered && !current {
+                Button("Restore…") { confirmRestore = version.id }
+                    .buttonStyle(SubtleButtonStyle()).font(.system(size: 12))
+                    .disabled(state.busy || state.hasChanges)
+                    .help(state.hasChanges ? "Save or discard the current changes first" : "Make this the app's current version")
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 8)
-        .background(Color.primary.opacity(hovered || confirming || deleting ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Color.primary.opacity(plate), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(alignment: .leading) {
+            if current { Capsule().fill(Color.primary.opacity(0.55)).frame(width: 2.5, height: 22).offset(x: -1) }
+        }
         .contentShape(Rectangle())
         .onHover { hoveredVersion = $0 ? version.id : (hoveredVersion == version.id ? nil : hoveredVersion) }
         .help(version.subject)
+    }
+
+    private func commitRename(_ version: AppVersion) {
+        let text = renameText
+        renaming = nil
+        Task { await control.renameVersion(app, version, to: text) }
     }
 
     private static func relative(_ date: Date) -> String {

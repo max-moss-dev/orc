@@ -72,4 +72,32 @@ import Testing
         #expect(rows[3].old == nil && rows[3].new == 8)
         #expect(rows[4].old == 9 && rows[4].new == 9)
     }
+
+    @Test func renamingAMiddleVersionKeepsFilesAndOtherMessages() throws {
+        let folder = try makeRepo()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try commit("a.txt", "a\n", in: folder)
+        let middle = try commit("b.txt", "b\n", in: folder)
+        _ = try commit("c.txt", "c\n", in: folder)
+        let treeBefore = try AppVersionControl.git(["rev-parse", "HEAD^{tree}"], in: folder)
+        let authorDate = try AppVersionControl.git(["log", "-1", "--format=%aI", middle], in: folder)
+        try AppVersionControl.renameVersion(in: folder, sha: middle, message: "Add the b file")
+        #expect(try AppVersionControl.git(["log", "--format=%s"], in: folder) == "add c.txt\nAdd the b file\nadd a.txt")
+        #expect(try AppVersionControl.git(["rev-parse", "HEAD^{tree}"], in: folder) == treeBefore)
+        #expect(try AppVersionControl.git(["log", "-1", "--format=%aI", "HEAD~1"], in: folder) == authorDate)
+        #expect(try AppVersionControl.git(["status", "--porcelain"], in: folder).isEmpty)
+    }
+
+    @Test func renamingTheFirstAndLastVersionWorks() throws {
+        let folder = try makeRepo()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = try commit("a.txt", "a\n", in: folder)
+        _ = try commit("b.txt", "b\n", in: folder)
+        let last = try AppVersionControl.git(["rev-parse", "HEAD"], in: folder)
+        try AppVersionControl.renameVersion(in: folder, sha: first, message: "Start")
+        let newLast = try AppVersionControl.git(["rev-parse", "HEAD"], in: folder)
+        try AppVersionControl.renameVersion(in: folder, sha: newLast, message: "Finish")
+        #expect(last != newLast)
+        #expect(try AppVersionControl.git(["log", "--format=%s"], in: folder) == "Finish\nStart")
+    }
 }

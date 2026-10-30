@@ -289,6 +289,16 @@ final class AppVersionControl: ObservableObject {
         }
     }
 
+    /// Changes a version's message. The versions after it are recreated on top of it, with their own files and messages.
+    func renameVersion(_ app: MiniAppDefinition, _ version: AppVersion, to message: String) async {
+        guard !state(for: app).busy else { return }
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        await perform(app, success: nil) { folder, _ in
+            guard !text.isEmpty else { throw GitFailure(message: "Write a short description of the version.") }
+            try Self.renameVersion(in: folder, sha: version.sha, message: text)
+        }
+    }
+
     /// The text diff of one unsaved change against the last saved version.
     func diff(for change: AppFileChange, in app: MiniAppDefinition) async -> String {
         guard let path = app.runtimeFolderPath else { return "" }
@@ -498,6 +508,44 @@ final class AppVersionControl: ObservableObject {
         }
     }
 
+    /// Rewords `sha` by recreating it and every later version with `git commit-tree`: same files, same authors and dates,
+    /// only the one message differs. Refuses versions already on GitHub (a force push would be needed) and merges.
+    /// A backup ref keeps the old history reachable. Uncommitted changes are not touched.
+    nonisolated static func renameVersion(in folder: URL, sha: String, message: String) throws {
+        guard (try? git(["merge-base", "--is-ancestor", sha, "HEAD"], in: folder)) != nil else {
+            throw GitFailure(message: "That version is not in this app's history.")
+        }
+        if (try? git(["rev-parse", "--verify", "-q", "@{u}"], in: folder)) != nil,
+           (try? git(["merge-base", "--is-ancestor", sha, "@{u}"], in: folder)) != nil {
+            throw GitFailure(message: "This version is already on GitHub, so it cannot be renamed from here.")
+        }
+        let branch = try git(["symbolic-ref", "--quiet", "HEAD"], in: folder)
+        let hasParent = (try? git(["rev-parse", "--verify", "-q", sha + "^"], in: folder)) != nil
+        let chain = try git(["rev-list", "--reverse", "--parents", hasParent ? "\(sha)^..HEAD" : "HEAD"], in: folder)
+            .split(separator: "\n").map { $0.split(separator: " ").map(String.init) }
+        guard chain.first?.first == sha, chain.allSatisfy({ $0.count <= 2 }) else {
+            throw GitFailure(message: "Versions with merges cannot be renamed from here.")
+        }
+        let stamp = String(Int(Date().timeIntervalSince1970))
+        _ = try git(["update-ref", "refs/orc-backup/\(stamp)", "HEAD"], in: folder)
+        // The renamed version keeps its original parent; the first version has none.
+        var parent: String? = hasParent ? try git(["rev-parse", sha + "^"], in: folder) : nil
+        for entry in chain {
+            let commit = entry[0]
+            let info = try git(["log", "-1", "--format=%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI", commit], in: folder).components(separatedBy: "\u{1f}")
+            guard info.count == 6 else { throw GitFailure(message: "Could not read the version history.") }
+            let text = commit == sha ? message : try git(["log", "-1", "--format=%B", commit], in: folder)
+            var arguments = ["-c", "commit.gpgsign=false", "commit-tree", "\(commit)^{tree}", "-m", text]
+            if let parent { arguments += ["-p", parent] }
+            parent = try git(arguments, in: folder, environment: [
+                "GIT_AUTHOR_NAME": info[0], "GIT_AUTHOR_EMAIL": info[1], "GIT_AUTHOR_DATE": info[2],
+                "GIT_COMMITTER_NAME": info[3], "GIT_COMMITTER_EMAIL": info[4], "GIT_COMMITTER_DATE": info[5],
+            ])
+        }
+        guard let head = parent else { return }
+        _ = try git(["update-ref", branch, head], in: folder)
+    }
+
     /// A unified diff for one changed file; new files show as all added, binary and huge files as a note.
     nonisolated static func diffText(for change: AppFileChange, in folder: URL, limit: Int = 200_000) -> String {
         let file = folder.appendingPathComponent(change.path)
@@ -583,7 +631,7 @@ final class AppVersionControl: ObservableObject {
     }
 
     /// Runs git in `folder`. The token is passed as a one-off header for github.com and never written to the remote URL.
-    nonisolated static func git(_ arguments: [String], in folder: URL, token: String? = nil, trimmed: Bool = true) throws -> String {
+    nonisolated static func git(_ arguments: [String], in folder: URL, token: String? = nil, trimmed: Bool = true, environment: [String: String] = [:]) throws -> String {
         var full = ["-C", folder.path]
         if let token, !token.isEmpty {
             let credentials = Data("x-access-token:\(token)".utf8).base64EncodedString()
@@ -598,7 +646,7 @@ final class AppVersionControl: ObservableObject {
         let errorHandle = try FileHandle(forWritingTo: errorFile)
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = full
-        process.environment = ProcessInfo.processInfo.environment.merging(["GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"]) { _, new in new }
+        process.environment = ProcessInfo.processInfo.environment.merging(["GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"].merging(environment) { _, new in new }) { _, new in new }
         process.standardOutput = output
         process.standardError = errorHandle
         try process.run()
