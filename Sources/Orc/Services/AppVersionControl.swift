@@ -273,6 +273,14 @@ final class AppVersionControl: ObservableObject {
         }
     }
 
+    /// Brings the app back to an earlier version as a new version on top, so later history stays and can be pushed.
+    func restore(_ app: MiniAppDefinition, to version: AppVersion) async {
+        guard !state(for: app).busy else { return }
+        await perform(app, success: { [weak self] in self?.reload?() }) { folder, _ in
+            try Self.restoreVersion(in: folder, sha: version.sha, message: "Restore v\(version.number): \(version.subject)")
+        }
+    }
+
     func push(_ app: MiniAppDefinition) async {
         await perform(app, success: nil) { folder, token in
             guard token != nil else { throw GitHubError.notConnected }
@@ -432,6 +440,23 @@ final class AppVersionControl: ObservableObject {
     }
 
     /// Pushes HEAD after scanning what the remote does not have yet (the whole tree when there is no upstream).
+    /// Makes the working tree match `sha` (files added since are removed) and commits that as a new version.
+    /// Refuses while there are uncommitted changes, so nothing unsaved is overwritten.
+    nonisolated static func restoreVersion(in folder: URL, sha: String, message: String) throws {
+        let dirty = try git(["status", "--porcelain", "-uall"], in: folder)
+        guard dirty.isEmpty else {
+            throw GitFailure(message: "Save or discard the current changes before restoring a version.")
+        }
+        guard (try? git(["cat-file", "-e", sha + "^{commit}"], in: folder)) != nil else {
+            throw GitFailure(message: "That version is not in this app's history.")
+        }
+        _ = try git(["restore", "--source=\(sha)", "--staged", "--worktree", "--", ":/"], in: folder)
+        guard !(try git(["status", "--porcelain", "-uall"], in: folder)).isEmpty else {
+            throw GitFailure(message: "The app already matches that version.")
+        }
+        try commitScanned(in: folder, message: message)
+    }
+
     nonisolated static func pushScanned(in folder: URL, token: String?) throws {
         let base = (try? git(["rev-parse", "--verify", "-q", "@{u}"], in: folder)).flatMap { $0.isEmpty ? nil : "@{u}" }
             ?? "4b825dc642cb6eb9a060e54bf8d69288fbee4904" // the empty tree

@@ -26,6 +26,8 @@ Placement and behaviour:
 - Behind the menu, a transparent full-size layer closes it on click. Escape closes it too (`.onExitCommand`).
 - Appear and disappear with a 0.12 s ease-out fade plus a 0.97 scale from the anchor corner.
 - Close the menu before running an action that opens something else (sheet, popover, new tab).
+- Larger panels (Versions and GitHub, `AppVersionControlView`) use the same surface, section titles and rows,
+  hang under the toolbar like the options menu, and confirm risky actions inline (Restore → Cancel / Restore) rather than with an alert.
 
 ## Tab bar
 

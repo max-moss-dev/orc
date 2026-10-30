@@ -154,6 +154,19 @@ struct FloatingPanelView: View {
                 .onExitCommand { contextMenu = nil }
             }
         }
+        .overlay(alignment: .topTrailing) {
+            // Versions and GitHub hang under the toolbar like the options menu.
+            if versionsOpen, let app = selectedApp, app.runtimeFolderPath != nil {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.opacity(0.001).onTapGesture { versionsOpen = false }
+                    AppVersionControlView(app: app)
+                        .padding(.top, WorkspaceChrome.toolbarHeight - 2).padding(.trailing, 8)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+                }
+                .onExitCommand { versionsOpen = false }
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: versionsOpen)
         .animation(.easeOut(duration: 0.12), value: menuOpen)
         .background(WorkspaceChrome.stripColor)
         .ignoresSafeArea(.container, edges: .top)
@@ -281,7 +294,6 @@ struct FloatingPanelView: View {
                 }
                 .help("Versions and GitHub · \(repo.versionLabel)")
                 .accessibilityLabel("Versions and GitHub")
-                .popover(isPresented: $versionsOpen) { AppVersionControlView(app: app) }
             }
             Button { toggleAppChat() } label: {
                 Image(systemName: "bubble.left.and.bubble.right")
@@ -315,7 +327,7 @@ struct FloatingPanelView: View {
                 OptionsSectionTitle(title: app.name)
                 OptionsRow(title: "Versions and GitHub", icon: "clock.arrow.circlepath") {
                     menuOpen = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { versionsOpen = true }
+                    versionsOpen = true
                 }
                 OptionsRow(title: "Chat about this app", icon: "bubble.left.and.bubble.right") { menuOpen = false; toggleAppChat() }
                 OptionsRow(title: "Clone App", icon: "plus.square.on.square") { menuOpen = false; clone(app) }

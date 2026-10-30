@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Popover with the selected app's versions, pending changes and GitHub repository.
+/// The selected app's versions, pending changes and GitHub repository, drawn in Orc's menu style inside the window.
 struct AppVersionControlView: View {
     let app: MiniAppDefinition
     @ObservedObject private var control = AppVersionControl.shared
@@ -8,88 +8,119 @@ struct AppVersionControlView: View {
     @State private var message = ""
     @State private var remoteURL = ""
     @State private var isPrivate = true
+    @State private var confirmRestore: String?
+    @State private var hoveredVersion: String?
 
     private var state: AppRepoState { control.state(for: app) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    HStack(spacing: 8) {
-                        GitHubMark().fill(Color.primary).frame(width: 16, height: 16)
-                        Text("\(app.name) · \(state.versionLabel)").font(.headline)
-                    }
-                    Spacer()
-                    if state.busy {
-                        if state.writingMessage { Text("Writing commit message…").font(.caption).foregroundStyle(.secondary) }
-                        ProgressView().controlSize(.small)
-                    }
+        OptionsMenuSurface {
+            header
+            if let error = state.error {
+                Text(error).font(.system(size: 12)).foregroundStyle(WorkspaceChrome.destructiveColor)
+                    .textSelection(.enabled).padding(.horizontal, 8).padding(.bottom, 4)
+            }
+            if let notice = state.notice {
+                Text(notice).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled).padding(.horizontal, 8)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    changes
+                    divider
+                    remote
+                    divider
+                    history
                 }
-                if let error = state.error {
-                    Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
-                }
-                if let notice = state.notice {
-                    Text(notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-                changes
-                discarded
-                Divider()
-                remote
-                Divider()
-                history
-            }.padding(16)
+            }
+            .frame(maxHeight: 460)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: 380, height: 520)
+        .frame(width: 360)
         .task { await control.refresh(app) }
     }
 
-    private var changes: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(state.hasChanges ? "Uncommitted changes (\(state.changes.count))" : "No uncommitted changes")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                if state.hasChanges {
-                    Button("Discard all…") { confirmDiscard(state.changes, all: true) }
-                        .buttonStyle(.link).font(.caption).disabled(state.busy)
-                }
+    private var divider: some View { Divider().padding(.vertical, 6).padding(.horizontal, 8) }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            GitHubMark().fill(Color.secondary).frame(width: 14, height: 14)
+            Text(app.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            Text(state.versionLabel).font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Color.primary.opacity(0.08), in: Capsule())
+            Spacer(minLength: 0)
+            if state.busy {
+                if state.writingMessage { Text("Writing message…").font(.system(size: 11)).foregroundStyle(.secondary) }
+                ProgressView().controlSize(.small)
             }
+        }
+        .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 8)
+    }
+
+    @ViewBuilder private var changes: some View {
+        if state.hasChanges {
+            OptionsSectionTitle(title: "Unsaved changes · \(state.changes.count)")
             ForEach(state.changes.prefix(12)) { change in
                 HStack(spacing: 8) {
-                    Text(change.status).font(.caption2).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
-                    Text(change.path).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                    Text(Self.shortStatus(change.status)).font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Self.statusColor(change.status)).frame(width: 14)
+                    Text(change.path).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 0)
-                    Button { confirmDiscard([change], all: false) } label: { Image(systemName: "arrow.uturn.backward") }
+                    Button { confirmDiscard([change], all: false) } label: { Image(systemName: "arrow.uturn.backward").font(.system(size: 11)) }
                         .buttonStyle(.plain).foregroundStyle(.secondary).help("Discard this change…").disabled(state.busy)
                 }
-                .contextMenu { Button("Discard this change…") { confirmDiscard([change], all: false) }.disabled(state.busy) }
+                .padding(.horizontal, 8).frame(height: 24)
             }
-            if state.changes.count > 12 { Text("…and \(state.changes.count - 12) more").font(.caption).foregroundStyle(.secondary) }
-            if state.hasChanges {
-                TextField("Describe the change", text: $message, axis: .vertical).lineLimit(1...3).textFieldStyle(.roundedBorder)
-                Button(state.writingMessage ? "Writing commit message…" : "Commit as new version") {
+            if state.changes.count > 12 {
+                Text("…and \(state.changes.count - 12) more").font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 8)
+            }
+            TextField(emptyMessageHint, text: $message, axis: .vertical).lineLimit(1...3)
+                .textFieldStyle(.plain).font(.system(size: 12))
+                .padding(8).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                .padding(.horizontal, 8).padding(.top, 6)
+            HStack {
+                Button("Discard all…") { confirmDiscard(state.changes, all: true) }
+                    .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary).disabled(state.busy)
+                Spacer()
+                Button(state.writingMessage ? "Writing…" : "Save as new version") {
                     Task { await control.saveVersion(app, message: message); message = "" }
-                }.buttonStyle(PrimaryButtonStyle()).disabled(state.busy)
-                Text(emptyMessageHint).font(.caption2).foregroundStyle(.secondary)
+                }.buttonStyle(PrimaryButtonStyle(compact: true)).disabled(state.busy)
             }
+            .padding(.horizontal, 8).padding(.top, 6)
+        } else {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+                Text("All changes saved").font(.system(size: 13)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8).frame(height: 28)
+        }
+        if state.discardedCount > 0 {
+            OptionsRow(title: "Restore discarded changes (\(state.discardedCount))", icon: "arrow.uturn.backward.circle") {
+                Task { await control.undoDiscard(app) }
+            }
+            .disabled(state.busy)
         }
     }
 
     private var emptyMessageHint: String {
         AppStore.shared.settings.aiCommitMessages ?? true
-            ? "Leave empty and AI writes the message."
-            : "Leave empty to use: \(Self.suggestedMessage(state.changes))"
+            ? "Describe the change, or leave empty for AI"
+            : "Describe the change (default: \(Self.suggestedMessage(state.changes)))"
     }
 
-    @ViewBuilder private var discarded: some View {
-        if state.discardedCount > 0 {
-            HStack {
-                Text("\(state.discardedCount) discarded change set\(state.discardedCount == 1 ? "" : "s") saved for 30 days")
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Restore newest") { Task { await control.undoDiscard(app) } }
-                    .buttonStyle(.link).font(.caption).disabled(state.busy)
-            }
+    private static func shortStatus(_ status: String) -> String {
+        switch status.lowercased() {
+        case let s where s.hasPrefix("add") || s.hasPrefix("new") || s.hasPrefix("untracked"): "A"
+        case let s where s.hasPrefix("del"): "D"
+        default: "M"
+        }
+    }
+
+    private static func statusColor(_ status: String) -> Color {
+        switch shortStatus(status) {
+        case "A": .green
+        case "D": WorkspaceChrome.destructiveColor
+        default: .orange
         }
     }
 
@@ -113,59 +144,129 @@ struct AppVersionControlView: View {
         return "Update \(names)" + (changes.count > 3 ? " and \(changes.count - 3) more" : "")
     }
 
+    /// "max-moss-dev/orc-tasks" from an https or ssh GitHub URL.
+    private static func repoName(_ url: String) -> String {
+        var name = url
+        for prefix in ["https://github.com/", "git@github.com:"] where name.hasPrefix(prefix) { name.removeFirst(prefix.count) }
+        if name.hasSuffix(".git") { name.removeLast(4) }
+        return name
+    }
+
+    private static func webURL(_ url: String) -> URL? {
+        url.hasPrefix("https://") || url.hasPrefix("git@github.com:") ? URL(string: "https://github.com/" + repoName(url)) : nil
+    }
+
     @ViewBuilder private var remote: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("GitHub").font(.subheadline.weight(.medium))
-            if let url = state.remoteURL {
-                Text(url).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(2)
-                if state.updateAvailable {
-                    Label("New version available (\(state.behind))", systemImage: "arrow.down.circle.fill").foregroundStyle(.blue)
-                    if let subject = state.latestRemoteSubject { Text(subject).font(.caption).foregroundStyle(.secondary) }
+        OptionsSectionTitle(title: "GitHub")
+        if let url = state.remoteURL {
+            HStack(spacing: 6) {
+                Button {
+                    if let web = Self.webURL(url) { NSWorkspace.shared.open(web) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(Self.repoName(url)).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    }
                 }
-                HStack {
-                    Button(state.hasUpstream ? "Push" + (state.ahead > 0 ? " (\(state.ahead))" : "") : "Push to GitHub") {
-                        Task { await control.push(app) }
-                    }.disabled(state.busy || (state.hasUpstream && state.ahead == 0))
-                    Button("Pull update") { Task { await control.pull(app) } }
-                        .disabled(state.busy || !state.updateAvailable)
-                    Button("Check") { Task { await control.checkForUpdates(app) } }.disabled(state.busy)
+                .buttonStyle(.plain).help(url)
+                Spacer(minLength: 4)
+                Button { Task { await control.checkForUpdates(app) } } label: { Image(systemName: "arrow.clockwise").font(.system(size: 12)) }
+                    .buttonStyle(ChromeButtonStyle()).foregroundStyle(.secondary).help("Check GitHub for updates").disabled(state.busy)
+            }
+            .padding(.leading, 8)
+            if state.updateAvailable {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(.blue)
+                    Text(state.latestRemoteSubject ?? "New version available").font(.system(size: 12)).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("Update") { Task { await control.pull(app) } }
+                        .buttonStyle(PrimaryButtonStyle(compact: true)).disabled(state.busy || state.hasChanges)
                 }
-                if state.hasChanges && state.updateAvailable {
-                    Text("Commit your changes before pulling.").font(.caption2).foregroundStyle(.secondary)
-                }
-            } else {
-                Text("This app has no repository on GitHub yet.").font(.caption).foregroundStyle(.secondary)
-                if let user = github.user {
-                    Toggle("Private repository", isOn: $isPrivate).font(.caption)
-                    Button("Create repo on \(user.login)") {
-                        Task { await control.createGitHubRepository(app, isPrivate: isPrivate) }
-                    }.disabled(state.busy)
-                } else {
-                    Text("Connect your GitHub account in Configuration to create one.").font(.caption).foregroundStyle(.secondary)
-                    CompatSettingsLink { Text("Open Configuration") }
-                }
-                HStack {
-                    TextField("or link an existing repo URL", text: $remoteURL).textFieldStyle(.roundedBorder)
-                    Button("Link") { Task { await control.linkRemote(app, url: remoteURL) } }
-                        .disabled(remoteURL.isEmpty || state.busy)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                if state.hasChanges {
+                    Text("Save your changes before updating.").font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 8)
                 }
             }
+            if !state.hasUpstream || state.ahead > 0 {
+                OptionsRow(title: state.hasUpstream ? "Push \(state.ahead) version\(state.ahead == 1 ? "" : "s") to GitHub" : "Push to GitHub",
+                           icon: "arrow.up.circle") { Task { await control.push(app) } }
+                    .disabled(state.busy)
+            } else if !state.updateAvailable {
+                Text("Up to date with GitHub").font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 4)
+            }
+        } else {
+            Text("Not on GitHub yet.").font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 8)
+            if let user = github.user {
+                HStack {
+                    Toggle("Private", isOn: $isPrivate).toggleStyle(.checkbox).font(.system(size: 12))
+                    Spacer()
+                    Button("Create repo on \(user.login)") { Task { await control.createGitHubRepository(app, isPrivate: isPrivate) } }
+                        .buttonStyle(PrimaryButtonStyle(compact: true)).disabled(state.busy)
+                }
+                .padding(.horizontal, 8).padding(.top, 4)
+            } else {
+                CompatSettingsLink { OptionsRowLabel(title: "Connect GitHub in Settings…", icon: "person.crop.circle.badge.plus") }
+                    .buttonStyle(OptionsRowStyle())
+            }
+            HStack(spacing: 6) {
+                TextField("or link an existing repo URL", text: $remoteURL).textFieldStyle(.plain).font(.system(size: 12))
+                    .padding(7).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                Button("Link") { Task { await control.linkRemote(app, url: remoteURL) } }
+                    .buttonStyle(PrimaryButtonStyle(compact: true)).disabled(remoteURL.isEmpty || state.busy)
+            }
+            .padding(.horizontal, 8).padding(.top, 4)
         }
     }
 
     private var history: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Versions").font(.subheadline.weight(.medium))
-            ForEach(state.versions) { version in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("v\(version.number)").font(.system(size: 11, weight: .semibold, design: .monospaced)).frame(width: 34, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(version.subject).font(.system(size: 12)).lineLimit(2)
-                        if let date = version.date { Text(date, style: .relative).font(.caption2).foregroundStyle(.secondary) }
-                    }
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            OptionsSectionTitle(title: "Versions")
+            ForEach(Array(state.versions.enumerated()), id: \.element.id) { index, version in
+                versionRow(version, current: index == 0)
             }
         }
+    }
+
+    /// One version. Hovering an older one offers Restore, which asks once inline before replacing the files.
+    private func versionRow(_ version: AppVersion, current: Bool) -> some View {
+        let hovered = hoveredVersion == version.id
+        let confirming = confirmRestore == version.id
+        return HStack(alignment: .center, spacing: 10) {
+            Text("v\(version.number)").font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary).frame(width: 30, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(version.subject).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
+                HStack(spacing: 6) {
+                    if let date = version.date { Text(Self.relative(date)).font(.system(size: 11)).foregroundStyle(.secondary) }
+                    if current { Text("Current").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary) }
+                }
+            }
+            Spacer(minLength: 6)
+            if confirming {
+                Button("Cancel") { confirmRestore = nil }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary)
+                Button("Restore") {
+                    confirmRestore = nil
+                    Task { await control.restore(app, to: version) }
+                }
+                .buttonStyle(PrimaryButtonStyle(compact: true))
+            } else if hovered && !current {
+                Button("Restore…") { confirmRestore = version.id }
+                    .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary)
+                    .disabled(state.busy || state.hasChanges)
+                    .help(state.hasChanges ? "Save or discard the current changes first" : "Make this the app's current version")
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(Color.primary.opacity(hovered || confirming ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 7))
+        .contentShape(Rectangle())
+        .onHover { hoveredVersion = $0 ? version.id : (hoveredVersion == version.id ? nil : hoveredVersion) }
+        .help(version.subject)
+    }
+
+    private static func relative(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: Date())
     }
 }
 

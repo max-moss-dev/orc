@@ -164,3 +164,44 @@ import Testing
         #expect(try AppVersionControl.git(["diff", "--cached", "--name-only"], in: folder).isEmpty)
     }
 }
+
+@Suite struct AppRestoreVersionTests {
+    private func git(_ arguments: [String], _ folder: URL) throws -> String { try AppVersionControl.git(arguments, in: folder) }
+
+    @Test func restoringAnOldVersionAddsANewVersionWithItsFiles() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("orc-restore-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try git(["init", "-b", "main"], folder)
+        _ = try git(["config", "user.name", "T"], folder)
+        _ = try git(["config", "user.email", "t@example.com"], folder)
+        try "one\n".write(to: folder.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "-A"], folder); _ = try git(["commit", "-m", "v1"], folder)
+        let first = try git(["rev-parse", "HEAD"], folder)
+        try "two\n".write(to: folder.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        try "x\n".write(to: folder.appendingPathComponent("added.js"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "-A"], folder); _ = try git(["commit", "-m", "v2"], folder)
+
+        try AppVersionControl.restoreVersion(in: folder, sha: first, message: "Restore v1: v1")
+        #expect(try String(contentsOf: folder.appendingPathComponent("index.html"), encoding: .utf8) == "one\n")
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("added.js").path))
+        #expect(try git(["rev-list", "--count", "HEAD"], folder) == "3")
+        #expect(try git(["log", "-1", "--format=%s"], folder) == "Restore v1: v1")
+        #expect(try git(["status", "--porcelain"], folder).isEmpty)
+    }
+
+    @Test func restoreRefusesWithUnsavedChanges() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("orc-restore-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try git(["init", "-b", "main"], folder)
+        _ = try git(["config", "user.name", "T"], folder)
+        _ = try git(["config", "user.email", "t@example.com"], folder)
+        try "one\n".write(to: folder.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "-A"], folder); _ = try git(["commit", "-m", "v1"], folder)
+        let first = try git(["rev-parse", "HEAD"], folder)
+        try "edited\n".write(to: folder.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        #expect(throws: GitFailure.self) { try AppVersionControl.restoreVersion(in: folder, sha: first, message: "x") }
+        #expect(try String(contentsOf: folder.appendingPathComponent("index.html"), encoding: .utf8) == "edited\n")
+    }
+}
