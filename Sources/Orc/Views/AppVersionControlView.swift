@@ -1,5 +1,16 @@
 import SwiftUI
 
+/// One group of the versions sidebar: a softly lit card with a hairline edge.
+private struct VersionCard: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+    }
+}
+
 /// The selected app's versions, pending changes and GitHub repository, as a sidebar next to the app.
 struct AppVersionControlView: View {
     let app: MiniAppDefinition
@@ -15,12 +26,14 @@ struct AppVersionControlView: View {
 
     private var state: AppRepoState { control.state(for: app) }
     private var canvas: Color { scheme == .dark ? Color(white: 0.095) : Color(white: 0.99) }
+    /// Text fields sit inside the cards, a step darker than the card itself.
+    private var inset: Color { scheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.05) }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: 14) {
                     if state.error != nil || state.notice != nil {
                         VStack(alignment: .leading, spacing: 6) {
                             if let error = state.error {
@@ -31,11 +44,11 @@ struct AppVersionControlView: View {
                             }
                         }
                     }
-                    changes
-                    remote
-                    history
+                    changes.modifier(VersionCard())
+                    remote.modifier(VersionCard())
+                    history.modifier(VersionCard())
                 }
-                .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 24)
+                .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -87,7 +100,7 @@ struct AppVersionControlView: View {
                 }
                 TextField(emptyMessageHint, text: $message, axis: .vertical).lineLimit(1...4)
                     .textFieldStyle(.plain).font(.system(size: 13))
-                    .padding(12).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(12).background(inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 HStack {
                     Button("Discard all…") { confirmDiscard(state.changes, all: true) }
                         .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary).disabled(state.busy)
@@ -219,7 +232,7 @@ struct AppVersionControlView: View {
                 }
                 HStack(spacing: 10) {
                     TextField("or link an existing repo URL", text: $remoteURL).textFieldStyle(.plain).font(.system(size: 13))
-                        .padding(11).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(11).background(inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     Button("Link") { Task { await control.linkRemote(app, url: remoteURL) } }
                         .buttonStyle(PrimaryButtonStyle()).disabled(remoteURL.isEmpty || state.busy)
                 }
