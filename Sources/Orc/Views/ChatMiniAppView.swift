@@ -11,9 +11,9 @@ struct ChatMiniAppView: View {
     @StateObject private var dictation = DictationService()
     @Binding private var draft: String
     @Binding private var files: [URL]
-    @State private var showConfiguration = false
     @State private var focused = false
     @State private var modelMenuOpen = false
+    @State private var historyOpen = false
     @State private var inputHeight: CGFloat = 23
     @State private var focusRequest = 0
     @State private var pasteError: String?
@@ -32,30 +32,39 @@ struct ChatMiniAppView: View {
     private var composerColor: Color { colorScheme == .dark ? Color(white: 0.155) : Color(white: 0.95) }
     var body: some View {
         Group {
-            if showConfiguration {
-                VStack(alignment: .trailing, spacing: 0) {
-                    Button("Back to Chat") { showConfiguration = false }.padding()
-                    SettingsView(store: .shared)
+            VStack(spacing: 0) {
+                header
+                transcript
+                if let error = chat.error {
+                    Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                        .padding(.horizontal, 28).padding(.vertical, 8)
                 }
-            } else {
-                VStack(spacing: 0) {
-                    header
-                    transcript
-                    if let error = chat.error {
-                        Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
-                            .padding(.horizontal, 28).padding(.vertical, 8)
-                    }
-                    if let pasteError {
-                        Text(pasteError).font(.caption).foregroundStyle(.red).padding(.horizontal, 28)
-                    }
-                    if let status = dictation.statusMessage {
-                        Text(status).font(.caption).foregroundStyle(.secondary).padding(.bottom, 6)
-                    }
-                    composer
+                if let pasteError {
+                    Text(pasteError).font(.caption).foregroundStyle(.red).padding(.horizontal, 28)
                 }
+                if let status = dictation.statusMessage {
+                    Text(status).font(.caption).foregroundStyle(.secondary).padding(.bottom, 6)
+                }
+                composer
             }
         }
         .background(canvas)
+        .overlayPreferenceValue(HistoryButtonAnchorKey.self) { anchor in
+            // Hangs below the history button, left edges aligned.
+            GeometryReader { geometry in
+                if historyOpen, let anchor {
+                    let button = geometry[anchor]
+                    ZStack(alignment: .topLeading) {
+                        Color.black.opacity(0.001).onTapGesture { historyOpen = false }
+                        historyPanel
+                            .offset(x: button.minX, y: button.maxY + 4)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topLeading)))
+                    }
+                    .onExitCommand { historyOpen = false }
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: historyOpen)
         .overlayPreferenceValue(ModelButtonAnchorKey.self) { anchor in
             // Hangs above the model button, right edges aligned, wherever the composer sits.
             GeometryReader { geometry in
@@ -83,27 +92,24 @@ struct ChatMiniAppView: View {
                 Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(.indigo)
                 Text("\(miniApp.name) chat").font(.system(size: 12, weight: .semibold)).lineLimit(1)
             }
-            Menu {
-                ForEach(chat.conversations) { conversation in
-                    Button { chat.select(conversation.id); files = []; draft = ""; focusRequest += 1 } label: {
-                        if chat.isRunning(conversation.id) { Label(conversation.title, systemImage: "ellipsis.circle") }
-                        else { Text(conversation.title) }
-                    }
-                }
-            } label: {
+            Button { historyOpen.toggle() } label: {
                 if miniApp != nil {
-                    Image(systemName: "clock.arrow.circlepath").help("App conversation history")
+                    Image(systemName: "clock.arrow.circlepath")
                 } else {
-                    Text(chat.current?.title ?? "New chat").font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(chat.current?.title ?? "New chat").font(.system(size: 13, weight: .medium)).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                    }
+                    .foregroundStyle(.primary).padding(.horizontal, 8)
                 }
             }
-            .menuStyle(.borderlessButton).frame(maxWidth: miniApp == nil ? 320 : 28, alignment: .leading)
+            .help(miniApp == nil ? "Chat history" : "App conversation history")
+            .frame(maxWidth: miniApp == nil ? 320 : 28, alignment: .leading)
+            .anchorPreference(key: HistoryButtonAnchorKey.self, value: .bounds) { $0 }
             Spacer()
             Button { chat.newChat(); draft = ""; files = []; focused = true; focusRequest += 1 } label: {
-                Image(systemName: "square.and.pencil")
-            }.help("New chat")
-            Button { showConfiguration = true } label: { Image(systemName: "ellipsis") }
-                .help("Chat configuration")
+                Label("New chat", systemImage: "plus").font(.system(size: 12, weight: .medium)).padding(.horizontal, 8)
+            }.help("Start a new chat")
             if let onClose {
                 Button(action: onClose) { Image(systemName: "xmark") }.help("Close app chat")
                     .accessibilityLabel("Close app chat")
@@ -245,6 +251,28 @@ struct ChatMiniAppView: View {
         .accessibilityLabel("Model: \(chat.selectedModelName), \(chat.effort.capitalized)")
     }
 
+    /// Earlier conversations, newest first, in Orc's menu style.
+    private var historyPanel: some View {
+        OptionsMenuSurface {
+            OptionsSectionTitle(title: "Chats")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(chat.conversations) { conversation in
+                        OptionsRow(title: conversation.title,
+                                   icon: chat.isRunning(conversation.id) ? "ellipsis.circle" : nil,
+                                   checked: conversation.id == chat.current?.id) {
+                            historyOpen = false
+                            chat.select(conversation.id); files = []; draft = ""; focusRequest += 1
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 360)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(width: 340)
+    }
+
     /// Opens upward from the model button, inside the chat, in Orc's menu style. Number keys pick a model while it is open.
     private var modelMenuPanel: some View {
         OptionsMenuSurface {
@@ -302,6 +330,11 @@ struct ChatMiniAppView: View {
         draft = ""; files = []; inputHeight = 23
         focused = true; focusRequest += 1
     }
+}
+
+private struct HistoryButtonAnchorKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>?
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }
 
 private struct ModelButtonAnchorKey: PreferenceKey {
