@@ -14,6 +14,9 @@ struct ChatMiniAppArtifact: Decodable {
     let backend: RuntimeWebAppBackend?
     /// Delivery target names; normalized on install (unknown names dropped, mac always kept).
     let targets: [String]?
+    /// What the chat can do with the app; omitted on updates keeps the current ones.
+    let tools: [AppToolSpec]?
+    let skills: [AppSkillSpec]?
 
     static let marker = "```orc-miniapp"
 
@@ -41,6 +44,9 @@ struct ChatMiniAppArtifact: Decodable {
             guard isSafeRelativePath(backend.entry) else {
                 throw ArtifactError.invalid("Invalid backend entry path: " + backend.entry)
             }
+        }
+        for tool in artifact.tools ?? [] where tool.name.range(of: "^[A-Za-z][A-Za-z0-9_]{0,63}$", options: .regularExpression) == nil {
+            throw ArtifactError.invalid("Invalid tool name: " + tool.name)
         }
         for path in (artifact.files ?? [:]).keys where !isSafeRelativePath(path) || ["manifest.json", "index.html"].contains(path) {
             throw ArtifactError.invalid("Invalid app file path: " + path)

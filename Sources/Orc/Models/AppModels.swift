@@ -122,6 +122,21 @@ struct RuntimeWebAppBackend: Codable, Equatable, Sendable {
     }
 }
 
+/// An action an app offers to the chat. The page registers the handler with `window.orc.tools.register(name, fn)`.
+struct AppToolSpec: Codable, Equatable, Sendable {
+    var name: String
+    var description: String
+    /// Plain-text description of the arguments, e.g. `{"query": "search text", "limit": "number, optional"}`.
+    var parameters: String?
+}
+
+/// Know-how an app gives the chat: when and how to use the app's tools, its data and its conventions.
+struct AppSkillSpec: Codable, Equatable, Sendable {
+    var name: String
+    var description: String
+    var instructions: String
+}
+
 struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
     var schemaVersion: Int
     var id: String
@@ -140,6 +155,9 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
     var minOrcVersion: String?
     var install: [String]?
     var feedback: String?
+    /// What the chat can do with this app (tools) and how (skills).
+    var tools: [AppToolSpec]?
+    var skills: [AppSkillSpec]?
 
     init(
         schemaVersion: Int = 1,
@@ -157,7 +175,9 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         repo: String? = nil,
         minOrcVersion: String? = nil,
         install: [String]? = nil,
-        feedback: String? = nil
+        feedback: String? = nil,
+        tools: [AppToolSpec]? = nil,
+        skills: [AppSkillSpec]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -175,6 +195,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         self.minOrcVersion = minOrcVersion
         self.install = install
         self.feedback = feedback
+        self.tools = tools
+        self.skills = skills
     }
 
     enum CodingKeys: String, CodingKey {
@@ -194,6 +216,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         case minOrcVersion
         case install
         case feedback
+        case tools
+        case skills
     }
 
     init(from decoder: Decoder) throws {
@@ -204,6 +228,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         minOrcVersion = try container.decodeIfPresent(String.self, forKey: .minOrcVersion)
         install = try container.decodeIfPresent([String].self, forKey: .install)
         feedback = try container.decodeIfPresent(String.self, forKey: .feedback)
+        tools = try container.decodeIfPresent([AppToolSpec].self, forKey: .tools)
+        skills = try container.decodeIfPresent([AppSkillSpec].self, forKey: .skills)
         id = try container.decode(String.self, forKey: .id)
         kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "runtimeWeb"
         name = try container.decode(String.self, forKey: .name)

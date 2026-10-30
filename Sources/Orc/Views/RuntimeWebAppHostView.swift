@@ -78,6 +78,7 @@ private struct RuntimeWebView: NSViewRepresentable {
 
         let webView = OrcWebView(frame: .zero, configuration: configuration)
         pointerHandler.webView = webView
+        AppToolRunner.register(webView, for: miniApp.id)
         webView.uiDelegate = context.coordinator
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
@@ -219,6 +220,15 @@ private struct RuntimeWebView: NSViewRepresentable {
                     },
                     reloadApps() {
                         return this.invoke('reloadApps', {});
+                    },
+                    tools: {
+                        handlers: {},
+                        register(name, handler) { this.handlers[name] = handler; },
+                        async _call(name, args) {
+                            const handler = this.handlers[name];
+                            if (!handler) throw new Error('Tool not registered by the page: ' + name);
+                            return await handler(args || {});
+                        }
                     },
                     backend: {
                         async fetch(path, init = {}) {

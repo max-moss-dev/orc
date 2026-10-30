@@ -26,3 +26,34 @@ import Testing
         #expect(second != AppStore.folderVersionToken(at: folder))
     }
 }
+
+@Suite struct ChatToolCallTests {
+    private func app(tools: [AppToolSpec]) -> MiniAppDefinition {
+        MiniAppDefinition(id: UUID(), kind: "runtimeWeb", name: "Music", details: "", source: .runtimeWeb, icon: "music.note", promptTemplate: "",
+                          worker: .claude, model: "", provider: "", projectPath: "", runtimeID: "music",
+                          runtimeWebManifest: RuntimeWebAppManifest(id: "music", name: "Music", tools: tools), runtimeFolderPath: nil)
+    }
+
+    @Test func extractsAKnownToolWithItsArguments() throws {
+        let music = app(tools: [AppToolSpec(name: "addToPlaylist", description: "Add", parameters: nil)])
+        let reply = "Adding it.\n```orc-tool\n{\"tool\":\"addToPlaylist\",\"args\":{\"title\":\"Weightless\",\"n\":2}}\n```"
+        let found = try #require(ChatToolCall.extract(from: reply, scopedApp: music) { _ in music })
+        #expect(found.call.tool == "addToPlaylist")
+        #expect(found.call.arguments == "{\"n\":2,\"title\":\"Weightless\"}")
+        #expect(found.visibleText == "Adding it.")
+    }
+
+    @Test func ignoresAToolTheAppDoesNotOffer() {
+        let music = app(tools: [AppToolSpec(name: "play", description: "Play", parameters: nil)])
+        #expect(ChatToolCall.extract(from: "```orc-tool\n{\"tool\":\"deleteEverything\"}\n```", scopedApp: music) { _ in music } == nil)
+    }
+
+    @Test func instructionsListToolsAndSkills() {
+        var music = app(tools: [AppToolSpec(name: "play", description: "Play a track", parameters: "{\"id\": \"track id\"}")])
+        music.runtimeWebManifest?.skills = [AppSkillSpec(name: "calm", description: "Calm playlists", instructions: "Prefer ambient.")]
+        let text = ChatToolCall.instructions(for: [music], scoped: false)
+        #expect(text.contains("tool play: Play a track"))
+        #expect(text.contains("Prefer ambient."))
+        #expect(ChatToolCall.instructions(for: [app(tools: [])], scoped: false).isEmpty)
+    }
+}

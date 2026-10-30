@@ -35,6 +35,8 @@ struct LocalChatMessage: Codable, Identifiable {
     var activity: [ChatActivity]?
     /// A command the chat proposed, waiting for the user's approval or already decided.
     var shell: ChatShellRequest?
+    /// A tool of an app the chat called, with its result.
+    var toolCall: ChatToolCall?
     /// While an app is being written: the tail of its code and its size, for the live preview. Cleared when the reply ends.
     var buildPreview: String?
     var buildSize: Int?
@@ -288,6 +290,10 @@ final class ChatStore: ObservableObject {
     /// Requests left over from an earlier launch are stale: what they were for is gone, so they never run.
     static func expirePendingCommands(_ conversations: inout [LocalConversation]) {
         for i in conversations.indices {
+            for j in conversations[i].messages.indices where conversations[i].messages[j].toolCall?.status == "running" {
+                conversations[i].messages[j].toolCall?.status = "failed"
+                conversations[i].messages[j].toolCall?.result = "Interrupted when Orc closed."
+            }
             for j in conversations[i].messages.indices where conversations[i].messages[j].shell?.status == "pending" || conversations[i].messages[j].shell?.status == "running" {
                 conversations[i].messages[j].shell?.status = "expired"
             }
@@ -318,6 +324,30 @@ final class ChatStore: ObservableObject {
             self.save()
             let ending = result.timedOut ? "It was stopped after \(Int(ChatShellRunner.timeout)) seconds." : "Exit code \(result.exitCode)."
             self.submit("I approved and ran: \(command)\n\(ending)\nOutput:\n\(result.output.isEmpty ? "(no output)" : result.output)", files: [], chatID: chatID)
+        }
+    }
+
+    /// Runs the tool in the app's page and tells the chat the result so it can carry on, within a limit of calls per user message.
+    private func runTool(_ call: ChatToolCall, messageID: UUID, chatID: UUID) {
+        let chain = conversations.first { $0.id == chatID }.map { conversation in
+            conversation.messages.reversed().prefix { !($0.isUser && !$0.text.hasPrefix(ChatToolCall.followUpPrefix)) }.filter { $0.toolCall != nil }.count
+        } ?? 0
+        Task { @MainActor in
+            var outcome: (ok: Bool, text: String)
+            if chain > ChatToolCall.maxChain {
+                outcome = (false, "Too many tool calls in a row; stopped.")
+            } else if let app = AppStore.shared.miniApp(with: call.appID) {
+                outcome = await AppToolRunner.run(tool: call.tool, arguments: call.arguments, in: app)
+            } else {
+                outcome = (false, "The app no longer exists.")
+            }
+            guard let i = self.conversations.firstIndex(where: { $0.id == chatID }),
+                  let j = self.conversations[i].messages.firstIndex(where: { $0.id == messageID }) else { return }
+            self.conversations[i].messages[j].toolCall?.status = outcome.ok ? "done" : "failed"
+            self.conversations[i].messages[j].toolCall?.result = outcome.text
+            self.save()
+            guard chain <= ChatToolCall.maxChain else { return }
+            self.submit("\(ChatToolCall.followUpPrefix)\(call.tool) in \(call.appName) \(outcome.ok ? "succeeded" : "failed"):\n\(outcome.text)", files: [], chatID: chatID)
         }
     }
 
@@ -391,7 +421,8 @@ final class ChatStore: ObservableObject {
                 let pieces = text.components(separatedBy: ChatMiniAppArtifact.marker)
                 let visible = (pieces.first ?? text)
                     .components(separatedBy: ChatGitCommand.marker).first?
-                    .components(separatedBy: ChatShellRequest.marker).first ?? text
+                    .components(separatedBy: ChatShellRequest.marker).first?
+                    .components(separatedBy: ChatToolCall.marker).first ?? text
                 let hasCode = pieces.count > 1
                 self.conversations[i].messages[j].text = visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (hasCode ? "Building the app…" : visible) : visible
                 if hasCode {
@@ -407,7 +438,10 @@ final class ChatStore: ObservableObject {
                 let afterGit = git?.visibleText ?? text
                 // A proposed command waits for the user's approval; it only counts when the setting is on.
                 let shell = shellEnabled ? ChatShellRequest.extract(from: afterGit) : nil
-                let text = shell?.visibleText ?? afterGit
+                let afterShell = shell?.visibleText ?? afterGit
+
+                let tool = ChatToolCall.extract(from: afterShell, scopedApp: scopedApp) { AppStore.shared.miniApp(with: $0) }
+                let text = tool?.visibleText ?? afterShell
                 do {
                     if let result = try ChatMiniAppArtifact.extract(from: text) {
                         let app = try AppStore.shared.installChatMiniApp(result.artifact, scopedApp: scopedApp)
@@ -426,6 +460,13 @@ final class ChatStore: ObservableObject {
                     if self.conversations[i].messages[j].text.isEmpty || self.conversations[i].messages[j].text == "No response was returned. Please try again." {
                         self.conversations[i].messages[j].text = "I would like to run a command. Check it below."
                     }
+                }
+                if let call = tool?.call {
+                    self.conversations[i].messages[j].toolCall = call
+                    if self.conversations[i].messages[j].text.isEmpty || self.conversations[i].messages[j].text == "No response was returned. Please try again." {
+                        self.conversations[i].messages[j].text = "Using \(call.tool) in \(call.appName)."
+                    }
+                    self.runTool(call, messageID: reply.id, chatID: chatID)
                 }
                 if let command = git?.command {
                     let resolved = ChatGitCommand.resolveTarget(commandTarget: command.targetAppID, scopedApp: scopedApp) { AppStore.shared.miniApp(with: $0) }
@@ -458,9 +499,9 @@ final class ChatStore: ObservableObject {
         run.session = session
         let appContext: String
         if let scopedApp {
-            appContext = "This is a dedicated app conversation. Update this app in place for changes, fixes, or redesigns.\n" + AppStore.shared.miniAppBuilderContext(for: scopedApp)
+            appContext = "This is a dedicated app conversation. Update this app in place for changes, fixes, or redesigns.\n" + AppStore.shared.miniAppBuilderContext(for: scopedApp) + "\n" + ChatToolCall.instructions(for: [scopedApp], scoped: true)
         } else {
-            appContext = "Installed app catalog (reuse targetAppID for updates):\n" + AppStore.shared.allMiniApps.map { "\($0.id.uuidString): \($0.name)" + AppVersionControl.shared.catalogSuffix(for: $0) }.joined(separator: "\n")
+            appContext = "Installed app catalog (reuse targetAppID for updates):\n" + AppStore.shared.allMiniApps.map { "\($0.id.uuidString): \($0.name)" + AppVersionControl.shared.catalogSuffix(for: $0) }.joined(separator: "\n") + "\n" + ChatToolCall.instructions(for: AppStore.shared.allMiniApps, scoped: false)
         }
         session.start(input: appContext + "\n" + context, projectPath: miniApp?.runtimeFolderPath ?? directory.path,
                       worker: engine, model: model, settings: settings, memory: [], chatOnly: true, reasoningEffort: effort, sandbox: "read-only", imagePaths: imagePaths)

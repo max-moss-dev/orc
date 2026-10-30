@@ -801,6 +801,33 @@ private struct BuildPreviewCard: View {
 }
 
 /// A command the chat wants to run. The user sees exactly what it is and approves or denies it; nothing runs before that.
+private struct ToolCallCard: View {
+    let call: ChatToolCall
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { open.toggle() } label: {
+                HStack(spacing: 8) {
+                    if call.status == "running" { OrcLoader(size: 14) }
+                    else { Image(systemName: call.status == "done" ? "wrench.and.screwdriver" : "exclamationmark.triangle").foregroundStyle(call.status == "done" ? Color.secondary : Color.orange) }
+                    Text("\(call.tool) · \(call.appName)").font(.system(size: 13, weight: .medium))
+                    Spacer()
+                    if call.result != nil { Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 10)).foregroundStyle(.secondary) }
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if open, let result = call.result {
+                Text("Arguments: \(call.arguments)\n\n\(result)")
+                    .font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)))
+    }
+}
+
 private struct ShellRequestCard: View {
     let request: ChatShellRequest
     let onApprove: () -> Void
@@ -971,6 +998,9 @@ private struct ChatResponseView: View {
                 }
                 if running, let preview = message.buildPreview {
                     BuildPreviewCard(code: preview, size: message.buildSize ?? preview.utf8.count)
+                }
+                if let call = message.toolCall {
+                    ToolCallCard(call: call)
                 }
                 if let request = message.shell {
                     ShellRequestCard(request: request, onApprove: onApproveShell, onDeny: onDenyShell)
