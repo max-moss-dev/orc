@@ -163,7 +163,7 @@ struct FloatingPanelView: View {
                                 AppVersionControlView(app: app, onClose: { versionsOpen = false }, onOpenDiff: { openDiff(app, $0) })
                             }
                             .id("versions-" + tabID.uuidString)
-                        } else if isAppChatOpen {
+                        } else if isAppChatOpen, app.kind != "chat" {
                             ResizableSidebar(width: $sidebarWidth, available: geometry.size.width) {
                                 ChatMiniAppView(chat: ChatStore.forMiniApp(app), miniApp: app) {
                                     appChatOpenIDs.remove(tabID)
@@ -388,6 +388,8 @@ struct FloatingPanelView: View {
                 .help("Versions and GitHub · \(repo.versionLabel)")
                 .accessibilityLabel("Versions and GitHub")
             }
+            // The Chat app is the chat itself: no side chat for it, and it has no files or versions either.
+            if selectedApp?.kind != "chat" {
             Button { toggleAppChat() } label: {
                 Image(systemName: "bubble.left.and.bubble.right")
                     .font(.system(size: 15))
@@ -399,6 +401,7 @@ struct FloatingPanelView: View {
             .disabled(selectedApp == nil)
             .help(selectedApp.map { "Chat about \($0.name)" } ?? "Open an app to start its dedicated chat")
             .accessibilityLabel("Toggle app chat")
+            }
             Button { menuOpen.toggle() } label: {
                 Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(menuOpen ? Color.primary : Color.secondary)
