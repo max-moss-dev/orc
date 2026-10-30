@@ -826,6 +826,8 @@ private struct WorkspaceTab: View {
             .help("Close \(title)").accessibilityLabel("Close \(title)")
         }
         .padding(.trailing, 2)
+        // The label sits 2pt higher than the tab shape's centre, which reads as centred under the flared edge.
+        .offset(y: -2)
         .opacity(selected ? 1 : hovering ? 0.85 : 0.55)
         .background {
             if selected {
