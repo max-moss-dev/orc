@@ -23,6 +23,11 @@ struct AppVersionControlView: View {
     @State private var isPrivate = true
     @State private var confirmRestore: String?
     @State private var hoveredVersion: String?
+    @State private var hoveredChange: String?
+    @State private var confirmDelete: String?
+    @State private var diffFile: AppFileChange?
+    /// Advanced mode shows the destructive version actions.
+    @AppStorage("appVersionsAdvanced") private var advanced = false
 
     private var state: AppRepoState { control.state(for: app) }
     private var canvas: Color { scheme == .dark ? Color(white: 0.095) : Color(white: 0.99) }
@@ -54,6 +59,9 @@ struct AppVersionControlView: View {
         }
         .background(canvas)
         .task { await control.refresh(app) }
+        .sheet(item: $diffFile) { change in
+            FileDiffSheet(app: app, change: change)
+        }
     }
 
     private var header: some View {
@@ -68,6 +76,10 @@ struct AppVersionControlView: View {
                 if state.writingMessage { Text("Writing message…").font(.system(size: 11)).foregroundStyle(.secondary) }
                 OrcLoader(size: 14)
             }
+            Button { advanced.toggle(); confirmDelete = nil } label: {
+                Image(systemName: "slider.horizontal.3").foregroundStyle(advanced ? Color.primary : Color.secondary)
+            }
+            .help(advanced ? "Hide advanced options" : "Advanced: delete versions")
             Button(action: onClose) { Image(systemName: "xmark") }.help("Close")
         }
         .buttonStyle(ChromeButtonStyle()).foregroundStyle(.secondary)
@@ -90,9 +102,16 @@ struct AppVersionControlView: View {
                             Text(change.path).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 0)
                             Button { confirmDiscard([change], all: false) } label: { Image(systemName: "arrow.uturn.backward").font(.system(size: 11)) }
-                                .buttonStyle(.plain).foregroundStyle(.secondary).help("Discard this change…").disabled(state.busy)
+                                .buttonStyle(SubtleButtonStyle(destructive: true)).help("Discard this change…").disabled(state.busy)
                         }
-                        .frame(height: 28)
+                        .padding(.leading, 8).padding(.trailing, 4)
+                        .frame(height: 30)
+                        .background(Color.primary.opacity(hoveredChange == change.id ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
+                        .onHover { hoveredChange = $0 ? change.id : (hoveredChange == change.id ? nil : hoveredChange) }
+                        .onTapGesture { diffFile = change }
+                        .help("Show what changed in \(change.path)")
+                        .accessibilityAddTraits(.isButton)
                     }
                     if state.changes.count > 12 {
                         Text("…and \(state.changes.count - 12) more").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 2)
@@ -103,7 +122,8 @@ struct AppVersionControlView: View {
                     .padding(12).background(inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 HStack {
                     Button("Discard all…") { confirmDiscard(state.changes, all: true) }
-                        .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary).disabled(state.busy)
+                        .buttonStyle(SubtleButtonStyle(destructive: true)).font(.system(size: 12)).disabled(state.busy)
+                        .padding(.leading, -7)
                     Spacer()
                     Button(state.writingMessage ? "Writing…" : "Save as new version") {
                         Task { await control.saveVersion(app, message: message); message = "" }
@@ -191,7 +211,7 @@ struct AppVersionControlView: View {
                             Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
                         }
                     }
-                    .buttonStyle(.plain).help(url)
+                    .buttonStyle(SubtleButtonStyle()).help(url).padding(.leading, -7)
                     Spacer(minLength: 4)
                     Button { Task { await control.checkForUpdates(app) } } label: { Image(systemName: "arrow.clockwise").font(.system(size: 12)) }
                         .buttonStyle(ChromeButtonStyle()).foregroundStyle(.secondary).help("Check GitHub for updates").disabled(state.busy)
@@ -256,6 +276,8 @@ struct AppVersionControlView: View {
     private func versionRow(_ version: AppVersion, current: Bool) -> some View {
         let hovered = hoveredVersion == version.id
         let confirming = confirmRestore == version.id
+        let deleting = confirmDelete == version.id
+        let first = version.number == 1
         return HStack(alignment: .center, spacing: 12) {
             Text("v\(version.number)").font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(.secondary).frame(width: 30, alignment: .leading)
@@ -268,21 +290,36 @@ struct AppVersionControlView: View {
             }
             Spacer(minLength: 6)
             if confirming {
-                Button("Cancel") { confirmRestore = nil }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary)
+                Button("Cancel") { confirmRestore = nil }.buttonStyle(SubtleButtonStyle()).font(.system(size: 12))
                 Button("Restore") {
                     confirmRestore = nil
                     Task { await control.restore(app, to: version) }
                 }
                 .buttonStyle(PrimaryButtonStyle(compact: true))
-            } else if hovered && !current {
-                Button("Restore…") { confirmRestore = version.id }
-                    .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary)
-                    .disabled(state.busy || state.hasChanges)
-                    .help(state.hasChanges ? "Save or discard the current changes first" : "Make this the app's current version")
+            } else if deleting {
+                Button("Cancel") { confirmDelete = nil }.buttonStyle(SubtleButtonStyle()).font(.system(size: 12))
+                Button("Delete") {
+                    confirmDelete = nil
+                    Task { await control.deleteVersion(app, version) }
+                }
+                .buttonStyle(DestructiveButtonStyle())
+            } else if hovered {
+                if !current {
+                    Button("Restore…") { confirmRestore = version.id }
+                        .buttonStyle(SubtleButtonStyle()).font(.system(size: 12))
+                        .disabled(state.busy || state.hasChanges)
+                        .help(state.hasChanges ? "Save or discard the current changes first" : "Make this the app's current version")
+                }
+                if advanced && !first {
+                    Button("Delete…") { confirmDelete = version.id }
+                        .buttonStyle(SubtleButtonStyle(destructive: true)).font(.system(size: 12))
+                        .disabled(state.busy || state.hasChanges)
+                        .help(state.hasChanges ? "Save or discard the current changes first" : "Remove this version from the history. Later versions stay.")
+                }
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 8)
-        .background(Color.primary.opacity(hovered || confirming ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Color.primary.opacity(hovered || confirming || deleting ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle())
         .onHover { hoveredVersion = $0 ? version.id : (hoveredVersion == version.id ? nil : hoveredVersion) }
         .help(version.subject)
@@ -292,6 +329,60 @@ struct AppVersionControlView: View {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
         return formatter.localizedString(for: date, relativeTo: Date())
+    }
+}
+
+/// What changed in one file since the last saved version, as a coloured unified diff.
+private struct FileDiffSheet: View {
+    let app: MiniAppDefinition
+    let change: AppFileChange
+    @Environment(\.dismiss) private var dismiss
+    @State private var lines: [String]?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text(change.path).font(.system(size: 13, weight: .semibold, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(ChromeButtonStyle()).foregroundStyle(.secondary).keyboardShortcut(.cancelAction).help("Close")
+            }
+            .padding(.horizontal, 16).frame(height: 44)
+            Divider()
+            if let lines {
+                ScrollView([.vertical, .horizontal]) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                            Text(line.isEmpty ? " " : line)
+                                .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                                .foregroundStyle(Self.color(line))
+                                .padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Self.tint(line))
+                        }
+                    }
+                    .padding(.vertical, 8).fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 0, alignment: .leading)
+                }
+            } else {
+                OrcLoader(size: 18).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 560, idealWidth: 720, minHeight: 360, idealHeight: 520)
+        .task {
+            let text = await AppVersionControl.shared.diff(for: change, in: app)
+            lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        }
+    }
+
+    private static func color(_ line: String) -> Color {
+        if line.hasPrefix("@@") { return .blue }
+        return line.hasPrefix("+") || line.hasPrefix("-") ? .primary : .secondary
+    }
+
+    private static func tint(_ line: String) -> Color {
+        if line.hasPrefix("+") { return Color.green.opacity(0.14) }
+        if line.hasPrefix("-") { return Color.red.opacity(0.14) }
+        return .clear
     }
 }
 

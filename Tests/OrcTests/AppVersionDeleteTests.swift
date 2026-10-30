@@ -1,0 +1,66 @@
+import Foundation
+import Testing
+@testable import Orc
+
+@Suite struct AppVersionDeleteTests {
+    private func makeRepo() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("orc-delete-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        _ = try AppVersionControl.git(["init", "-b", "main"], in: folder)
+        _ = try AppVersionControl.git(["config", "user.name", "T"], in: folder)
+        _ = try AppVersionControl.git(["config", "user.email", "t@example.com"], in: folder)
+        return folder
+    }
+
+    private func commit(_ file: String, _ text: String, in folder: URL) throws -> String {
+        try text.write(to: folder.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        _ = try AppVersionControl.git(["add", "-A"], in: folder)
+        _ = try AppVersionControl.git(["commit", "-m", "add \(file)"], in: folder)
+        return try AppVersionControl.git(["rev-parse", "HEAD"], in: folder)
+    }
+
+    @Test func deletingAMiddleVersionKeepsTheOthers() throws {
+        let folder = try makeRepo()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try commit("a.txt", "a\n", in: folder)
+        let middle = try commit("b.txt", "b\n", in: folder)
+        _ = try commit("c.txt", "c\n", in: folder)
+        try AppVersionControl.deleteVersion(in: folder, sha: middle)
+        #expect(try AppVersionControl.git(["rev-list", "--count", "HEAD"], in: folder) == "2")
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("b.txt").path))
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("c.txt").path))
+    }
+
+    @Test func firstVersionAndDirtyTreeAreRefused() throws {
+        let folder = try makeRepo()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = try commit("a.txt", "a\n", in: folder)
+        let second = try commit("b.txt", "b\n", in: folder)
+        #expect(throws: GitFailure.self) { try AppVersionControl.deleteVersion(in: folder, sha: first) }
+        try "x\n".write(to: folder.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        #expect(throws: GitFailure.self) { try AppVersionControl.deleteVersion(in: folder, sha: second) }
+    }
+
+    @Test func conflictingDeleteLeavesHistoryUntouched() throws {
+        let folder = try makeRepo()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try commit("a.txt", "one\n", in: folder)
+        let middle = try commit("a.txt", "two\n", in: folder)
+        let head = try commit("a.txt", "three\n", in: folder)
+        #expect(throws: GitFailure.self) { try AppVersionControl.deleteVersion(in: folder, sha: middle) }
+        #expect(try AppVersionControl.git(["rev-parse", "HEAD"], in: folder) == head)
+        #expect(try AppVersionControl.git(["status", "--porcelain"], in: folder).isEmpty)
+    }
+
+    @Test func diffTextShowsHunksAndNewFiles() throws {
+        let folder = try makeRepo()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try commit("a.txt", "old\n", in: folder)
+        try "new\n".write(to: folder.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "fresh\n".write(to: folder.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        let modified = AppVersionControl.diffText(for: AppFileChange(status: "modified", path: "a.txt"), in: folder)
+        #expect(modified.hasPrefix("@@") && modified.contains("-old") && modified.contains("+new"))
+        let added = AppVersionControl.diffText(for: AppFileChange(status: "new", path: "b.txt"), in: folder)
+        #expect(added.contains("+fresh"))
+    }
+}

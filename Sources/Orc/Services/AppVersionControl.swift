@@ -281,6 +281,21 @@ final class AppVersionControl: ObservableObject {
         }
     }
 
+    /// Removes one version from the history. Later versions stay; a backup ref keeps the old history reachable.
+    func deleteVersion(_ app: MiniAppDefinition, _ version: AppVersion) async {
+        guard !state(for: app).busy else { return }
+        await perform(app, success: { [weak self] in self?.reload?() }) { folder, _ in
+            try Self.deleteVersion(in: folder, sha: version.sha)
+        }
+    }
+
+    /// The text diff of one unsaved change against the last saved version.
+    func diff(for change: AppFileChange, in app: MiniAppDefinition) async -> String {
+        guard let path = app.runtimeFolderPath else { return "" }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        return await Task.detached { Self.diffText(for: change, in: folder) }.value
+    }
+
     func push(_ app: MiniAppDefinition) async {
         await perform(app, success: nil) { folder, token in
             guard token != nil else { throw GitHubError.notConnected }
@@ -455,6 +470,54 @@ final class AppVersionControl: ObservableObject {
             throw GitFailure(message: "The app already matches that version.")
         }
         try commitScanned(in: folder, message: message)
+    }
+
+    /// Drops `sha` from the current branch with `rebase --onto sha^ sha`. Refuses the first version, versions already on GitHub
+    /// (that would need a force push) and a dirty tree. A conflict aborts the rebase and leaves the history untouched.
+    nonisolated static func deleteVersion(in folder: URL, sha: String) throws {
+        guard try git(["status", "--porcelain", "-uall"], in: folder).isEmpty else {
+            throw GitFailure(message: "Save or discard the current changes before deleting a version.")
+        }
+        guard (try? git(["rev-parse", "--verify", "-q", sha + "^"], in: folder)) != nil else {
+            throw GitFailure(message: "The first version cannot be deleted.")
+        }
+        if (try? git(["rev-parse", "--verify", "-q", "@{u}"], in: folder)) != nil,
+           (try? git(["merge-base", "--is-ancestor", sha, "@{u}"], in: folder)) != nil {
+            throw GitFailure(message: "This version is already on GitHub, so it cannot be deleted from here.")
+        }
+        guard (try? git(["merge-base", "--is-ancestor", sha, "HEAD"], in: folder)) != nil else {
+            throw GitFailure(message: "That version is not in this app's history.")
+        }
+        let stamp = String(Int(Date().timeIntervalSince1970))
+        _ = try git(["update-ref", "refs/orc-backup/\(stamp)", "HEAD"], in: folder)
+        do {
+            _ = try git(identityArguments(in: folder) + ["rebase", "--onto", sha + "^", sha], in: folder)
+        } catch {
+            _ = try? git(["rebase", "--abort"], in: folder)
+            throw GitFailure(message: "Could not delete this version because later versions depend on it: \(error.localizedDescription)")
+        }
+    }
+
+    /// A unified diff for one changed file; new files show as all added, binary and huge files as a note.
+    nonisolated static func diffText(for change: AppFileChange, in folder: URL, limit: Int = 200_000) -> String {
+        let file = folder.appendingPathComponent(change.path)
+        var text: String
+        if change.status == "new" {
+            guard let data = try? Data(contentsOf: file) else { return "The file could not be read." }
+            if data.contains(0) { return "Binary file, no text preview." }
+            let lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+            let body = lines.last == "" ? lines.dropLast() : lines[...]
+            text = "@@ new file @@\n" + body.map { "+" + $0 }.joined(separator: "\n")
+        } else {
+            let output = (try? git(["-c", "core.quotepath=false", "--literal-pathspecs", "diff", "HEAD", "--no-color", "--no-ext-diff", "--no-renames", "--", change.path],
+                                   in: folder, trimmed: false)) ?? ""
+            if output.contains("Binary files") { return "Binary file, no text preview." }
+            // Drop the "diff --git / index / ---/+++" header; the sheet title already names the file.
+            text = output.split(separator: "\n", omittingEmptySubsequences: false).drop { !$0.hasPrefix("@@") }.joined(separator: "\n")
+            if text.isEmpty { return "No text changes." }
+        }
+        if text.utf8.count > limit { text = String(text.prefix(limit)) + "\n… diff cut off" }
+        return text
     }
 
     nonisolated static func pushScanned(in folder: URL, token: String?) throws {

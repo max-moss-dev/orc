@@ -36,6 +36,60 @@ struct ChromeHoverSurface: ViewModifier {
     }
 }
 
+/// A quiet text or icon button: secondary until hovered, then a soft pill and full-strength text (red when destructive).
+struct SubtleButtonStyle: ButtonStyle {
+    var destructive = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        SubtleButtonBody(configuration: configuration, destructive: destructive)
+    }
+
+    private struct SubtleButtonBody: View {
+        let configuration: ButtonStyle.Configuration
+        let destructive: Bool
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
+
+        var body: some View {
+            let active = enabled && (hovering || configuration.isPressed)
+            configuration.label
+                .foregroundStyle(active ? (destructive ? WorkspaceChrome.destructiveColor : Color.primary) : Color.secondary)
+                .padding(.horizontal, 7).padding(.vertical, 4)
+                .background(Color.primary.opacity(enabled ? (configuration.isPressed ? 0.12 : hovering ? 0.07 : 0) : 0),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .opacity(enabled ? 1 : 0.4)
+                .onHover { hovering = $0 }
+                .animation(.easeOut(duration: 0.12), value: hovering)
+        }
+    }
+}
+
+/// The confirming step of a destructive action: a compact solid red pill.
+struct DestructiveButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        DestructiveButtonBody(configuration: configuration)
+    }
+
+    private struct DestructiveButtonBody: View {
+        let configuration: ButtonStyle.Configuration
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                .padding(.horizontal, 11).frame(minHeight: 24)
+                .background(WorkspaceChrome.destructiveColor.opacity(configuration.isPressed ? 0.7 : hovering ? 0.85 : 1),
+                            in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+                .opacity(enabled ? 1 : 0.45)
+                .onHover { hovering = $0 }
+                .animation(.easeOut(duration: 0.12), value: hovering)
+        }
+    }
+}
+
 /// Orc's primary action: a solid pill in the text colour with inverted text, so it reads as the one main action in light and dark.
 struct PrimaryButtonStyle: ButtonStyle {
     var compact = false
