@@ -13,11 +13,8 @@ enum ScreenshotService {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         let url = directory.appendingPathComponent("Screenshot \(stamp).png")
-        let snapshot = directory.appendingPathComponent(".snapshot-\(UUID().uuidString).png")
-        defer { try? FileManager.default.removeItem(at: snapshot) }
-        let windowID = CGWindowID(window.windowNumber)
-        let captured = await Task.detached { run(windowID: windowID, to: snapshot) }.value
-        guard captured, let image = NSImage(contentsOf: snapshot), let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        // Orc's own window: reading it needs no Screen Recording permission.
+        guard let cgImage = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber), [.boundsIgnoreFraming, .bestResolution]) else { return nil }
 
         return await withCheckedContinuation { continuation in
             let view = SelectionView(frame: NSRect(origin: .zero, size: window.frame.size), image: cgImage)
@@ -43,15 +40,6 @@ enum ScreenshotService {
             cover.makeKeyAndOrderFront(nil)
             cover.makeFirstResponder(view)
         }
-    }
-
-    private nonisolated static func run(windowID: CGWindowID, to url: URL) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        process.arguments = ["-l", String(windowID), "-o", "-x", url.path]
-        do { try process.run() } catch { return false }
-        process.waitUntilExit()
-        return process.terminationStatus == 0 && FileManager.default.fileExists(atPath: url.path)
     }
 }
 
