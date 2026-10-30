@@ -46,6 +46,7 @@ struct FloatingPanelView: View {
     @State private var selectedID: UUID?
     @State private var openedTabs: [PanelTab] = []
     @State private var diffTabs: [DiffTab] = []
+    @State private var settingsOpen = false
     @State private var query = ""
     @State private var launcherOpen = true
     @State private var appChatOpenIDs: Set<UUID> = []
@@ -105,6 +106,10 @@ struct FloatingPanelView: View {
                         }
                         ZStack {
                             if selectedID == nil { launcher }
+                            if settingsOpen && selectedID == OrcSettings.tabID {
+                                SettingsView(store: store)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
                             ForEach(diffTabs.filter { $0.id == selectedID }) { tab in
                                 if let diffApp = store.miniApp(with: tab.appID) {
                                     FileDiffView(app: diffApp, path: tab.path)
@@ -200,8 +205,9 @@ struct FloatingPanelView: View {
         .ignoresSafeArea(.container, edges: .top)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { _ in isFullScreen = true }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in isFullScreen = false }
+        .onReceive(NotificationCenter.default.publisher(for: .orcOpenSettings)) { _ in openSettings() }
         .onAppear {
-            searchFocused = true
+            if OrcSettings.pending { openSettings() } else { searchFocused = true }
             restorePinned()
             versionControl.startMonitoring(apps: { store.allMiniApps }, reload: { store.reloadRuntimeMiniApps(announceInChat: false) })
         }
@@ -216,12 +222,12 @@ struct FloatingPanelView: View {
             if openedTabs.count != before { savePinned() }
             appChatOpenIDs.formIntersection(openedTabs.map(\.id))
             diffTabs.removeAll { !ids.contains($0.appID) }
-            if let selectedID, !openedTabs.contains(where: { $0.id == selectedID }), !diffTabs.contains(where: { $0.id == selectedID }) { showLauncher() }
+            if let selectedID, !tabExists(selectedID) { showLauncher() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .orcCloseTab)) { _ in
             // On the launcher with nothing else open there is no tab left to close, so ⌘W hides the window.
             if let selectedID { close(selectedID, force: true) }
-            else if openedTabs.isEmpty { FloatingPanelController.shared.hide() }
+            else if openedTabs.isEmpty && diffTabs.isEmpty && !settingsOpen { FloatingPanelController.shared.hide() }
             else { closeLauncher() }
         }
         .onChangeCompat(of: versionsOpen) { open in
@@ -293,6 +299,11 @@ struct FloatingPanelView: View {
                             WorkspaceTab(title: (tab.path as NSString).lastPathComponent, app: nil, symbol: "plusminus", selected: selectedID == tab.id,
                                          select: { selectedID = tab.id; searchFocused = false }, close: { close(tab.id) })
                                 .id(tab.id)
+                        }
+                        if settingsOpen {
+                            WorkspaceTab(title: "Settings", app: nil, symbol: "gearshape", selected: selectedID == OrcSettings.tabID,
+                                         select: { selectedID = OrcSettings.tabID; searchFocused = false }, close: { close(OrcSettings.tabID) })
+                                .id(OrcSettings.tabID)
                         }
                         if launcherOpen {
                             WorkspaceTab(title: "New tab", app: nil, selected: selectedID == nil,
@@ -384,9 +395,7 @@ struct FloatingPanelView: View {
                 Divider().padding(.vertical, 6).padding(.horizontal, 8)
             }
             OptionsSectionTitle(title: "Orc")
-            CompatSettingsLink { OptionsRowLabel(title: "Settings…", icon: "gearshape") }
-                .buttonStyle(OptionsRowStyle())
-                .simultaneousGesture(TapGesture().onEnded { menuOpen = false })
+            OptionsRow(title: "Settings…", icon: "gearshape", trailing: "⌘,") { menuOpen = false; openSettings() }
             OptionsRow(title: "Open Apps Folder", icon: "folder.badge.gearshape") { menuOpen = false; store.openRuntimeMiniAppsFolder() }
             OptionsRow(title: "Keyboard Shortcuts", icon: "keyboard", trailing: "⌘/") { menuOpen = false; shortcutsOpen = true }
         }
@@ -504,9 +513,9 @@ struct FloatingPanelView: View {
     }
 
     private func closeLauncher() {
-        guard let last = openedTabs.last else { return }
+        guard let last = openedTabs.last?.id ?? diffTabs.last?.id ?? (settingsOpen ? OrcSettings.tabID : nil) else { return }
         launcherOpen = false
-        selectedID = last.id
+        selectedID = last
         searchFocused = false
     }
 
@@ -535,7 +544,26 @@ struct FloatingPanelView: View {
     }
 
     /// `force` closes a pinned tab too (⌘W); the close button and shift-⌘W keep pinned tabs.
+    private func tabExists(_ id: UUID) -> Bool {
+        openedTabs.contains { $0.id == id } || diffTabs.contains { $0.id == id } || (settingsOpen && id == OrcSettings.tabID)
+    }
+
+    /// Settings open as a tab of this window, and are reused when already open.
+    private func openSettings() {
+        OrcSettings.pending = false
+        settingsOpen = true
+        selectedID = OrcSettings.tabID
+        searchFocused = false
+    }
+
     private func close(_ id: UUID, force: Bool = false) {
+        if id == OrcSettings.tabID {
+            settingsOpen = false
+            if selectedID == id {
+                if let last = openedTabs.last?.id ?? diffTabs.last?.id { selectedID = last } else { showLauncher() }
+            }
+            return
+        }
         if let index = diffTabs.firstIndex(where: { $0.id == id }) {
             let tab = diffTabs.remove(at: index)
             appChatOpenIDs.remove(id)
@@ -559,10 +587,10 @@ struct FloatingPanelView: View {
         let orphaned = diffTabs.filter { diff in !openedTabs.contains { $0.appID == diff.appID } }.map(\.id)
         diffTabs.removeAll { orphaned.contains($0.id) }
         appChatOpenIDs.subtract(orphaned)
-        if let current = selectedID, !openedTabs.contains(where: { $0.id == current }), !diffTabs.contains(where: { $0.id == current }) {
-            selectedID = openedTabs.last?.id ?? diffTabs.last?.id
+        if let current = selectedID, !tabExists(current) {
+            selectedID = openedTabs.last?.id ?? diffTabs.last?.id ?? (settingsOpen ? OrcSettings.tabID : nil)
         }
-        if openedTabs.isEmpty && diffTabs.isEmpty { showLauncher() }
+        if openedTabs.isEmpty && diffTabs.isEmpty && !settingsOpen { showLauncher() }
     }
 
     /// Shows one unsaved file's changes in a tab of its own, reusing the tab if it is already open.
@@ -578,7 +606,7 @@ struct FloatingPanelView: View {
     }
 
     private func cycleApp() {
-        let tabs: [UUID?] = openedTabs.map { Optional($0.id) } + diffTabs.map { Optional($0.id) } + (launcherOpen ? [nil] : [])
+        let tabs: [UUID?] = openedTabs.map { Optional($0.id) } + diffTabs.map { Optional($0.id) } + (settingsOpen ? [OrcSettings.tabID] : []) + (launcherOpen ? [nil] : [])
         guard !tabs.isEmpty else { showLauncher(); return }
         let index = tabs.firstIndex(of: selectedID).map { ($0 + 1) % tabs.count } ?? 0
         selectedID = tabs[index]

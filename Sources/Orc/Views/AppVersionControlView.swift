@@ -1,16 +1,5 @@
 import SwiftUI
 
-/// One group of the versions sidebar: a softly lit card with a hairline edge.
-private struct VersionCard: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-    }
-}
-
 /// The selected app's versions, pending changes and GitHub repository, as a sidebar next to the app.
 struct AppVersionControlView: View {
     let app: MiniAppDefinition
@@ -50,9 +39,9 @@ struct AppVersionControlView: View {
                             }
                         }
                     }
-                    changes.modifier(VersionCard())
-                    remote.modifier(VersionCard())
-                    history.modifier(VersionCard())
+                    changes.modifier(OrcCard())
+                    remote.modifier(OrcCard())
+                    history.modifier(OrcCard())
                 }
                 .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -245,7 +234,7 @@ struct AppVersionControlView: View {
                             .buttonStyle(PrimaryButtonStyle()).disabled(state.busy)
                     }
                 } else {
-                    CompatSettingsLink { OptionsRowLabel(title: "Connect GitHub in Settings…", icon: "person.crop.circle.badge.plus") }
+                    Button { OrcSettings.open() } label: { OptionsRowLabel(title: "Connect GitHub in Settings…", icon: "person.crop.circle.badge.plus") }
                         .buttonStyle(OptionsRowStyle()).padding(.horizontal, -8)
                 }
                 HStack(spacing: 10) {

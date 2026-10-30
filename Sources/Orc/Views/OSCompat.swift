@@ -2,18 +2,6 @@ import SwiftUI
 
 /// Thin wrappers so the app also runs on macOS 13 (Intel Macs that cannot install macOS 14).
 
-struct CompatSettingsLink<Label: View>: View {
-    @ViewBuilder var label: () -> Label
-
-    var body: some View {
-        if #available(macOS 14, *) {
-            SettingsLink(label: label)
-        } else {
-            Button(action: { NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil) }, label: label)
-        }
-    }
-}
-
 struct CompatEmptyState: View {
     let title: String
     let systemImage: String

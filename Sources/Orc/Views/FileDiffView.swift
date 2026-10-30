@@ -48,6 +48,8 @@ struct FileDiffView: View {
     @ObservedObject private var control = AppVersionControl.shared
     @State private var rows: [DiffRow]?
     @State private var reloads = 0
+    /// Long lines wrap by default, so minified code is readable without sideways scrolling.
+    @AppStorage("diffWrapLines") private var wrap = true
 
     private var change: AppFileChange? { control.state(for: app).changes.first { $0.path == path } }
 
@@ -93,6 +95,11 @@ struct FileDiffView: View {
                 Text("+\(added)").font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(.green)
                 Text("−\(removed)").font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(WorkspaceChrome.destructiveColor)
             }
+            Button { wrap.toggle() } label: {
+                Image(systemName: "text.word.spacing").font(.system(size: 12))
+                    .foregroundStyle(wrap ? Color.primary : Color.secondary)
+            }
+            .buttonStyle(ChromeButtonStyle()).help(wrap ? "Lines wrap · click to scroll sideways instead" : "Lines scroll sideways · click to wrap")
             Button { reloads += 1 } label: { Image(systemName: "arrow.clockwise").font(.system(size: 12)) }
                 .buttonStyle(ChromeButtonStyle()).foregroundStyle(.secondary).help("Reload the diff")
         }
@@ -102,7 +109,7 @@ struct FileDiffView: View {
     private func table(_ rows: [DiffRow]) -> some View {
         let width = CGFloat(max(3, String(rows.compactMap { $0.old ?? $0.new }.max() ?? 0).count)) * 8 + 14
         return GeometryReader { geometry in
-            ScrollView([.vertical, .horizontal]) {
+            ScrollView(wrap ? [.vertical] : [.vertical, .horizontal]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { row in
                         HStack(alignment: .top, spacing: 0) {
@@ -110,19 +117,30 @@ struct FileDiffView: View {
                             gutter(row.new, width: width)
                             Text(Self.marker(row.kind)).frame(width: 18)
                                 .foregroundStyle(Self.textColor(row.kind))
-                            Text(row.text.isEmpty ? " " : row.text)
-                                .foregroundStyle(Self.textColor(row.kind))
-                                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                .textSelection(.enabled)
-                                .padding(.trailing, 24)
+                            if wrap {
+                                Text(row.text.isEmpty ? " " : row.text)
+                                    .foregroundStyle(Self.textColor(row.kind))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.trailing, 16)
+                            } else {
+                                Text(row.text.isEmpty ? " " : row.text)
+                                    .foregroundStyle(Self.textColor(row.kind))
+                                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                    .padding(.trailing, 24)
+                            }
                         }
                         .font(.system(size: 12, design: .monospaced))
-                        .frame(minWidth: geometry.size.width, minHeight: 20, alignment: .leading)
+                        .textSelection(.enabled)
+                        .frame(minWidth: geometry.size.width, maxWidth: wrap ? geometry.size.width : nil, minHeight: 20, alignment: .leading)
+                        .padding(.vertical, 1)
                         .background(Self.tint(row.kind))
                     }
                 }
                 .padding(.vertical, 6)
+                .frame(minHeight: geometry.size.height, alignment: .top)
             }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
         }
     }
 

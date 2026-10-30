@@ -10,7 +10,7 @@ struct MenuBarView: View {
             FloatingPanelController.shared.show(store: store)
         }
         .keyboardShortcut(.space, modifiers: [.control, .option])
-        CompatSettingsLink { Text("Configuration…") }
+        Button("Configuration…") { OrcSettings.open() }
         Button("Check for Updates…") { updater.checkForUpdates() }
             .disabled(!updater.canCheck)
         Divider()

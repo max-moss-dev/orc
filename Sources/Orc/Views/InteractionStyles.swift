@@ -65,6 +65,35 @@ struct SubtleButtonStyle: ButtonStyle {
     }
 }
 
+/// A quieter filled pill for actions that are not the main one on the page.
+struct SecondaryButtonStyle: ButtonStyle {
+    var destructive = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        SecondaryButtonBody(configuration: configuration, destructive: destructive)
+    }
+
+    private struct SecondaryButtonBody: View {
+        let configuration: ButtonStyle.Configuration
+        let destructive: Bool
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : Color.primary)
+                .padding(.horizontal, 11).frame(minHeight: 26)
+                .background(Color.primary.opacity(configuration.isPressed ? 0.2 : hovering && enabled ? 0.15 : 0.08),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .opacity(enabled ? 1 : 0.45)
+                .onHover { hovering = $0 }
+                .animation(.easeOut(duration: 0.12), value: hovering)
+        }
+    }
+}
+
 /// The confirming step of a destructive action: a compact solid red pill.
 struct DestructiveButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {

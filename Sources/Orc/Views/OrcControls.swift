@@ -73,3 +73,32 @@ struct ResizableSidebar<Content: View>: View {
             .onDisappear { if hovering { NSCursor.pop(); hovering = false } }
     }
 }
+
+/// One group of a page: a softly lit card with a hairline edge (versions sidebar, settings).
+struct OrcCard: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+    }
+}
+
+/// A text field that sits inside a card, a step darker than the card itself.
+struct OrcInsetField: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content
+            .textFieldStyle(.plain).font(.system(size: 13))
+            .padding(11)
+            .background(scheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+}
+
+struct OrcSectionTitle: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+    var body: some View { Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary) }
+}

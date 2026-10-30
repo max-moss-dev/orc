@@ -15,9 +15,10 @@ struct OrcApp: App {
         }
         .menuBarExtraStyle(.menu)
 
-        Settings {
-            SettingsView(store: store)
-                .frame(width: 620, height: 520)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { OrcSettings.open() }.keyboardShortcut(",", modifiers: .command)
+            }
         }
     }
 }
