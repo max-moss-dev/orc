@@ -11,9 +11,14 @@ struct ClaudeStreamParser {
         var answer: String?
         /// The `result` line reported a failure.
         var error: String?
+        /// All the text of the message being written so far, from streamed chunks (partial messages).
+        var partialText: String?
     }
 
     private var openTools: [String: ChatActivity] = [:]
+    // Partial messages: what each block of the message being streamed has so far.
+    private var streamMessageID = UUID().uuidString
+    private var streamBlocks: [Int: (kind: String, text: String)] = [:]
 
     mutating func parse(_ line: String) -> Output {
         guard line.first == "{", let data = line.data(using: .utf8),
@@ -37,8 +42,42 @@ struct ClaudeStreamParser {
                 }
             }
             return Output()
+        case "stream_event":
+            return streamEvent(object["event"] as? [String: Any] ?? [:])
         case "result":
             return result(object)
+        default:
+            return Output()
+        }
+    }
+
+    /// Chunks of the message the model is writing now (`--include-partial-messages`): its thinking and its text, as they grow.
+    private mutating func streamEvent(_ event: [String: Any]) -> Output {
+        switch event["type"] as? String {
+        case "message_start":
+            streamMessageID = (event["message"] as? [String: Any])?["id"] as? String ?? UUID().uuidString
+            streamBlocks = [:]
+            return Output()
+        case "content_block_start":
+            guard let index = event["index"] as? Int, let block = event["content_block"] as? [String: Any],
+                  let kind = block["type"] as? String, kind == "text" || kind == "thinking" else { return Output() }
+            streamBlocks[index] = (kind, "")
+            return Output()
+        case "content_block_delta":
+            guard let index = event["index"] as? Int, let delta = event["delta"] as? [String: Any], var block = streamBlocks[index] else { return Output() }
+            let chunk = (delta["text"] as? String) ?? (delta["thinking"] as? String) ?? ""
+            guard !chunk.isEmpty else { return Output() }
+            block.text += chunk
+            streamBlocks[index] = block
+            var output = Output()
+            let id = "\(streamMessageID)-\(index)"
+            if block.kind == "thinking" {
+                output.activities = [ChatActivity(id: id, kind: "thinking", title: "Thinking", detail: Self.clipped(block.text), running: true)]
+            } else {
+                output.activities = [ChatActivity(id: id, kind: "message", title: "Writing", detail: Self.clipped(block.text, limit: 1500), running: true)]
+                output.partialText = streamBlocks.sorted { $0.key < $1.key }.filter { $0.value.kind == "text" }.map(\.value.text).joined(separator: "\n\n")
+            }
+            return output
         default:
             return Output()
         }

@@ -28,7 +28,8 @@ struct RuntimeWebAppHostView: View {
                 miniApp: miniApp,
                 folderURL: folderURL,
                 entryURL: entryURL,
-                reloadToken: miniApp.runtimeVersionToken ?? ""
+                versionToken: miniApp.runtimeVersionToken ?? "",
+                reloadCount: store.reloadCounts[miniApp.id] ?? 0
             )
         } else {
             CompatEmptyState(
@@ -45,7 +46,10 @@ private struct RuntimeWebView: NSViewRepresentable {
     var miniApp: MiniAppDefinition
     var folderURL: URL
     var entryURL: URL
-    var reloadToken: String
+    /// Changes whenever a file of the app changes; it only marks the page as out of date.
+    var versionToken: String
+    /// Changes when the page should be loaded again.
+    var reloadCount: Int
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -86,9 +90,16 @@ private struct RuntimeWebView: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.store = store
         coordinator.miniApp = miniApp
-        let signature = entryURL.path + "::" + reloadToken
-        guard coordinator.lastSignature != signature else { return }
+        let signature = entryURL.path + "::\(reloadCount)"
+        guard coordinator.lastSignature != signature else {
+            if coordinator.loadedVersionToken != versionToken {
+                let id = miniApp.id, store = store
+                DispatchQueue.main.async { store.markStale(id) }
+            }
+            return
+        }
         coordinator.lastSignature = signature
+        coordinator.loadedVersionToken = versionToken
         load(entryURL: entryURL, folderURL: folderURL, into: webView)
     }
 
@@ -232,6 +243,7 @@ private struct RuntimeWebView: NSViewRepresentable {
                 var store: AppStore
                 var miniApp: MiniAppDefinition
         var lastSignature = ""
+        var loadedVersionToken: String?
 
                 init(store: AppStore, miniApp: MiniAppDefinition) {
                         self.store = store

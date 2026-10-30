@@ -31,7 +31,7 @@ struct ChatEngineCommandTests {
 
     @Test func claudeArgumentsAreReadOnlyAndTakeThePromptFromStdin() {
         let args = WorkerKind.claudeChatArguments(model: "sonnet", effort: "medium", imageDirectories: ["/pics"])
-        #expect(args == ["-p", "--output-format", "stream-json", "--verbose", "--model", "sonnet", "--effort", "medium",
+        #expect(args == ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", "sonnet", "--effort", "medium",
                          "--tools", "Read,Glob,Grep", "--permission-mode", "dontAsk", "--strict-mcp-config", "--safe-mode",
                          "--no-session-persistence", "--add-dir", "/pics"])
         let joined = args.joined(separator: " ")
@@ -98,6 +98,19 @@ struct ClaudeStreamParserTests {
     private func parse(_ fixture: String) -> [ClaudeStreamParser.Output] {
         var parser = ClaudeStreamParser()
         return fixture.split(separator: "\n").map { parser.parse(String($0)) }
+    }
+
+    @Test func streamedChunksGrowTheThinkingAndTheText() {
+        var parser = ClaudeStreamParser()
+        _ = parser.parse(#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1"}}}"#)
+        _ = parser.parse(#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}}"#)
+        let thought = parser.parse(#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Plan the layout"}}}"#)
+        #expect(thought.activities.first?.id == "msg_1-0" && thought.activities.first?.kind == "thinking" && thought.activities.first?.running == true)
+        _ = parser.parse(#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text"}}}"#)
+        let first = parser.parse(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hello "}}}"#)
+        let second = parser.parse(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"world"}}}"#)
+        #expect(first.partialText == "Hello " && second.partialText == "Hello world")
+        #expect(second.activities.first?.id == "msg_1-1" && second.activities.first?.running == true)
     }
 
     @Test func toolUseIsOpenedAndClosedByItsResult() {

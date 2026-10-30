@@ -233,9 +233,10 @@ struct ChatMiniAppView: View {
                     }
                 }
             }
-            ForEach(Array(chat.queuedMessages.enumerated()), id: \.offset) { _, text in
-                Label(text, systemImage: "clock").font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
-                    .padding(.horizontal, 8)
+            ForEach(Array(chat.queuedMessages.enumerated()), id: \.offset) { index, text in
+                QueuedMessageRow(text: text,
+                                 onSendNow: { chat.sendQueuedNow(index) },
+                                 onEdit: { chat.removeQueued(index); draft = text; focused = true; focusRequest += 1 })
             }
             HStack(alignment: .bottom, spacing: 6) {
                 Button(action: attachFiles) {
@@ -528,6 +529,40 @@ private struct ModelButtonAnchorKey: PreferenceKey {
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }
 
+/// A message waiting behind the running reply: the whole text in a bubble, with copy, edit and send now under it.
+private struct QueuedMessageRow: View {
+    let text: String
+    let onSendNow: () -> Void
+    let onEdit: () -> Void
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            Text(text).font(.system(size: 15)).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+            HStack(spacing: 4) {
+                Text("Queued").font(.system(size: 12)).foregroundStyle(.tertiary).padding(.trailing, 6)
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                } label: { Image(systemName: copied ? "checkmark" : "square.on.square").font(.system(size: 13)) }
+                    .buttonStyle(SubtleButtonStyle()).help("Copy message")
+                Button(action: onEdit) { Image(systemName: "xmark").font(.system(size: 12, weight: .medium)) }
+                    .buttonStyle(SubtleButtonStyle()).help("Cancel and edit message")
+                Button(action: onSendNow) {
+                    HStack(spacing: 5) { Image(systemName: "arrow.up").font(.system(size: 10, weight: .bold)); Text("Send now") }
+                }
+                .buttonStyle(SecondaryButtonStyle()).help("Stop the current reply and send this now")
+            }
+        }
+    }
+}
+
 /// The app the chat just made or changed, as a card that opens it.
 private struct OpenAppPill: View {
     let appID: UUID
@@ -566,6 +601,33 @@ private struct OpenAppPill: View {
         .onDisappear { if hovering, app != nil { NSCursor.pop(); hovering = false } }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .accessibilityLabel("Open \(app?.name ?? "app")")
+    }
+}
+
+/// The code of the app being written, as it streams in: the last lines and the size so far.
+private struct BuildPreviewCard: View {
+    let code: String
+    let size: Int
+
+    var body: some View {
+        let lines = code.split(separator: "\n", omittingEmptySubsequences: false).suffix(16).joined(separator: "\n")
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                OrcLoader(size: 14)
+                Text("Writing the app").font(.system(size: 13, weight: .semibold))
+                Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)).font(.system(size: 12)).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            Text(lines).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
+                .lineLimit(16).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10).background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .mask(LinearGradient(colors: [.clear, .black, .black], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.35)))
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
     }
 }
 
@@ -671,6 +733,12 @@ private struct ChatResponseView: View {
     }
 
     var body: some View {
+        content
+            .onAppear { if running { details = true } }
+            .onChangeCompat(of: running) { if !$0 { details = false } }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 20) {
             if message.isUser {
                 HStack {
@@ -702,7 +770,7 @@ private struct ChatResponseView: View {
                                 HStack(spacing: 8) {
                                     if running { OrcLoader(size: 16) }
                                     Text("\(running ? "Working" : "Worked") for \(Self.duration(end.timeIntervalSince(start)))")
-                                    if running {
+                                    if running && !details {
                                         Text("· \(message.activity?.last(where: { !ChatActivityLog.isBookkeeping($0) })?.title ?? "Thinking…")").lineLimit(1)
                                     }
                                     if !running, let tokens = ChatActivityLog.totalTokens(message.activity ?? []) {
@@ -731,6 +799,9 @@ private struct ChatResponseView: View {
                 } else {
                     ChatMarkdown(text: message.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if running, let preview = message.buildPreview {
+                    BuildPreviewCard(code: preview, size: message.buildSize ?? preview.utf8.count)
                 }
                 if let request = message.shell {
                     ShellRequestCard(request: request, onApprove: onApproveShell, onDeny: onDenyShell)

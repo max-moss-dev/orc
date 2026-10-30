@@ -35,6 +35,9 @@ struct LocalChatMessage: Codable, Identifiable {
     var activity: [ChatActivity]?
     /// A command the chat proposed, waiting for the user's approval or already decided.
     var shell: ChatShellRequest?
+    /// While an app is being written: the tail of its code and its size, for the live preview. Cleared when the reply ends.
+    var buildPreview: String?
+    var buildSize: Int?
 }
 
 struct LocalConversation: Codable, Identifiable {
@@ -45,6 +48,10 @@ struct LocalConversation: Codable, Identifiable {
     var effort: String?
 }
 
+extension Notification.Name {
+    static let orcChatSelectionChanged = Notification.Name("OrcChatSelectionChanged")
+}
+
 @MainActor
 final class ChatStore: ObservableObject {
     static let shared = ChatStore()
@@ -52,6 +59,11 @@ final class ChatStore: ObservableObject {
 
     private static var tabStores: [UUID: ChatStore] = [:]
     private static var sharedTab: UUID?
+    /// After a relaunch: the conversation each restored Chat tab had open, picked up when its store is created.
+    static var pendingSelections: [UUID: UUID] = [:]
+
+    /// The conversation a Chat tab is showing, for saving the workspace.
+    static func selectedConversation(forTab tabID: UUID) -> UUID? { tabStores[tabID]?.selectedID }
 
     /// The first Chat tab uses the shared store; further tabs get their own store and a fresh conversation.
     static func forTab(_ tabID: UUID) -> ChatStore {
@@ -64,6 +76,7 @@ final class ChatStore: ObservableObject {
             store = ChatStore(freshTab: true)
         }
         tabStores[tabID] = store
+        if let wanted = pendingSelections.removeValue(forKey: tabID) { store.restoreSelection(wanted) }
         return store
     }
 
@@ -167,6 +180,7 @@ final class ChatStore: ObservableObject {
             if FileManager.default.fileExists(atPath: file.path) {
                 conversations = try JSONDecoder().decode([LocalConversation].self, from: Data(contentsOf: file))
                 Self.expirePendingCommands(&conversations)
+                conversations.removeAll { $0.messages.isEmpty }
             }
         } catch { self.error = "Could not load saved chats: \(error.localizedDescription)" }
         // A stopped process cannot resume after relaunch. Preserve partial replies without a perpetual spinner.
@@ -183,6 +197,15 @@ final class ChatStore: ObservableObject {
         else { save() }
     }
 
+    /// Shows a conversation that was open before the relaunch, instead of the empty chat a new tab starts with.
+    func restoreSelection(_ id: UUID) {
+        guard conversations.contains(where: { $0.id == id }) else { return }
+        conversations.removeAll { $0.messages.isEmpty && $0.id != id && $0.id == selectedID }
+        selectedID = id
+        touched.insert(id)
+        NotificationCenter.default.post(name: .orcChatSelectionChanged, object: nil)
+    }
+
     func newChat(forceNew: Bool = false) {
         if !forceNew, let current, current.messages.isEmpty { return }
         let chat = LocalConversation()
@@ -190,6 +213,7 @@ final class ChatStore: ObservableObject {
         selectedID = chat.id
         touched.insert(chat.id)
         save()
+        NotificationCenter.default.post(name: .orcChatSelectionChanged, object: nil)
     }
 
     /// Removes a conversation that is not answering; the selection moves to the next one, or a fresh chat.
@@ -217,6 +241,7 @@ final class ChatStore: ObservableObject {
     func select(_ id: UUID) {
         touched.insert(id)
         selectedID = id
+        NotificationCenter.default.post(name: .orcChatSelectionChanged, object: nil)
     }
 
     func isRunning(_ id: UUID) -> Bool { runningIDs.contains(id) }
@@ -236,6 +261,15 @@ final class ChatStore: ObservableObject {
             return
         }
         start(text, files: files, chatID: chatID)
+    }
+
+    /// The end of the app code being streamed, readable: the code sits inside a JSON string, so its escapes are undone for display.
+    static func readablePreview(_ raw: String, limit: Int = 4000) -> String {
+        String(raw.suffix(limit))
+            .replacingOccurrences(of: "\\n", with: "\n")
+            .replacingOccurrences(of: "\\t", with: "  ")
+            .replacingOccurrences(of: "\\\"", with: "\"")
+            .replacingOccurrences(of: "\\/", with: "/")
     }
 
     /// Requests left over from an earlier launch are stale: what they were for is gone, so they never run.
@@ -339,12 +373,23 @@ final class ChatStore: ObservableObject {
                 if let k = steps.firstIndex(where: { $0.id == step.id }) { steps[k] = step } else { steps.append(step) }
                 self.conversations[i].messages[j].activity = Array(steps.suffix(300))
             case .updated(let text):
-                let visible = text.components(separatedBy: ChatMiniAppArtifact.marker).first?
+                // A late chunk must not overwrite the finished reply.
+                guard self.conversations[i].messages[j].finishedAt == nil else { return }
+                let pieces = text.components(separatedBy: ChatMiniAppArtifact.marker)
+                let visible = (pieces.first ?? text)
                     .components(separatedBy: ChatGitCommand.marker).first?
                     .components(separatedBy: ChatShellRequest.marker).first ?? text
-                self.conversations[i].messages[j].text = visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Building miniapp…" : visible
+                let hasCode = pieces.count > 1
+                self.conversations[i].messages[j].text = visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (hasCode ? "Building the app…" : visible) : visible
+                if hasCode {
+                    let code = pieces.dropFirst().joined(separator: ChatMiniAppArtifact.marker)
+                    self.conversations[i].messages[j].buildPreview = Self.readablePreview(code)
+                    self.conversations[i].messages[j].buildSize = code.utf8.count
+                }
             case .completed(let text):
                 self.conversations[i].messages[j].finishedAt = Date()
+                self.conversations[i].messages[j].buildPreview = nil
+                self.conversations[i].messages[j].buildSize = nil
                 let git = ChatGitCommand.extract(from: text)
                 let afterGit = git?.visibleText ?? text
                 // A proposed command waits for the user's approval; it only counts when the setting is on.
@@ -388,6 +433,8 @@ final class ChatStore: ObservableObject {
                 self.finish(chatID)
             case .failed(let message):
                 self.conversations[i].messages[j].finishedAt = Date()
+                self.conversations[i].messages[j].buildPreview = nil
+                self.conversations[i].messages[j].buildSize = nil
                 self.error = message
                 if self.conversations[i].messages[j].text.isEmpty {
                     self.conversations[i].messages.remove(at: j)
@@ -404,6 +451,28 @@ final class ChatStore: ObservableObject {
         }
         session.start(input: appContext + "\n" + context, projectPath: miniApp?.runtimeFolderPath ?? directory.path,
                       worker: engine, model: model, settings: settings, memory: [], chatOnly: true, reasoningEffort: effort, sandbox: "read-only", imagePaths: imagePaths)
+    }
+
+    /// Stops the running reply and sends this queued message now; the other queued messages stay queued.
+    func sendQueuedNow(_ index: Int) {
+        guard let chatID = selectedID, let queuedText = queued[chatID], queuedText.indices.contains(index) else { return }
+        let text = queuedText[index]
+        let files = queuedFiles[chatID].flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? []
+        queued[chatID]?.remove(at: index)
+        if queuedFiles[chatID]?.indices.contains(index) == true { queuedFiles[chatID]?.remove(at: index) }
+        let rest = queued[chatID] ?? []
+        let restFiles = queuedFiles[chatID] ?? []
+        stop(chatID)
+        queued[chatID] = rest.isEmpty ? nil : rest
+        queuedFiles[chatID] = restFiles.isEmpty ? nil : restFiles
+        start(text, files: files, chatID: chatID)
+    }
+
+    func removeQueued(_ index: Int) {
+        guard let chatID = selectedID, queued[chatID]?.indices.contains(index) == true else { return }
+        queued[chatID]?.remove(at: index)
+        if queuedFiles[chatID]?.indices.contains(index) == true { queuedFiles[chatID]?.remove(at: index) }
+        if queued[chatID]?.isEmpty == true { queued[chatID] = nil; queuedFiles[chatID] = nil }
     }
 
     /// Stops the selected conversation's reply and drops its queued messages.
@@ -440,7 +509,9 @@ final class ChatStore: ObservableObject {
     private func save() {
         do {
             var disk = (try? JSONDecoder().decode([LocalConversation].self, from: Data(contentsOf: file))) ?? []
-            for conversation in conversations where touched.contains(conversation.id) {
+            // An empty chat is only a blank page: it is not history, so it never reaches the file (and old ones are cleared out).
+            disk.removeAll { $0.messages.isEmpty }
+            for conversation in conversations where touched.contains(conversation.id) && !conversation.messages.isEmpty {
                 if let k = disk.firstIndex(where: { $0.id == conversation.id }) { disk[k] = conversation }
                 else { disk.insert(conversation, at: 0) }
             }

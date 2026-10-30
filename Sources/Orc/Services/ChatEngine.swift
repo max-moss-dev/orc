@@ -171,6 +171,7 @@ extension WorkerKind {
             "-p",
             "--output-format", "stream-json",
             "--verbose",
+            "--include-partial-messages",
             "--model", model,
         ] + (effort.map { ["--effort", $0] } ?? []) + [
             "--tools", "Read,Glob,Grep",

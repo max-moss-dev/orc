@@ -68,7 +68,7 @@ final class AppVersionControl: ObservableObject {
     // MARK: Monitoring
 
     /// Looks at every app's working tree each minute and fetches remotes every five minutes.
-    func startMonitoring(apps: @escaping @MainActor () -> [MiniAppDefinition], reload: @escaping @MainActor () -> Void) {
+    func startMonitoring(apps: @escaping @MainActor () -> [MiniAppDefinition], reload: @escaping @MainActor (MiniAppDefinition) -> Void) {
         guard monitor == nil else { return }
         self.reload = reload
         let poll: @MainActor () -> Void = { [weak self] in
@@ -83,7 +83,7 @@ final class AppVersionControl: ObservableObject {
         monitor = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in Task { @MainActor in poll() } }
     }
 
-    private var reload: (@MainActor () -> Void)?
+    private var reload: (@MainActor (MiniAppDefinition) -> Void)?
 
     // MARK: Chat
 
@@ -256,7 +256,7 @@ final class AppVersionControl: ObservableObject {
         guard !state(for: app).busy else { return }
         await perform(app, success: { [weak self] in
             self?.update(app.id) { $0.recentDiscard = true }
-            self?.reload?()
+            self?.reload?(app)
         }) { folder, _ in
             try Self.discardChanges(in: folder, paths: path.map { [$0] })
         }
@@ -267,7 +267,7 @@ final class AppVersionControl: ObservableObject {
         guard !state(for: app).busy else { return }
         await perform(app, success: { [weak self] in
             self?.update(app.id) { $0.recentDiscard = false }
-            self?.reload?()
+            self?.reload?(app)
         }) { folder, _ in
             try Self.restoreNewestDiscard(in: folder)
         }
@@ -276,7 +276,7 @@ final class AppVersionControl: ObservableObject {
     /// Brings the app back to an earlier version as a new version on top, so later history stays and can be pushed.
     func restore(_ app: MiniAppDefinition, to version: AppVersion) async {
         guard !state(for: app).busy else { return }
-        await perform(app, success: { [weak self] in self?.reload?() }) { folder, _ in
+        await perform(app, success: { [weak self] in self?.reload?(app) }) { folder, _ in
             try Self.restoreVersion(in: folder, sha: version.sha, message: "Restore v\(version.number): \(version.subject)")
         }
     }
@@ -284,7 +284,7 @@ final class AppVersionControl: ObservableObject {
     /// Removes one version from the history. Later versions stay; a backup ref keeps the old history reachable.
     func deleteVersion(_ app: MiniAppDefinition, _ version: AppVersion) async {
         guard !state(for: app).busy else { return }
-        await perform(app, success: { [weak self] in self?.reload?() }) { folder, _ in
+        await perform(app, success: { [weak self] in self?.reload?(app) }) { folder, _ in
             try Self.deleteVersion(in: folder, sha: version.sha)
         }
     }
@@ -314,7 +314,7 @@ final class AppVersionControl: ObservableObject {
     }
 
     func pull(_ app: MiniAppDefinition) async {
-        await perform(app, success: { [weak self] in self?.reload?() }) { folder, token in
+        await perform(app, success: { [weak self] in self?.reload?(app) }) { folder, token in
             _ = try Self.git(["pull", "--ff-only"], in: folder, token: token)
         }
     }

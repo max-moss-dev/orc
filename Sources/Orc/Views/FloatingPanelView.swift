@@ -237,10 +237,11 @@ struct FloatingPanelView: View {
         .onAppear {
             if OrcSettings.pending { openSettings() } else { searchFocused = true }
             restoreWorkspace()
-            versionControl.startMonitoring(apps: { store.allMiniApps }, reload: { store.reloadRuntimeMiniApps(announceInChat: false) })
+            versionControl.startMonitoring(apps: { store.allMiniApps }, reload: { app in store.reloadRuntimeMiniApps(announceInChat: false); store.reloadPage(of: app) })
         }
         .onChangeCompat(of: query) { _ in highlighted = 0 }
         .onChangeCompat(of: workspace) { _ in saveWorkspace() }
+        .onReceive(NotificationCenter.default.publisher(for: .orcChatSelectionChanged)) { _ in saveWorkspace() }
         .onChangeCompat(of: selectedID) { _ in
             if let app = selectedApp { Task { await versionControl.refresh(app) } }
         }
@@ -362,6 +363,18 @@ struct FloatingPanelView: View {
             }
             }
             if let app = selectedApp, app.runtimeFolderPath != nil {
+                let stale = store.staleApps.contains(app.id)
+                Button { store.reloadPage(of: app) } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 14))
+                        .foregroundStyle(stale ? Color.primary : Color.secondary)
+                        .frame(width: 32, height: 32)
+                        .overlay(alignment: .topTrailing) {
+                            if stale { Circle().fill(Color.orange).frame(width: 7, height: 7).offset(x: -4, y: 4) }
+                        }
+                }
+                .help(stale ? "The files of \(app.name) changed. Reload the page to see the change." : "Reload \(app.name)")
+                .accessibilityLabel("Reload app")
                 Button { toggleEditor(app) } label: {
                     Image(systemName: "folder")
                         .font(.system(size: 15))
@@ -584,7 +597,7 @@ struct FloatingPanelView: View {
 
     /// What a relaunch brings back. Tabs have new ids every launch, so these refer to each other by position.
     private struct SavedWorkspace: Codable, Equatable {
-        struct Tab: Codable, Equatable { var appID: UUID; var pinned: Bool; var chat: Bool; var versions: Bool }
+        struct Tab: Codable, Equatable { var appID: UUID; var pinned: Bool; var chat: Bool; var versions: Bool; var chatID: UUID? = nil }
         struct Aux: Codable, Equatable { var editor: Bool; var appID: UUID; var path: String; var chat: Bool; var versions: Bool }
         var tabs: [Tab]
         var aux: [Aux]
@@ -602,7 +615,7 @@ struct FloatingPanelView: View {
             else if id == OrcSettings.tabID && settingsOpen { selected = "settings" }
         }
         return SavedWorkspace(
-            tabs: openedTabs.map { .init(appID: $0.appID, pinned: $0.pinned, chat: appChatOpenIDs.contains($0.id), versions: versionsOpenIDs.contains($0.id)) },
+            tabs: openedTabs.map { .init(appID: $0.appID, pinned: $0.pinned, chat: appChatOpenIDs.contains($0.id), versions: versionsOpenIDs.contains($0.id), chatID: ChatStore.selectedConversation(forTab: $0.id)) },
             aux: auxTabs.map { .init(editor: $0.kind == .editor, appID: $0.appID, path: $0.path, chat: appChatOpenIDs.contains($0.id), versions: versionsOpenIDs.contains($0.id)) },
             settings: settingsOpen, launcher: launcherOpen, selected: selected)
     }
@@ -639,6 +652,7 @@ struct FloatingPanelView: View {
             let tab = PanelTab(appID: item.appID, pinned: item.pinned)
             tabs.append(tab)
             restoredIDs["tab:\(index)"] = tab.id
+            if let chatID = item.chatID { ChatStore.pendingSelections[tab.id] = chatID }
             if item.chat { appChatOpenIDs.insert(tab.id) }
             if item.versions { versionsOpenIDs.insert(tab.id) }
         }

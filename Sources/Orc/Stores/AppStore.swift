@@ -8,6 +8,20 @@ import UniformTypeIdentifiers
 final class AppStore: ObservableObject {
     static let shared = AppStore()
     @Published var requestedMiniAppID: UUID?
+    /// Apps whose files changed on disk after their page was loaded (the chat or the editor changed them).
+    /// The page is not reloaded on its own, so a change never throws away what the user is doing in it.
+    @Published private(set) var staleApps: Set<UUID> = []
+    @Published private(set) var reloadCounts: [UUID: Int] = [:]
+
+    func markStale(_ id: UUID) {
+        if !staleApps.contains(id) { staleApps.insert(id) }
+    }
+
+    /// Reloads one app's page, when the user asks or after an action that is meant to change what it shows (restore, discard, pull).
+    func reloadPage(of app: MiniAppDefinition) {
+        reloadCounts[app.id, default: 0] += 1
+        staleApps.remove(app.id)
+    }
 
     @Published private(set) var tasks: [PMTask] = []
     @Published private(set) var messages: [ChatMessage] = []
