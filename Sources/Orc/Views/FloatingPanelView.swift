@@ -347,7 +347,7 @@ struct FloatingPanelView: View {
                         .help(launcherOpen ? "Go to the new tab · ⌘T" : "New launcher tab · ⌘T")
                         .accessibilityLabel("New launcher tab")
                         .keyboardShortcut("t", modifiers: .command)
-                        .padding(.bottom, 8).padding(.leading, 2)
+                        .padding(.bottom, 5).padding(.leading, 2)
                         .id("new-tab-button")
                     }
                     .frame(minWidth: strip.size.width, minHeight: WorkspaceChrome.toolbarHeight,
@@ -377,6 +377,8 @@ struct FloatingPanelView: View {
                         .fill(repo.updateAvailable ? Color.blue : (repo.hasChanges ? Color.orange : Color.secondary))
                         .frame(width: 17, height: 17)
                         .frame(width: 32, height: 32)
+                        // Open state: a grey plate, like the Files and chat buttons.
+                        .background(Color.primary.opacity(versionsOpen ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
                         .overlay(alignment: .topTrailing) {
                             if repo.hasChanges || repo.updateAvailable {
                                 Circle().fill(repo.updateAvailable ? Color.blue : Color.orange).frame(width: 7, height: 7).offset(x: -4, y: 4)

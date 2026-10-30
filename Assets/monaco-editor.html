@@ -52,6 +52,57 @@
 
     function languageOf(entry) { return entry.model.getLanguageId(); }
 
+    // Long lines are what minified code looks like: tell the app so it can offer the formatted view.
+    function looksMinified(text) {
+      var longest = 0, start = 0;
+      for (var i = 0; i <= text.length; i++) {
+        if (i === text.length || text.charCodeAt(i) === 10) { longest = Math.max(longest, i - start); start = i + 1; }
+      }
+      return longest > 1500;
+    }
+
+    // The formatted view is a second, read-only model of the same file, so the real file is never touched.
+    function showModel(path) {
+      var entry = models[path];
+      if (!entry) return;
+      editor.setModel(entry.prettyOn ? entry.pretty : entry.model);
+      editor.updateOptions({ readOnly: !!entry.prettyOn });
+      editor.focus();
+      post({ type: 'language', path: path, language: languageOf(entry) });
+      post({ type: 'pretty', path: path, on: !!entry.prettyOn });
+      post({ type: 'minified', path: path, value: looksMinified(entry.model.getValue()) });
+    }
+
+    function dropPretty(entry) {
+      if (entry.pretty) { entry.pretty.dispose(); entry.pretty = null; }
+      entry.prettyOn = false;
+    }
+
+    var parsers = { javascript: 'babel', typescript: 'typescript', json: 'json', html: 'html', css: 'css', scss: 'scss', less: 'less', markdown: 'markdown' };
+    var prettierReady = null;
+
+    function loadScript(src) {
+      return new Promise(function (resolve, reject) {
+        var tag = document.createElement('script');
+        tag.src = src; tag.onload = resolve; tag.onerror = function () { reject(new Error('Could not load ' + src)); };
+        document.head.appendChild(tag);
+      });
+    }
+
+    function loadPrettier() {
+      if (!prettierReady) {
+        // Prettier's files are UMD: with Monaco's AMD loader present they would register as modules instead of globals.
+        var amdDefine = window.define;
+        window.define = undefined;
+        var restore = function () { window.define = amdDefine; };
+        prettierReady = loadScript('prettier/standalone.js').then(function () {
+          return Promise.all(['babel', 'estree', 'html', 'postcss', 'typescript', 'markdown'].map(function (name) { return loadScript('prettier/plugins/' + name + '.js'); }));
+        });
+        prettierReady.then(restore, function () { restore(); prettierReady = null; });
+      }
+      return prettierReady;
+    }
+
     window.orc = {
       open: function (path, text) {
         var entry = models[path];
@@ -60,17 +111,18 @@
           entry = models[path] = { model: model, savedVersion: model.getAlternativeVersionId() };
           model.onDidChangeContent(function () { report(path); });
         }
-        editor.setModel(entry.model);
-        editor.focus();
-        post({ type: 'language', path: path, language: languageOf(entry) });
+        showModel(path);
         report(path);
       },
       // The file changed on disk and has no edits here: swap the text in without a dirty mark.
       reload: function (path, text) {
         var entry = models[path];
         if (!entry || isDirty(entry) || entry.model.getValue() === text) return;
+        var wasShowingPretty = entry.prettyOn;
+        dropPretty(entry);
         entry.model.setValue(text);
         entry.savedVersion = entry.model.getAlternativeVersionId();
+        if (wasShowingPretty) showModel(path);
         report(path);
       },
       markSaved: function (path) {
@@ -82,13 +134,35 @@
       close: function (path) {
         var entry = models[path];
         if (!entry) return;
-        if (editor.getModel() === entry.model) editor.setModel(null);
+        editor.setModel(null);
+        dropPretty(entry);
         entry.model.dispose();
         delete models[path];
       },
       show: function (path) {
+        showModel(path);
+      },
+      beautify: function (path) {
         var entry = models[path];
-        if (entry) { editor.setModel(entry.model); editor.focus(); post({ type: 'language', path: path, language: languageOf(entry) }); }
+        if (!entry) return;
+        var parser = parsers[languageOf(entry)];
+        if (!parser) { post({ type: 'prettyError', path: path, message: 'There is no formatter for ' + languageOf(entry) + ' files.' }); return; }
+        loadPrettier().then(function () {
+          return prettier.format(entry.model.getValue(), { parser: parser, plugins: Object.values(prettierPlugins), printWidth: 100, tabWidth: 2 });
+        }).then(function (text) {
+          if (entry.pretty) entry.pretty.dispose();
+          entry.pretty = monaco.editor.createModel(text, languageOf(entry), monaco.Uri.parse('orc-pretty:/' + path));
+          entry.prettyOn = true;
+          if (models[path] === entry) showModel(path);
+        }).catch(function (error) {
+          post({ type: 'prettyError', path: path, message: 'Could not format this file: ' + (error && error.message ? error.message.split('\n')[0] : error) });
+        });
+      },
+      original: function (path) {
+        var entry = models[path];
+        if (!entry) return;
+        dropPretty(entry);
+        showModel(path);
       },
       clear: function () { editor.setModel(null); },
       setTheme: function (isDark) { dark = isDark; monaco.editor.setTheme(isDark ? 'orc-dark' : 'orc-light'); },

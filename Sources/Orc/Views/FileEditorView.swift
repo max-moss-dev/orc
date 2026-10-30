@@ -62,6 +62,9 @@ final class FileEditorModel: ObservableObject {
     @Published private(set) var active: String?
     @Published private(set) var dirty: Set<String> = []
     @Published private(set) var languages: [String: String] = [:]
+    /// Files that look minified, and files currently shown as formatted, read-only text.
+    @Published private(set) var minified: Set<String> = []
+    @Published private(set) var formatted: Set<String> = []
     @Published var error: String?
     private(set) var ready = false
     weak var web: WKWebView?
@@ -107,6 +110,8 @@ final class FileEditorModel: ObservableObject {
         call("close", [path])
         openFiles.removeAll { $0 == path }
         dirty.remove(path)
+        minified.remove(path)
+        formatted.remove(path)
         if active == path {
             active = openFiles.last
             if let active { call("show", [active]) } else { call("clear", []) }
@@ -118,6 +123,12 @@ final class FileEditorModel: ObservableObject {
     func confirmClose() -> Bool { dirty.isEmpty || Self.confirmDiscard(dirty.sorted()) }
 
     func saveActive() { call("saveActive", []) }
+
+    /// Switches the active file between its real text and a formatted, read-only view of it.
+    func toggleFormatted() {
+        guard let path = active else { return }
+        call(formatted.contains(path) ? "original" : "beautify", [path])
+    }
 
     func refreshOpenFiles() {
         for path in openFiles where !dirty.contains(path) {
@@ -148,6 +159,14 @@ final class FileEditorModel: ObservableObject {
         case "dirty":
             guard let path = body["path"] as? String else { return }
             if body["dirty"] as? Bool == true { dirty.insert(path) } else { dirty.remove(path) }
+        case "minified":
+            guard let path = body["path"] as? String else { return }
+            if body["value"] as? Bool == true { minified.insert(path) } else { minified.remove(path) }
+        case "pretty":
+            guard let path = body["path"] as? String else { return }
+            if body["on"] as? Bool == true { formatted.insert(path) } else { formatted.remove(path) }
+        case "prettyError":
+            error = body["message"] as? String
         case "language":
             if let path = body["path"] as? String, let language = body["language"] as? String { languages[path] = language }
         case "save":
@@ -269,9 +288,22 @@ struct FileEditorView: View {
                 }
             }
             Spacer(minLength: 0)
+            if let path = model.active {
+                let showing = model.formatted.contains(path)
+                if showing {
+                    Button("Original code") { model.toggleFormatted() }.buttonStyle(SecondaryButtonStyle())
+                        .help("Go back to the real text of the file")
+                } else if model.minified.contains(path) {
+                    Button("Beautify") { model.toggleFormatted() }.buttonStyle(PrimaryButtonStyle(compact: true))
+                        .help("This file looks minified. Show it formatted (read-only, the file is not changed).")
+                } else {
+                    Button("Beautify") { model.toggleFormatted() }.buttonStyle(SecondaryButtonStyle())
+                        .help("Show the file formatted (read-only, the file is not changed)")
+                }
+            }
             Button("Save") { model.saveActive() }
                 .buttonStyle(PrimaryButtonStyle(compact: true))
-                .disabled(model.active.map { !model.dirty.contains($0) } ?? true)
+                .disabled(model.active.map { !model.dirty.contains($0) || model.formatted.contains($0) } ?? true)
                 .help("Save the file · ⌘S")
         }
         .padding(.horizontal, 8).frame(height: 40)
@@ -301,6 +333,7 @@ struct FileEditorView: View {
         HStack(spacing: 10) {
             if let path = model.active {
                 Text(path).lineLimit(1).truncationMode(.middle)
+                if model.formatted.contains(path) { Text("· Formatted view, read-only").foregroundStyle(.orange) }
                 Spacer(minLength: 8)
                 if let language = model.languages[path] { Text(language.capitalized) }
             } else {
