@@ -17,6 +17,8 @@ struct ChatMiniAppArtifact: Decodable {
     /// What the chat can do with the app; omitted on updates keeps the current ones.
     let tools: [AppToolSpec]?
     let skills: [AppSkillSpec]?
+    /// Sites the app's web surface may open (needs the webSurface permission).
+    let webHosts: [String]?
 
     static let marker = "```orc-miniapp"
 
@@ -47,6 +49,9 @@ struct ChatMiniAppArtifact: Decodable {
         }
         for tool in artifact.tools ?? [] where tool.name.range(of: "^[A-Za-z][A-Za-z0-9_]{0,63}$", options: .regularExpression) == nil {
             throw ArtifactError.invalid("Invalid tool name: " + tool.name)
+        }
+        for host in artifact.webHosts ?? [] where !WebSurfaceService.isValidHost(host.lowercased()) {
+            throw ArtifactError.invalid("Invalid web host (use a bare host like music.youtube.com): " + host)
         }
         for path in (artifact.files ?? [:]).keys where !isSafeRelativePath(path) || ["manifest.json", "index.html"].contains(path) {
             throw ArtifactError.invalid("Invalid app file path: " + path)

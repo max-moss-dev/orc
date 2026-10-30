@@ -57,3 +57,21 @@ import Testing
         #expect(ChatToolCall.instructions(for: [app(tools: [])], scoped: false).isEmpty)
     }
 }
+
+@Suite struct WebSurfaceTests {
+    @Test func onlyBareHostsAreValid() {
+        #expect(WebSurfaceService.isValidHost("music.youtube.com"))
+        #expect(WebSurfaceService.isValidHost("accounts.google.com"))
+        #expect(!WebSurfaceService.isValidHost("https://music.youtube.com"))
+        #expect(!WebSurfaceService.isValidHost("music.youtube.com/watch"))
+        #expect(!WebSurfaceService.isValidHost("localhost"))
+        #expect(!WebSurfaceService.isValidHost("evil.com:8080"))
+    }
+
+    @Test func manifestKeepsWebHostsAndPermission() throws {
+        let manifest = RuntimeWebAppManifest(id: "m", name: "M", permissions: [.webSurface], webHosts: ["music.youtube.com"])
+        let decoded = try JSONDecoder().decode(RuntimeWebAppManifest.self, from: JSONEncoder().encode(manifest))
+        #expect(decoded.webHosts == ["music.youtube.com"])
+        #expect(decoded.permissions == [.webSurface])
+    }
+}

@@ -39,6 +39,17 @@ enum RuntimeBridgeDispatcher {
                 throw BridgeError(code: "unknown_method", message: "Unknown backend method")
             }
         }
+        if method.hasPrefix("web"), ["webOpen", "webEval", "webShow", "webHide", "webStatus", "webClose"].contains(method) {
+            let web = WebSurfaceService.shared
+            switch method {
+            case "webOpen": return try web.open(app: miniApp, params: params)
+            case "webEval": return try await web.evaluate(app: miniApp, params: params)
+            case "webShow": return try web.setVisible(true, app: miniApp, params: params)
+            case "webHide": return try web.setVisible(false, app: miniApp, params: params)
+            case "webStatus": return try web.status(app: miniApp, params: params)
+            default: return try web.close(app: miniApp, params: params)
+            }
+        }
         if method == "performActiveAppAction", ["quit", "pause"].contains(params["action"] as? String ?? "") {
             guard miniApp.runtimeWebManifest?.permissions.contains(.activeAppsControl) == true,
                   let pid = params["pid"] as? Int,

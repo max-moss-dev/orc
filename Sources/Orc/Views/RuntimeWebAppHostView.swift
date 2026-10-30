@@ -221,6 +221,20 @@ private struct RuntimeWebView: NSViewRepresentable {
                     reloadApps() {
                         return this.invoke('reloadApps', {});
                     },
+                    web: {
+                        listeners: {},
+                        open(options) { return window.orc.invoke('webOpen', options || {}); },
+                        async eval(id, script, args) { return (await window.orc.invoke('webEval', { id, script, args: args || {} })).result; },
+                        show(id) { return window.orc.invoke('webShow', { id }); },
+                        hide(id) { return window.orc.invoke('webHide', { id }); },
+                        status(id) { return window.orc.invoke('webStatus', { id }); },
+                        close(id) { return window.orc.invoke('webClose', { id }); },
+                        on(id, callback) {
+                            (this.listeners[id] = this.listeners[id] || new Set()).add(callback);
+                            return () => this.listeners[id].delete(callback);
+                        },
+                        _emit(message) { for (const callback of this.listeners[message.id] || []) { try { callback(message.data); } catch (e) { console.error(e); } } }
+                    },
                     tools: {
                         handlers: {},
                         register(name, handler) { this.handlers[name] = handler; },

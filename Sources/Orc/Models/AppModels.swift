@@ -48,6 +48,8 @@ enum RuntimeWebAppPermission: String, Codable, Equatable, CaseIterable, Sendable
     case terminal
     case workers
     case reloadApps
+    /// Open and drive pages of the sites listed in the manifest's `webHosts` (see WebSurfaceService).
+    case webSurface
 }
 
 /// Where a web mini app can run. Orc on the Mac is always a target; the others
@@ -70,7 +72,7 @@ enum DeliveryTarget: String, Codable, Equatable, CaseIterable, Sendable {
             return .native
         case .tasks, .workers, .activeAppsRead, .storageRead, .containerTools, .reloadApps:
             return .relayed
-        case .activeAppsControl, .openApp, .revealPath, .terminal:
+        case .activeAppsControl, .openApp, .revealPath, .terminal, .webSurface:
             return .unavailable
         }
     }
@@ -158,6 +160,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
     /// What the chat can do with this app (tools) and how (skills).
     var tools: [AppToolSpec]?
     var skills: [AppSkillSpec]?
+    /// Sites a web surface may open, such as `music.youtube.com`. Subdomains are included.
+    var webHosts: [String]?
 
     init(
         schemaVersion: Int = 1,
@@ -177,7 +181,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         install: [String]? = nil,
         feedback: String? = nil,
         tools: [AppToolSpec]? = nil,
-        skills: [AppSkillSpec]? = nil
+        skills: [AppSkillSpec]? = nil,
+        webHosts: [String]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -197,6 +202,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         self.feedback = feedback
         self.tools = tools
         self.skills = skills
+        self.webHosts = webHosts
     }
 
     enum CodingKeys: String, CodingKey {
@@ -218,6 +224,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         case feedback
         case tools
         case skills
+        case webHosts
     }
 
     init(from decoder: Decoder) throws {
@@ -230,6 +237,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         feedback = try container.decodeIfPresent(String.self, forKey: .feedback)
         tools = try container.decodeIfPresent([AppToolSpec].self, forKey: .tools)
         skills = try container.decodeIfPresent([AppSkillSpec].self, forKey: .skills)
+        webHosts = try container.decodeIfPresent([String].self, forKey: .webHosts)
         id = try container.decode(String.self, forKey: .id)
         kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "runtimeWeb"
         name = try container.decode(String.self, forKey: .name)

@@ -11,6 +11,8 @@ enum AppToolRunner {
         webViews[appID] = Weak(webView)
     }
 
+    static func webView(for appID: UUID) -> WKWebView? { webViews[appID]?.webView }
+
     /// The tool's result as text, or a readable error. Opens the app first when its page is not running.
     static func run(tool: String, arguments: String, in app: MiniAppDefinition, timeout: TimeInterval = 30) async -> (ok: Bool, text: String) {
         if webViews[app.id]?.webView == nil {

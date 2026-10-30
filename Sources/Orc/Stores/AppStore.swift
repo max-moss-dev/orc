@@ -118,6 +118,7 @@ final class AppStore: ObservableObject {
     func deleteMiniApp(_ app: MiniAppDefinition) {
         guard app.kind != "chat", app.source != .builtIn else { return }
         if let runtimeID = app.runtimeID { MiniAppBackendService.shared.stop(runtimeID: runtimeID) }
+        WebSurfaceService.shared.closeAll(appID: app.id)
         var targets = [backendDataDirectory(for: app)]
         if let path = app.runtimeFolderPath { targets.append(URL(fileURLWithPath: path, isDirectory: true)) }
         AppTrash.shared.move(name: app.name, icon: app.icon, runtimeID: app.runtimeID, paths: targets)
@@ -191,7 +192,7 @@ final class AppStore: ObservableObject {
         }
         let existing = Set(target?.runtimeWebManifest?.permissions ?? [])
         let requested = Set(artifact.permissions ?? [])
-        let supported: Set<RuntimeWebAppPermission> = [.clipboard, .activeAppsRead, .activeAppsControl, .storageRead, .containerTools, .openURL]
+        let supported: Set<RuntimeWebAppPermission> = [.clipboard, .activeAppsRead, .activeAppsControl, .storageRead, .containerTools, .openURL, .webSurface]
         guard requested.subtracting(existing).isSubset(of: supported) else {
             throw ChatMiniAppArtifact.ArtifactError.invalid("The app requested an unsupported new native capability.")
         }
@@ -201,7 +202,8 @@ final class AppStore: ObservableObject {
             projectPath: target?.projectPath ?? "", permissions: permissions,
             backend: artifact.backend ?? target?.runtimeWebManifest?.backend,
             targets: DeliveryTarget.normalized(artifact.targets ?? target?.runtimeWebManifest?.targets.map(\.rawValue)),
-            tools: artifact.tools ?? target?.runtimeWebManifest?.tools, skills: artifact.skills ?? target?.runtimeWebManifest?.skills)
+            tools: artifact.tools ?? target?.runtimeWebManifest?.tools, skills: artifact.skills ?? target?.runtimeWebManifest?.skills,
+            webHosts: artifact.webHosts?.map { $0.lowercased() } ?? target?.runtimeWebManifest?.webHosts)
         let manager = FileManager.default
         try manager.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
         let staging = folder.deletingLastPathComponent().appendingPathComponent(".staging-" + UUID().uuidString, isDirectory: true)
