@@ -55,6 +55,7 @@ final class AppStore: ObservableObject {
     private var runtimeMiniAppsWatcher: DispatchSourceFileSystemObject?
     private var runtimeMiniAppsWatcherDescriptor: Int32 = -1
     private var runtimeMiniAppsReloadWorkItem: DispatchWorkItem?
+    private var runtimeMiniAppsPoll: Timer?
 
     var runtimeMiniAppsPath: String {
         appsRootURL.path
@@ -216,6 +217,11 @@ final class AppStore: ObservableObject {
             let url = staging.appendingPathComponent(path)
             try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try content.write(to: url, atomically: true, encoding: .utf8)
+        }
+        if MiniAppUILibrary.isReferenced(html: artifact.html, files: artifact.files ?? [:]) {
+            let library = staging.appendingPathComponent(MiniAppUILibrary.path)
+            try manager.createDirectory(at: library.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try MiniAppUILibrary.source.write(to: library, atomically: true, encoding: .utf8)
         }
         if let backend = manifest.backend,
            !manager.fileExists(atPath: staging.appendingPathComponent(backend.entry).path) {
@@ -1607,9 +1613,28 @@ final class AppStore: ObservableObject {
 
         runtimeMiniAppsWatcher = source
         source.resume()
+        startRuntimeFilesPoll()
+    }
+
+    /// The directory watcher above only sees apps being added or removed, not a file changing inside an app (a pull, an
+    /// external editor, a restore), so the app folders are also compared by their version token every couple of seconds.
+    private func startRuntimeFilesPoll() {
+        runtimeMiniAppsPoll?.invalidate()
+        runtimeMiniAppsPoll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let known = self.runtimeWebApps.compactMap { app in app.runtimeFolderPath.map { ($0, app.runtimeVersionToken ?? "") } }
+                let changed = await Task.detached(priority: .utility) {
+                    known.contains { Self.folderVersionToken(at: URL(fileURLWithPath: $0.0, isDirectory: true)) != $0.1 }
+                }.value
+                if changed { self.reloadRuntimeMiniApps(announceInChat: false) }
+            }
+        }
     }
 
     private func stopRuntimeMiniAppsWatcher() {
+        runtimeMiniAppsPoll?.invalidate()
+        runtimeMiniAppsPoll = nil
         runtimeMiniAppsReloadWorkItem?.cancel()
         runtimeMiniAppsReloadWorkItem = nil
         runtimeMiniAppsWatcher?.cancel()
@@ -1842,30 +1867,29 @@ final class AppStore: ObservableObject {
     }
 
     private func runtimeFolderVersionToken(at folderURL: URL) -> String {
+        Self.folderVersionToken(at: folderURL)
+    }
+
+    /// Changes whenever a visible file of the app is added, removed, resized or modified (to the sub-second), so a change is never missed
+    /// because it landed in the same second as the last one or removed a file.
+    nonisolated static func folderVersionToken(at folderURL: URL) -> String {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isDirectoryKey]
         guard let enumerator = FileManager.default.enumerator(
-            at: folderURL,
-            includingPropertiesForKeys: [URLResourceKey.contentModificationDateKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) else {
-            return UUID().uuidString
-        }
-
-        var latestDate = Date.distantPast
+            at: folderURL, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return UUID().uuidString }
+        var latest = Date.distantPast
+        var count = 0
+        var bytes = 0
         for case let fileURL as URL in enumerator {
-                if let values = try? fileURL.resourceValues(forKeys: [URLResourceKey.contentModificationDateKey]),
-                    let modified = values.contentModificationDate,
-               modified > latestDate {
-                latestDate = modified
-            }
+            guard let values = try? fileURL.resourceValues(forKeys: Set(keys)) else { continue }
+            count += 1
+            bytes += values.fileSize ?? 0
+            if let modified = values.contentModificationDate, modified > latest { latest = modified }
         }
-
-          if let values = try? folderURL.resourceValues(forKeys: [URLResourceKey.contentModificationDateKey]),
-              let rootModified = values.contentModificationDate,
-           rootModified > latestDate {
-            latestDate = rootModified
+        if let modified = (try? folderURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate, modified > latest {
+            latest = modified
         }
-
-        return latestDate == .distantPast ? UUID().uuidString : ISO8601DateFormatter().string(from: latestDate)
+        return latest == .distantPast ? UUID().uuidString : "\(latest.timeIntervalSince1970)-\(count)-\(bytes)"
     }
 
     private func taskTitle(from input: String) -> String {

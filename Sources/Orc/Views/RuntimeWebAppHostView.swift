@@ -114,6 +114,9 @@ private struct RuntimeWebView: NSViewRepresentable {
     }
 
     private func load(entryURL: URL, folderURL: URL, into webView: WKWebView) {
+        // The page's own scripts and styles are separate files; drop WebKit's cached copies so a changed one is read again.
+        // Local storage and cookies stay.
+        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast) {}
         guard miniApp.runtimeWebManifest?.backend?.servesUI == true else {
             webView.loadFileURL(entryURL, allowingReadAccessTo: folderURL)
             return

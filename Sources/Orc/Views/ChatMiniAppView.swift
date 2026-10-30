@@ -207,7 +207,8 @@ struct ChatMiniAppView: View {
         GeometryReader { viewport in
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 32) {
+                // Not lazy: rows grow while a reply streams, and a LazyVStack leaves rows blank until they are scrolled again.
+                VStack(alignment: .leading, spacing: 32) {
                     if chat.current?.messages.isEmpty != false {
                         VStack(spacing: 12) {
                             Text(miniApp.map { "Chat about \($0.name)" } ?? "What can we work on?")
