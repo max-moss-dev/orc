@@ -64,9 +64,18 @@ struct AppVersionControlView: View {
                 OrcLoader(size: 14)
             }
             Button { advanced.toggle(); confirmDelete = nil } label: {
-                Image(systemName: "slider.horizontal.3").foregroundStyle(advanced ? Color.primary : Color.secondary)
+                HStack(spacing: 5) {
+                    Image(systemName: "wrench.and.screwdriver").font(.system(size: 11))
+                    Text("Advanced").font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(advanced ? Color.primary : Color.secondary)
+                .padding(.horizontal, 9).frame(height: 26)
+                // On: a clear plate with an edge. Off: bare text that lights up on hover.
+                .background(Color.primary.opacity(advanced ? 0.16 : 0), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(advanced ? 0.25 : 0), lineWidth: 0.5))
             }
-            .help(advanced ? "Hide advanced options" : "Advanced: delete versions")
+            .buttonStyle(ChromeButtonStyle())
+            .help(advanced ? "Advanced options are on: versions can be deleted. Click to hide." : "Advanced options: delete versions")
             Button(action: onClose) { Image(systemName: "xmark") }.help("Close")
         }
         .buttonStyle(ChromeButtonStyle()).foregroundStyle(.secondary)
