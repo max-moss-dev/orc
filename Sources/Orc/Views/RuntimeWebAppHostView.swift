@@ -5,6 +5,8 @@ import WebKit
 struct RuntimeWebAppHostView: View {
     @ObservedObject var store: AppStore
     var miniApp: MiniAppDefinition
+    /// False for a background tab: its page keeps running but does not track the mouse (see `OrcWebView.tracksMouse`).
+    var isActive = true
 
     private var folderURL: URL? {
         guard let path = miniApp.runtimeFolderPath, !path.isEmpty else { return nil }
@@ -29,7 +31,8 @@ struct RuntimeWebAppHostView: View {
                 folderURL: folderURL,
                 entryURL: entryURL,
                 versionToken: miniApp.runtimeVersionToken ?? "",
-                reloadCount: store.reloadCounts[miniApp.id] ?? 0
+                reloadCount: store.reloadCounts[miniApp.id] ?? 0,
+                isActive: isActive
             )
         } else {
             CompatEmptyState(
@@ -50,6 +53,7 @@ private struct RuntimeWebView: NSViewRepresentable {
     var versionToken: String
     /// Changes when the page should be loaded again.
     var reloadCount: Int
+    var isActive = true
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -82,6 +86,7 @@ private struct RuntimeWebView: NSViewRepresentable {
         ))
 
         let webView = OrcWebView(frame: .zero, configuration: configuration)
+        webView.tracksMouse = isActive
         pointerHandler.webView = webView
         AppToolRunner.register(webView, for: miniApp.id)
         webView.uiDelegate = context.coordinator
@@ -93,6 +98,7 @@ private struct RuntimeWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
+        (webView as? OrcWebView)?.tracksMouse = isActive
         let coordinator = context.coordinator
         coordinator.store = store
         coordinator.miniApp = miniApp

@@ -116,6 +116,41 @@ final class WebPointerMessageHandler: NSObject, WKScriptMessageHandler {
 }
 
 final class OrcWebView: WKWebView {
+    /// Pages of background tabs sit in the same spot as the visible one, only transparent. If they kept their mouse
+    /// tracking, each would set its own pointer (often the arrow) as the mouse rests, and the pointer would blink
+    /// between the visible page's cursor and theirs. A background page gives up its tracking areas until it is shown.
+    var tracksMouse = true {
+        didSet {
+            guard oldValue != tracksMouse else { return }
+            if tracksMouse {
+                let areas = parkedAreas
+                parkedAreas = []
+                areas.forEach { super.addTrackingArea($0) }
+            } else {
+                parkedAreas.append(contentsOf: trackingAreas)
+                trackingAreas.forEach { super.removeTrackingArea($0) }
+            }
+        }
+    }
+    private var parkedAreas: [NSTrackingArea] = []
+
+    override func addTrackingArea(_ trackingArea: NSTrackingArea) {
+        if tracksMouse { super.addTrackingArea(trackingArea) } else { parkedAreas.append(trackingArea) }
+    }
+
+    override func removeTrackingArea(_ trackingArea: NSTrackingArea) {
+        parkedAreas.removeAll { $0 === trackingArea }
+        super.removeTrackingArea(trackingArea)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if tracksMouse { super.mouseMoved(with: event) }
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if tracksMouse { super.cursorUpdate(with: event) }
+    }
+
     // The browser's own context menu (Reload, Inspect Element) is dropped. The page still gets its `contextmenu`
     // event, so an app can offer its own right-click actions; Inspect Element is in Orc's options menu.
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {

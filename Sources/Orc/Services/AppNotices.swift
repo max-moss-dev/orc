@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-/// One notice: a toast inside Orc, and a system notification when Orc is in the background.
+/// One notice: a macOS notification, or a toast inside Orc when macOS will not show Orc's banners.
 struct OrcNotice: Identifiable, Equatable {
     let id = UUID()
     var title: String
@@ -30,8 +30,9 @@ final class AppNotices: ObservableObject {
 
     private var sent: [String: [Date]] = [:]
     private let sendSystem: (OrcNotice) -> Void
-    /// Whether Orc is in the foreground (a toast is enough); injectable for tests.
-    var isForeground: () -> Bool = { NSApp.isActive && NSApp.keyWindow != nil }
+    /// Whether a macOS notification can be shown (allowed in Orc's settings and in System Settings); injectable for tests.
+    var systemAvailable: () -> Bool = { AppStore.shared.settings.notificationsEnabled && NotificationService.shared.canShowBanners }
+    var log: (String) -> Void = { LogStore.shared.record(.info, source: "host", $0) }
 
     init(sendSystem: @escaping (OrcNotice) -> Void) { self.sendSystem = sendSystem }
 
@@ -48,10 +49,14 @@ final class AppNotices: ObservableObject {
             sent[key] = recent + [now]
         }
         let notice = OrcNotice(title: title.isEmpty ? (appName ?? "Orc") : title, body: body, appID: appID, appName: appName)
+        log("Notification\(appName.map { " from \($0)" } ?? ""): \(notice.title)\(body.isEmpty ? "" : " – \(body)")")
+        // macOS shows it as a banner even while Orc is in front; the toast is only the fallback.
+        if systemAvailable() {
+            sendSystem(notice)
+            return true
+        }
         notices.append(notice)
         if notices.count > Self.visibleLimit { notices.removeFirst(notices.count - Self.visibleLimit) }
-        LogStore.shared.record(.info, source: fromApp ? "tool" : "host", app: nil, "Notification\(appName.map { " from \($0)" } ?? ""): \(notice.title)\(body.isEmpty ? "" : " – \(body)")")
-        if !isForeground() { sendSystem(notice) }
         let id = notice.id
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.toastLifetime) { [weak self] in self?.dismiss(id) }
         return true

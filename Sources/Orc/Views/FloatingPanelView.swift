@@ -153,7 +153,7 @@ struct FloatingPanelView: View {
                                 }
                             }
                             ForEach(openedApps, id: \.tab.id) { entry in
-                                MiniAppContent(store: store, miniApp: entry.app, tabID: entry.tab.id)
+                                MiniAppContent(store: store, miniApp: entry.app, tabID: entry.tab.id, isActive: selectedID == entry.tab.id)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     .opacity(selectedID == entry.tab.id ? 1 : 0)
                                     .allowsHitTesting(selectedID == entry.tab.id)
@@ -1018,12 +1018,14 @@ private struct MiniAppContent: View {
     @ObservedObject var store: AppStore
     var miniApp: MiniAppDefinition
     var tabID: UUID
+    /// The selected tab; background tabs stay alive but must not take the mouse.
+    var isActive = true
     @State private var promptInput = ""
     var body: some View { appContent(miniApp) }
     @ViewBuilder
     private func appContent(_ miniApp: MiniAppDefinition) -> some View {
         if miniApp.runtimeWebManifest != nil {
-            RuntimeWebAppHostView(store: store, miniApp: miniApp)
+            RuntimeWebAppHostView(store: store, miniApp: miniApp, isActive: isActive)
         } else {
         switch miniApp.kind {
         case "chat":

@@ -26,6 +26,7 @@ struct OrcApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppLog.install()
+        CursorWatch.install()
         NSApp.setActivationPolicy(.regular)
         if let iconURL = Bundle.main.url(forResource: "Orc", withExtension: "icns"),
            let icon = NSImage(contentsOf: iconURL) {
