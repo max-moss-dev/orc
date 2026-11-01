@@ -345,5 +345,9 @@ struct ClaudeSandboxTests {
         #expect(WorkerKind.contextWindow(engine: .codex, model: "big", codexCache: cache) == 500_000)
         #expect(WorkerKind.contextWindow(engine: .codex, model: "unknown", codexCache: cache) == 258_000)
         #expect(WorkerKind.contextWindow(engine: .antigravity, model: nil) == 1_000_000)
+        let defaults = UserDefaults(suiteName: "orc-test-\(UUID().uuidString)")!
+        #expect(WorkerKind.contextWindow(engine: .claude, model: "sonnet", defaults: defaults) == 1_000_000)
+        defaults.set(["sonnet": "4.6"], forKey: WorkerKind.claudeVersionsKey)
+        #expect(WorkerKind.contextWindow(engine: .claude, model: "sonnet", defaults: defaults) == 200_000)
     }
 }

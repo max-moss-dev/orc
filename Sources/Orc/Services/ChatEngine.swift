@@ -199,9 +199,9 @@ extension WorkerKind {
     }
 
     /// The context window a reply is measured against when the CLI did not report one: Codex's own figure for the model (the
-    /// window times the share it really fills), Claude's 200k for replies from before Orc read the reported window, and 1M for
-    /// Antigravity, whose CLI does not say (its Gemini and Claude 5.5 models have 1M windows).
-    static func contextWindow(engine: WorkerKind, model: String?, codexCache: Data? = codexModelsCache) -> Int {
+    /// window times the share it really fills), for Claude 1M on the 5.x models (the CLI's own table gives them native 1M windows)
+    /// and 200k on older ones, and 1M for Antigravity, whose CLI does not say (its Gemini and Claude 5.5 models have 1M windows).
+    static func contextWindow(engine: WorkerKind, model: String?, codexCache: Data? = codexModelsCache, defaults: UserDefaults = .standard) -> Int {
         switch engine {
         case .codex:
             guard let cache = codexCache, let root = try? JSONSerialization.jsonObject(with: cache) as? [String: Any],
@@ -210,7 +210,11 @@ extension WorkerKind {
                   let window = entry["context_window"] as? Int, window > 0 else { return 258_000 }
             let percent = entry["effective_context_window_percent"] as? Int ?? 100
             return window * percent / 100
-        case .claude: return 200_000
+        case .claude:
+            let alias = (model ?? "").lowercased()
+            let seen = defaults.dictionary(forKey: claudeVersionsKey) as? [String: String] ?? [:]
+            let version = seen[alias] ?? claudeFallbackVersions[alias] ?? ""
+            return (Int(version.split(separator: ".").first ?? "") ?? 0) >= 5 ? 1_000_000 : 200_000
         case .antigravity: return 1_000_000
         }
     }

@@ -368,7 +368,6 @@ struct ChatMiniAppView: View {
             HStack(spacing: 5) {
                 if problem != nil { Circle().fill(Color.orange).frame(width: 7, height: 7) }
                 Text(chat.engine.chatName).font(.system(size: 12))
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
             }
             .foregroundStyle(.secondary)
             .padding(.horizontal, 6).frame(minHeight: 32)
