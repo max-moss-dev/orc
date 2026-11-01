@@ -25,12 +25,22 @@ struct ChatMiniAppArtifact: Decodable {
     static func extract(from response: String) throws -> (artifact: Self, visibleText: String)? {
         guard let start = response.range(of: marker) else { return nil }
         let remaining = response[start.upperBound...]
-        guard let end = remaining.range(of: "```") else {
+        // The JSON ends where its top-level object closes, not at the next fence: app code often contains ``` itself
+        // (markdown editors, code blocks), which would cut the JSON in the middle of a string.
+        guard let object = jsonObjectRange(in: remaining) else {
             throw ArtifactError.invalid("The app response was incomplete. Ask Chat to try again.")
         }
-        let json = remaining[..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        let json = remaining[object]
         guard json.utf8.count <= 2_000_000 else { throw ArtifactError.invalid("The generated app is too large.") }
-        let artifact = try JSONDecoder().decode(Self.self, from: Data(json.utf8))
+        let afterJSON = remaining[object.upperBound...]
+        let fence = afterJSON.range(of: "```")
+        let end = fence.map { $0.upperBound } ?? afterJSON.endIndex
+        let artifact: Self
+        do {
+            artifact = try JSONDecoder().decode(Self.self, from: Data(json.utf8))
+        } catch {
+            throw ArtifactError.invalid("The app JSON could not be read: " + describe(error))
+        }
         guard !artifact.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               artifact.name.count <= 80, !artifact.html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ArtifactError.invalid("The generated app needs a name and HTML content.")
@@ -56,8 +66,50 @@ struct ChatMiniAppArtifact: Decodable {
         for path in (artifact.files ?? [:]).keys where !isSafeRelativePath(path) || ["manifest.json", "index.html"].contains(path) {
             throw ArtifactError.invalid("Invalid app file path: " + path)
         }
-        let visible = String(response[..<start.lowerBound]) + String(remaining[end.upperBound...])
+        let visible = String(response[..<start.lowerBound]) + String(remaining[end...])
         return (artifact, visible.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// The range of the first complete JSON object in `text`, skipping braces inside strings. Nil when it never closes.
+    static func jsonObjectRange(in text: Substring) -> Range<Substring.Index>? {
+        guard let open = text.firstIndex(of: "{") else { return nil }
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var index = open
+        while index < text.endIndex {
+            let char = text[index]
+            if inString {
+                if escaped { escaped = false }
+                else if char == "\\" { escaped = true }
+                else if char == "\"" { inString = false }
+            } else if char == "\"" {
+                inString = true
+            } else if char == "{" {
+                depth += 1
+            } else if char == "}" {
+                depth -= 1
+                if depth == 0 { return open..<text.index(after: index) }
+            }
+            index = text.index(after: index)
+        }
+        return nil
+    }
+
+    /// A short, readable reason for a decoding failure: what is wrong and where.
+    private static func describe(_ error: Error) -> String {
+        guard let error = error as? DecodingError else { return error.localizedDescription }
+        func path(_ keys: [CodingKey]) -> String {
+            keys.isEmpty ? "top level" : keys.map { $0.intValue.map { "[\($0)]" } ?? $0.stringValue }.joined(separator: ".")
+        }
+        switch error {
+        case .keyNotFound(let key, let context): return "missing \(key.stringValue) at \(path(context.codingPath))"
+        case .typeMismatch(_, let context), .valueNotFound(_, let context): return "\(context.debugDescription) at \(path(context.codingPath))"
+        case .dataCorrupted(let context):
+            let underlying = (context.underlyingError as NSError?)?.userInfo[NSDebugDescriptionErrorKey] as? String
+            return underlying ?? context.debugDescription
+        @unknown default: return error.localizedDescription
+        }
     }
 
     static func isSafeRelativePath(_ path: String) -> Bool {

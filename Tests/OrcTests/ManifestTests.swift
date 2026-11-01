@@ -41,6 +41,32 @@ import Testing
         #expect(!ChatMiniAppArtifact.isSafeRelativePath(".git/config"))
         #expect(!ChatMiniAppArtifact.isSafeRelativePath(""))
     }
+
+    @Test func artifactWithFenceInsideCodeIsRead() throws {
+        let html = #"<script>const fence = \"```\"; if (line.startsWith('```')) code()</script>"#
+        let reply = "Added code blocks.\n\n```orc-miniapp\n{\"name\":\"Notes\",\"html\":\"\(html)\",\"details\":\"{ not a brace }\"}\n```\n\nDone."
+        let result = try #require(try ChatMiniAppArtifact.extract(from: reply))
+        #expect(result.artifact.name == "Notes")
+        #expect(result.artifact.html.contains("startsWith('```')"))
+        #expect(result.visibleText.hasPrefix("Added code blocks."))
+        #expect(result.visibleText.hasSuffix("Done."))
+        #expect(!result.visibleText.contains("```"))
+    }
+
+    @Test func incompleteArtifactIsReported() {
+        #expect(throws: ChatMiniAppArtifact.ArtifactError.self) {
+            try ChatMiniAppArtifact.extract(from: "```orc-miniapp\n{\"name\":\"A\",\"html\":\"<p>")
+        }
+    }
+
+    @Test func badArtifactSaysWhatIsWrong() {
+        do {
+            _ = try ChatMiniAppArtifact.extract(from: "```orc-miniapp\n{\"html\":\"<p>hi</p>\"}\n```")
+            Issue.record("expected an error")
+        } catch {
+            #expect(error.localizedDescription.contains("missing name"))
+        }
+    }
 }
 
 @Suite struct WorkerKindTests {

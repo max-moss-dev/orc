@@ -351,7 +351,11 @@ struct FloatingPanelView: View {
         .onDrop(of: [.text], delegate: TabReorderDelegate(target: entry.tab, tabs: $openedTabs, dragging: $draggingTab, onMoved: {}))
         .onRightClick { point in
             // Only what belongs to the tab; the app's own actions are in the options menu.
-            let items = [OptionsItem(title: entry.tab.pinned ? "Unpin Tab" : "Pin Tab", icon: entry.tab.pinned ? "pin.slash" : "pin") { togglePin(entry.tab.id) }]
+            var items: [OptionsItem] = []
+            if entry.app.kind != "chat" {
+                items.append(OptionsItem(title: "Reload", icon: "arrow.clockwise") { store.reloadPage(of: entry.app) })
+            }
+            items.append(OptionsItem(title: entry.tab.pinned ? "Unpin Tab" : "Pin Tab", icon: entry.tab.pinned ? "pin.slash" : "pin") { togglePin(entry.tab.id) })
             contextMenu = ContextMenuRequest(location: point, items: items)
         }
         .id(entry.tab.id)

@@ -278,6 +278,14 @@ final class ChatStore: ObservableObject {
         start(text, files: files, chatID: chatID)
     }
 
+    /// Writes a reply whose app could not be installed next to the Orc log, so the generated code is not lost.
+    static func saveFailedReply(_ text: String, now: Date = Date()) -> URL? {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        let url = LogStore.shared.fileURL.deletingLastPathComponent().appendingPathComponent("failed-app-\(formatter.string(from: now)).txt")
+        return (try? text.write(to: url, atomically: true, encoding: .utf8)) == nil ? nil : url
+    }
+
     /// The end of the app code being streamed, readable: the code sits inside a JSON string, so its escapes are undone for display.
     static func readablePreview(_ raw: String, limit: Int = 4000) -> String {
         String(raw.suffix(limit))
@@ -471,8 +479,13 @@ final class ChatStore: ObservableObject {
                         self.conversations[i].messages[j].text = text.isEmpty ? "No response was returned. Please try again." : text
                     }
                 } catch {
+                    // Keep the reply: a big app takes minutes to generate, and the file lets it be fixed or retried.
+                    let saved = Self.saveFailedReply(text)
+                    AppLog.error("App install failed: \(error.localizedDescription)" + (saved.map { " (reply saved to \($0.path))" } ?? ""),
+                                 source: "chat", app: scopedApp?.logKey)
                     self.error = "Could not install miniapp: \(error.localizedDescription)"
-                    self.conversations[i].messages[j].text = "The app could not be installed. Ask me to regenerate it."
+                    self.conversations[i].messages[j].text = "The app could not be installed: \(error.localizedDescription)"
+                        + (saved.map { "\n\nThe full reply is saved in \($0.path)." } ?? "")
                 }
                 if var request = shell?.request {
                     request.folder = scopedApp?.runtimeFolderPath ?? self.directory.path
