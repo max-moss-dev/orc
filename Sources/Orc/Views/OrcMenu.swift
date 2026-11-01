@@ -107,6 +107,66 @@ struct OptionsRow: View {
     }
 }
 
+/// Where a submenu goes relative to its menu: beside it, or (when the menu has no room on either side) over its own rows.
+enum SubmenuPlacement {
+    case left, right, over
+
+    /// The side with room for `width` (plus a 6 pt gap), left first; `over` when neither side has it.
+    static func choose(roomLeft: CGFloat, roomRight: CGFloat, width: CGFloat) -> SubmenuPlacement {
+        roomLeft >= width + 6 ? .left : roomRight >= width + 6 ? .right : .over
+    }
+}
+
+/// A row that opens a submenu while the pointer is on the row or on the submenu (a short delay lets it cross the gap).
+/// Menus that open upward (the chat's model menu) line the submenu's bottom edge up with the row, so it never runs below the window.
+struct OptionsSubmenuRow<Content: View>: View {
+    let title: String
+    var trailing: String?
+    var placement: SubmenuPlacement = .left
+    var submenuWidth: CGFloat = 150
+    @ViewBuilder var content: () -> Content
+    @State private var overRow = false
+    @State private var overSubmenu = false
+    @State private var open = false
+
+    private static var rowHeight: CGFloat { 30 }
+
+    var body: some View {
+        OptionsRow(title: title, trailing: trailing, disclosure: true) { open = true }
+            .onHover { overRow = $0; update() }
+            .overlay(alignment: placement == .right ? .bottomTrailing : placement == .left ? .bottomLeading : .bottomTrailing) {
+                if open {
+                    OptionsMenuSurface(content: content)
+                        .frame(width: submenuWidth)
+                        .onHover { overSubmenu = $0; update() }
+                        .offset(offset)
+                        .transition(.opacity)
+                }
+            }
+    }
+
+    /// The menu pads its rows by 6, so beside the menu means 6 more than the row's own edge, and its bottom padding lines up too.
+    private var offset: CGSize {
+        switch placement {
+        case .left: CGSize(width: -(submenuWidth + 6), height: 6)
+        case .right: CGSize(width: submenuWidth + 6, height: 6)
+        case .over: CGSize(width: 0, height: -Self.rowHeight)
+        }
+    }
+
+    /// Opens only once the pointer has rested on the row (so sweeping across the menu does not flash it) and closes shortly
+    /// after the pointer leaves both. Whichever timer fires re-checks where the pointer is.
+    private func update() {
+        let hovering = overRow || overSubmenu
+        guard hovering != open else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (hovering ? Self.openDelay : 0.18)) {
+            if (overRow || overSubmenu) == hovering { open = hovering }
+        }
+    }
+
+    static var openDelay: Double { 0.3 }
+}
+
 /// A menu row with a trailing delete button that appears on hover, for lists the user can prune (chats).
 struct OptionsDeletableRow: View {
     let title: String

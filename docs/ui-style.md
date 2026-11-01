@@ -15,6 +15,12 @@ Code: `Sources/Orc/Views/OrcMenu.swift`.
 - `OptionsRow(title:icon:destructive:checked:action:)`: one row, 30 pt tall, SF Symbol at 13 pt in an 18 pt column,
   title 13 pt. Hover is a grey plate (text colour at 7%, 12% pressed), radius 7. `checked` adds a trailing checkmark.
   `destructive` uses `WorkspaceChrome.destructiveColor` (warm red) for icon and title; keep it last in its section.
+- `OptionsSubmenuRow(title:trailing:placement:)`: a row with a chevron that opens a submenu on hover (chat model menu: Effort).
+  It opens after the pointer rests on the row for 0.3 s (a click opens it at once), so sweeping across the menu does not flash it,
+  and stays open while the pointer is on the row or the submenu (0.18 s grace for the gap). The submenu's bottom edge lines up
+  with the row, for menus that open upward. `SubmenuPlacement.choose` puts it beside the menu: left if the window has room
+  (it may hang out of the chat sidebar over the app, so pass the room measured in window coordinates), else right; only with
+  room on neither side does it cover the rows above. The sidebar's hairline sits under its content so it never cuts through.
 - Between sections: `Divider()` with 6 pt vertical and 8 pt horizontal padding.
 - Typical widths: 200 (right-click), 220–240 (dropdowns).
 

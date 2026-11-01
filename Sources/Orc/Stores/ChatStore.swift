@@ -588,6 +588,8 @@ final class ChatStore: ObservableObject {
         runs[chatID] = nil
         runningIDs.remove(chatID)
         save()
+        // Antigravity does not report limits with a reply; ask it for them now that this one has used some.
+        if engine == .antigravity { Task { await UsageLimits.shared.refreshAntigravity(force: true) } }
         if let next = queued[chatID]?.first {
             let files = queuedFiles[chatID]?.first ?? []
             queued[chatID]?.removeFirst()

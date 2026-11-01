@@ -51,26 +51,28 @@ struct ResizableSidebar<Content: View>: View {
     private var clamped: CGFloat { CGFloat(min(max(width, Self.minWidth), max(Self.minWidth, Double(available) * 0.6))) }
 
     var body: some View {
-        content()
-            .frame(width: clamped)
+        // The hairline and the grab strip sit just outside the content, under it: a menu or popup that hangs out of the sidebar
+        // (the chat's effort submenu) then draws over them instead of under a line.
+        ZStack(alignment: .leading) {
             // A hairline in the text colour at 10%: visible on any app background without being a hard edge.
-            .overlay(alignment: .leading) { Rectangle().fill(Color.primary.opacity(hovering || dragStart != nil ? 0.25 : 0.1)).frame(width: 1) }
-            .overlay(alignment: .leading) {
-                // A wider invisible strip is the grab area.
-                Color.clear.frame(width: 9).offset(x: -4).contentShape(Rectangle())
-                    .onHover { inside in
-                        hovering = inside
-                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            Rectangle().fill(Color.primary.opacity(hovering || dragStart != nil ? 0.25 : 0.1)).frame(width: 1).offset(x: -1)
+            // A wider invisible strip is the grab area.
+            Color.clear.frame(width: 9).offset(x: -9).contentShape(Rectangle())
+                .onHover { inside in
+                    hovering = inside
+                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                }
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let start = dragStart ?? Double(clamped)
+                        dragStart = start
+                        width = min(max(start - Double(value.translation.width), Self.minWidth), max(Self.minWidth, Double(available) * 0.6))
                     }
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .onChanged { value in
-                            let start = dragStart ?? Double(clamped)
-                            dragStart = start
-                            width = min(max(start - Double(value.translation.width), Self.minWidth), max(Self.minWidth, Double(available) * 0.6))
-                        }
-                        .onEnded { _ in dragStart = nil })
-            }
-            .onDisappear { if hovering { NSCursor.pop(); hovering = false } }
+                    .onEnded { _ in dragStart = nil })
+            content().frame(width: clamped)
+        }
+        .frame(width: clamped)
+        .onDisappear { if hovering { NSCursor.pop(); hovering = false } }
     }
 }
 

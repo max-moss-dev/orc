@@ -141,7 +141,8 @@ struct ChatMiniAppView: View {
                     let button = geometry[anchor]
                     ZStack(alignment: .topLeading) {
                         Color.black.opacity(0.001).onTapGesture { modelMenuOpen = false }
-                        modelMenuPanel
+                        modelMenuPanel(placement: .choose(roomLeft: geometry.frame(in: .global).minX + button.maxX - Self.modelMenuWidth,
+                                                          roomRight: geometry.size.width - button.maxX, width: 150))
                             .padding(.trailing, max(0, geometry.size.width - button.maxX))
                             .frame(width: geometry.size.width, height: max(0, button.minY - 4), alignment: .bottomTrailing)
                             .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottomTrailing)))
@@ -168,7 +169,7 @@ struct ChatMiniAppView: View {
             }
         }
         .animation(.easeOut(duration: 0.12), value: engineMenuOpen)
-        .onAppear { focused = true; chat.reloadHistory(); Task { await limits.refreshCodex(); await health.refresh() } }
+        .onAppear { focused = true; chat.reloadHistory(); Task { await limits.refreshCodex(); await limits.refreshAntigravity(); await health.refresh() } }
         .onDisappear { dictation.stop() }
     }
 
@@ -465,11 +466,13 @@ struct ChatMiniAppView: View {
     /// A small ring with the share of the plan limit used; opens the limits panel.
     private var usageButton: some View {
         let snapshot = limits.snapshot(for: chat.engine)
-        return Button { usageOpen.toggle(); Task { await limits.refreshCodex() } } label: {
+        let shown = UsageLimits.windows(snapshot, for: chat.engine, model: chat.selectedModel).windows
+        let peak = shown.map(\.percent).max() ?? 0
+        return Button { usageOpen.toggle(); Task { await limits.refreshCodex(); await limits.refreshAntigravity() } } label: {
             ZStack {
                 Circle().stroke(Color.primary.opacity(0.18), lineWidth: 2)
-                Circle().trim(from: 0, to: CGFloat((snapshot?.peak ?? 0) / 100))
-                    .stroke(UsageBar.color(for: snapshot?.peak ?? 0), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                Circle().trim(from: 0, to: CGFloat(peak / 100))
+                    .stroke(UsageBar.color(for: peak), style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
             .frame(width: 14, height: 14)
@@ -477,23 +480,24 @@ struct ChatMiniAppView: View {
         }
         .buttonStyle(.plain).modifier(ChromeHoverSurface())
         .anchorPreference(key: UsageButtonAnchorKey.self, value: .bounds) { $0 }
-        .help(snapshot.map { "Plan limits: \(Int($0.peak.rounded()))% of the busiest window used" } ?? "Plan limits")
+        .help(snapshot == nil ? "Plan limits" : "Plan limits: \(Int(peak.rounded()))% of the busiest window used")
         .accessibilityLabel("Plan limits")
     }
 
     private var usagePanel: some View {
         let snapshot = limits.snapshot(for: chat.engine)
+        let shown = UsageLimits.windows(snapshot, for: chat.engine, model: chat.selectedModel)
         return OptionsMenuSurface {
             HStack {
-                OptionsSectionTitle(title: "\(chat.engine.chatName) · plan limits")
+                OptionsSectionTitle(title: "\(chat.engine.chatName) · " + (shown.group ?? "plan limits"))
                 Spacer()
             }
-            if let snapshot {
-                ForEach(snapshot.windows, id: \.label) { window in UsageBar(window: window) }
+            if let snapshot, !shown.windows.isEmpty {
+                ForEach(shown.windows, id: \.label) { window in UsageBar(window: window) }
                 Text("Updated \(Self.ago(snapshot.updatedAt))").font(.system(size: 11)).foregroundStyle(.tertiary)
                     .padding(.horizontal, 8).padding(.top, 2)
             } else {
-                Text(chat.engine == .codex ? "Limits appear after Codex has run once." : chat.engine == .claude ? "Limits appear after the first reply." : "\(chat.engine.chatName) does not report its limits.")
+                Text(chat.engine == .codex ? "Limits appear after Codex has run once." : chat.engine == .claude ? "Limits appear after the first reply." : "Limits load in a moment.")
                     .font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 6)
             }
         }
@@ -547,7 +551,9 @@ struct ChatMiniAppView: View {
     }
 
     /// Opens upward from the model button, inside the chat, in Orc's menu style. Number keys pick a model while it is open.
-    private var modelMenuPanel: some View {
+    private static let modelMenuWidth: CGFloat = 230
+
+    private func modelMenuPanel(placement: SubmenuPlacement) -> some View {
         OptionsMenuSurface {
             ForEach(Array(chat.models.enumerated()), id: \.element.id) { index, model in
                 OptionsRow(title: model.name, checked: model.id == chat.selectedModel,
@@ -558,15 +564,16 @@ struct ChatMiniAppView: View {
                 .keyboardShortcut(index < 9 ? KeyEquivalent(Character("\(index + 1)")) : KeyEquivalent("\u{0}"), modifiers: [])
             }
             Divider().padding(.vertical, 6).padding(.horizontal, 8)
-            OptionsSectionTitle(title: "Effort")
-            ForEach(chat.reasoningLevels, id: \.self) { effort in
-                OptionsRow(title: WorkerKind.effortName(effort), checked: effort == chat.effort) {
-                    chat.configure(effort: effort)
-                    modelMenuOpen = false
+            OptionsSubmenuRow(title: "Effort", trailing: WorkerKind.effortName(chat.effort), placement: placement) {
+                ForEach(chat.reasoningLevels, id: \.self) { effort in
+                    OptionsRow(title: WorkerKind.effortName(effort), checked: effort == chat.effort) {
+                        chat.configure(effort: effort)
+                        modelMenuOpen = false
+                    }
                 }
             }
         }
-        .frame(width: 230)
+        .frame(width: Self.modelMenuWidth)
     }
 
 

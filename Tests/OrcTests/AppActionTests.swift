@@ -18,4 +18,11 @@ import Testing
     @Test func withoutAnAppOnlyChatShows() {
         #expect(AppAction.allCases.filter { $0.isAvailable(for: nil) } == [.chat])
     }
+
+    @Test func submenuGoesWhereThereIsRoom() {
+        #expect(SubmenuPlacement.choose(roomLeft: 300, roomRight: 300, width: 150) == .left)
+        #expect(SubmenuPlacement.choose(roomLeft: 105, roomRight: 300, width: 150) == .right)
+        #expect(SubmenuPlacement.choose(roomLeft: 105, roomRight: 29, width: 150) == .over)
+        #expect(SubmenuPlacement.choose(roomLeft: 156, roomRight: 0, width: 150) == .left)
+    }
 }

@@ -350,4 +350,36 @@ struct ClaudeSandboxTests {
         defaults.set(["sonnet": "4.6"], forKey: WorkerKind.claudeVersionsKey)
         #expect(WorkerKind.contextWindow(engine: .claude, model: "sonnet", defaults: defaults) == 200_000)
     }
+
+    @Test func usageTableBecomesLimitWindows() {
+        let table = "Gemini Models\tWeekly Limit Remaining\t100%\t2026-11-08T20:02:48Z\nGemini Models\tFive Hour Limit Remaining\t99%\t2026-11-02T01:02:48Z\nClaude and GPT models\tFive Hour Limit Remaining\t98%\t2026-11-02T01:30:52Z\nGemini 4 Argon\tGemini 4 Argon Weekly Limit\t40%\t2026-11-08T20:02:37Z\nnot a row\n"
+        let windows = UsageLimits.parseAntigravity(table)
+        #expect(windows.map(\.label) == ["Gemini models · Weekly limit", "Gemini models · 5-hour limit", "Claude and GPT models · 5-hour limit", "Gemini 4 Argon · Weekly limit"])
+        #expect(windows.map(\.percent) == [0, 1, 2, 60])
+        #expect(Set(windows.map(\.label)).count == windows.count)
+        #expect(UsageLimits.parseAntigravity("Remaining credits\t0").isEmpty)
+    }
+
+    @Test func antigravityPanelShowsOnlyTheModelsLimits() {
+        let reset = Date()
+        let snapshot = UsageSnapshot(windows: [
+            UsageWindow(label: "Gemini models · Weekly limit", percent: 10, resetsAt: reset),
+            UsageWindow(label: "Gemini models · 5-hour limit", percent: 20, resetsAt: reset),
+            UsageWindow(label: "Claude and GPT models · Weekly limit", percent: 30, resetsAt: reset),
+            UsageWindow(label: "Claude and GPT models · 5-hour limit", percent: 40, resetsAt: reset),
+            UsageWindow(label: "Gemini 4 Argon · Weekly limit", percent: 50, resetsAt: reset),
+        ], updatedAt: reset)
+        let flash = UsageLimits.windows(snapshot, for: .antigravity, model: "gemini-3.8-flash")
+        #expect(flash.group == "Gemini models")
+        #expect(flash.windows.map(\.label) == ["5-hour limit", "Weekly limit"])
+        #expect(flash.windows.map(\.percent) == [20, 10])
+        let argon = UsageLimits.windows(snapshot, for: .antigravity, model: "gemini-4-argon")
+        #expect(argon.windows.map(\.label) == ["5-hour limit", "Weekly · Argon"])
+        #expect(argon.windows.map(\.percent) == [20, 50])
+        let opus = UsageLimits.windows(snapshot, for: .antigravity, model: "claude-opus-5-5")
+        #expect(opus.group == "Claude and GPT models")
+        #expect(opus.windows.map(\.percent) == [40, 30])
+        #expect(UsageLimits.windows(snapshot, for: .claude, model: "opus").windows.count == 5)
+        #expect(UsageLimits.windows(nil, for: .antigravity, model: "x").windows.isEmpty)
+    }
 }
