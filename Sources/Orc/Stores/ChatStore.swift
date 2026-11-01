@@ -462,6 +462,11 @@ final class ChatStore: ObservableObject {
                         let app = try AppStore.shared.installChatMiniApp(result.artifact, scopedApp: scopedApp)
                         self.conversations[i].messages[j].text = (result.visibleText.isEmpty ? "Installed \(app.name)." : result.visibleText) + "\n\nInstalled in Apps."
                         self.conversations[i].messages[j].createdAppID = app.id
+                        let updated = scopedApp != nil || result.artifact.targetAppID != nil
+                        let summary = result.visibleText.split(separator: "\n").first.map(String.init) ?? ""
+                        AppNotices.shared.post(title: "\(app.name) \(updated ? "updated" : "created")",
+                                               body: summary.isEmpty ? (updated ? "The chat changed the app." : "Open it from the launcher.") : summary,
+                                               appID: app.id, appName: app.name)
                     } else {
                         self.conversations[i].messages[j].text = text.isEmpty ? "No response was returned. Please try again." : text
                     }

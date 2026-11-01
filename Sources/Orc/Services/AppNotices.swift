@@ -1,0 +1,68 @@
+import AppKit
+import Foundation
+
+/// One notice: a toast inside Orc, and a system notification when Orc is in the background.
+struct OrcNotice: Identifiable, Equatable {
+    let id = UUID()
+    var title: String
+    var body: String
+    /// The app it is about; clicking the notice opens it.
+    var appID: UUID?
+    var appName: String?
+}
+
+/// The notification centre for Orc: used by apps (`window.orc.notify`) and by Orc itself (an app was created or updated).
+@MainActor
+final class AppNotices: ObservableObject {
+    static let shared = AppNotices { notice in
+        NotificationService.shared.send(title: notice.title, body: notice.body, enabled: AppStore.shared.settings.notificationsEnabled, appID: notice.appID)
+    }
+
+    static let maxTitleLength = 120
+    static let maxBodyLength = 500
+    /// What one app may send in `rateWindow`, so a buggy page cannot flood the screen.
+    static let ratePerWindow = 5
+    static let rateWindow: TimeInterval = 60
+    static let visibleLimit = 4
+    static let toastLifetime: TimeInterval = 6
+
+    @Published private(set) var notices: [OrcNotice] = []
+
+    private var sent: [String: [Date]] = [:]
+    private let sendSystem: (OrcNotice) -> Void
+    /// Whether Orc is in the foreground (a toast is enough); injectable for tests.
+    var isForeground: () -> Bool = { NSApp.isActive && NSApp.keyWindow != nil }
+
+    init(sendSystem: @escaping (OrcNotice) -> Void) { self.sendSystem = sendSystem }
+
+    /// Shows a notice. `fromApp` notices are rate limited per app; returns false when one was dropped for that.
+    @discardableResult
+    func post(title: String, body: String = "", appID: UUID? = nil, appName: String? = nil, fromApp: Bool = false, now: Date = Date()) -> Bool {
+        let title = Self.clip(title, Self.maxTitleLength)
+        let body = Self.clip(body, Self.maxBodyLength)
+        guard !title.isEmpty || !body.isEmpty else { return false }
+        if fromApp {
+            let key = appID?.uuidString ?? "unknown"
+            let recent = (sent[key] ?? []).filter { now.timeIntervalSince($0) < Self.rateWindow }
+            guard recent.count < Self.ratePerWindow else { sent[key] = recent; return false }
+            sent[key] = recent + [now]
+        }
+        let notice = OrcNotice(title: title.isEmpty ? (appName ?? "Orc") : title, body: body, appID: appID, appName: appName)
+        notices.append(notice)
+        if notices.count > Self.visibleLimit { notices.removeFirst(notices.count - Self.visibleLimit) }
+        LogStore.shared.record(.info, source: fromApp ? "tool" : "host", app: nil, "Notification\(appName.map { " from \($0)" } ?? ""): \(notice.title)\(body.isEmpty ? "" : " – \(body)")")
+        if !isForeground() { sendSystem(notice) }
+        let id = notice.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.toastLifetime) { [weak self] in self?.dismiss(id) }
+        return true
+    }
+
+    func dismiss(_ id: UUID) {
+        notices.removeAll { $0.id == id }
+    }
+
+    private static func clip(_ text: String, _ limit: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.count > limit ? String(trimmed.prefix(limit)) + "…" : trimmed
+    }
+}

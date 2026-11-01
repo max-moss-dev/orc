@@ -206,6 +206,9 @@ private struct RuntimeWebView: NSViewRepresentable {
                     openURL(params) {
                         return this.invoke('openURL', params);
                     },
+                    notify(titleOrParams, body) {
+                        return this.invoke('notify', typeof titleOrParams === 'string' ? { title: titleOrParams, body: body || '' } : titleOrParams);
+                    },
                     runTerminalCommand(params) {
                         return this.invoke('runTerminalCommand', params);
                     },

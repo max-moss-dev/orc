@@ -13,13 +13,28 @@ enum WebPointerStabilizer {
     (function () {
       if (window.__orcPointerStable) return;
       window.__orcPointerStable = true;
-      var css = ':where(button,[role="button"],[role="tab"],[role="menuitem"],summary,select,a[href],label[for],input[type="checkbox"],input[type="radio"],input[type="range"],input[type="submit"],input[type="button"],input[type="file"]){cursor:pointer}'
+      // In the orc-pointer layer: a normal declaration sits below the app's own CSS (the baseline: static text shows the
+      // arrow, never the text cursor that flips between glyphs and gaps), while an !important one beats even the app's
+      // !important rules (everything inside a clickable area shows the area's cursor).
+      var one = ':where(button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary,[data-orc-pointer-root])';
+      var css = '@layer orc-pointer{html{cursor:default}' + one + ' *{cursor:inherit!important}}'
+        + ':where([contenteditable]:not([contenteditable="false"])){cursor:text}'
+        + ':where([data-cursor="pointer"]){cursor:pointer!important}'
+        + ':where([data-cursor="text"]){cursor:text!important}'
+        + ':where([data-cursor="grab"]){cursor:grab!important}'
+        + ':where([data-cursor="grabbing"]){cursor:grabbing!important}'
+        + ':where([data-cursor="move"]){cursor:move!important}'
+        + ':where([data-cursor="not-allowed"]){cursor:not-allowed!important}'
+        + ':where([data-cursor="crosshair"]){cursor:crosshair!important}'
+        + ':where([data-cursor="ew-resize"]){cursor:ew-resize!important}'
+        + ':where([data-cursor="ns-resize"]){cursor:ns-resize!important}'
+        + ':where([data-cursor="default"]){cursor:default!important}'
+        + ':where(button,[role="button"],[role="tab"],[role="menuitem"],summary,select,a[href],label[for],input[type="checkbox"],input[type="radio"],input[type="range"],input[type="submit"],input[type="button"],input[type="file"]){cursor:pointer}'
         + ':where(button,input,select,textarea,[role="button"]):where(:disabled,[aria-disabled="true"]){cursor:default}'
         + ':where(input:not([type]),input[type="text"],input[type="search"],input[type="email"],input[type="url"],input[type="password"],input[type="number"],textarea){cursor:text}'
         + ':where(button,[role="button"],summary){-webkit-user-select:none;user-select:none}'
-        + ':where(button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary) *{cursor:inherit!important;pointer-events:none}'
-        + ':where(button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary) :is(button,a[href],input,select,textarea,summary){pointer-events:auto}'
-        + '[data-orc-pointer-root] *{cursor:inherit!important}';
+        + ':where(button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary) *{pointer-events:none}'
+        + ':where(button,[role="button"],[role="tab"],[role="menuitem"],a[href],summary) :is(button,a[href],input,select,textarea,summary){pointer-events:auto}';
       function addStyle() {
         var s = document.createElement('style');
         s.setAttribute('data-orc', 'pointer');
@@ -28,9 +43,13 @@ enum WebPointerStabilizer {
       }
       if (document.head) addStyle(); else document.addEventListener('DOMContentLoaded', addStyle, { once: true });
 
-      var lastMove = 0;
-      function moved() { lastMove = performance.now(); }
-      document.addEventListener('mousemove', moved, true);
+      var lastMove = 0, lastX = -1, lastY = -1, known = '', lastProbe = 0;
+      function probe(el) { try { return getComputedStyle(el).cursor; } catch (e) { return ''; } }
+      document.addEventListener('mousemove', function (e) {
+        var now = performance.now();
+        lastMove = now; lastX = e.clientX; lastY = e.clientY;
+        if (now - lastProbe > 100) { lastProbe = now; known = probe(e.target); }
+      }, true);
 
       // A hover effect that moves the element it is on makes mouseover/mouseout fire with no mouse movement.
       var flips = new WeakMap();
@@ -72,6 +91,9 @@ enum WebPointerStabilizer {
         pending = false;
         var now = performance.now();
         if (now - lastMove < 150 || now - lastAsk < 250 || !document.hasFocus()) return;
+        // Refresh the pointer only when the page changed what the cursor should be under the resting pointer.
+        var under = lastX >= 0 ? document.elementFromPoint(lastX, lastY) : null;
+        if (under) { var now2 = probe(under); if (now2 === known) return; known = now2; }
         lastAsk = now;
         try { window.webkit.messageHandlers.orcPointer.postMessage(1); } catch (e) {}
       }

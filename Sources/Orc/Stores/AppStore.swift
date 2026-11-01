@@ -192,7 +192,7 @@ final class AppStore: ObservableObject {
         }
         let existing = Set(target?.runtimeWebManifest?.permissions ?? [])
         let requested = Set(artifact.permissions ?? [])
-        let supported: Set<RuntimeWebAppPermission> = [.clipboard, .activeAppsRead, .activeAppsControl, .storageRead, .containerTools, .openURL, .webSurface]
+        let supported: Set<RuntimeWebAppPermission> = [.clipboard, .activeAppsRead, .activeAppsControl, .storageRead, .containerTools, .openURL, .webSurface, .notifications]
         guard requested.subtracting(existing).isSubset(of: supported) else {
             throw ChatMiniAppArtifact.ArtifactError.invalid("The app requested an unsupported new native capability.")
         }
@@ -738,6 +738,17 @@ final class AppStore: ObservableObject {
             messages.append(ChatMessage(role: .assistant, text: "Copied from \(miniApp.name)."))
             persist()
             return runtimeWebSuccessPayload(message: "Copied to clipboard.")
+        case "notify":
+            try ensureRuntimeWebPermission(.notifications, in: manifest)
+            let title = params["title"] as? String ?? ""
+            let body = params["body"] as? String ?? ""
+            guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw RuntimeWebBridgeError.invalidParameters("Missing title or body")
+            }
+            guard AppNotices.shared.post(title: title, body: body, appID: miniApp.id, appName: miniApp.name, fromApp: true) else {
+                throw RuntimeWebBridgeError.invalidParameters("Too many notifications; wait a moment.")
+            }
+            return runtimeWebSuccessPayload(message: "Notification shown.")
         case "openURL":
             try ensureRuntimeWebPermission(.openURL, in: manifest)
             guard let rawURL = params["url"] as? String,

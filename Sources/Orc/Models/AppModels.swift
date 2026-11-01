@@ -50,6 +50,8 @@ enum RuntimeWebAppPermission: String, Codable, Equatable, CaseIterable, Sendable
     case reloadApps
     /// Open and drive pages of the sites listed in the manifest's `webHosts` (see WebSurfaceService).
     case webSurface
+    /// Show notifications with `window.orc.notify` (see AppNotices).
+    case notifications
 }
 
 /// Where a web mini app can run. Orc on the Mac is always a target; the others
@@ -72,7 +74,7 @@ enum DeliveryTarget: String, Codable, Equatable, CaseIterable, Sendable {
             return .native
         case .tasks, .workers, .activeAppsRead, .storageRead, .containerTools, .reloadApps:
             return .relayed
-        case .activeAppsControl, .openApp, .revealPath, .terminal, .webSurface:
+        case .activeAppsControl, .openApp, .revealPath, .terminal, .webSurface, .notifications:
             return .unavailable
         }
     }

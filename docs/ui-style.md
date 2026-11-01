@@ -30,6 +30,19 @@ Placement and behaviour:
   `OrcControls.swift`. Its left edge drags to resize (300 pt up to 60% of the window, remembered, shared by chat and versions);
   the chat and versions never show at once. Risky actions inside it confirm inline (Restore → Cancel / Restore), not with an alert.
 
+## Mouse pointer in app pages
+
+The pointer in an app's web view is set by `WebPointerStabilizer` (injected into every app page), not left to each app's CSS:
+
+- Static text shows the arrow. The baseline `html { cursor: default }` lives in the `orc-pointer` CSS layer, below the app's own CSS, so an app can still set a cursor on purpose.
+- Everything inside a clickable area (button, link, `role="button"`, tab, menu item, or any element whose own cursor is `pointer`) shows that area's cursor. This is an `!important` rule in the same layer, so it beats the app's own `!important` rules. Only a cursor in a `style` attribute with `!important` can still override it.
+- Text inputs, textareas and `contenteditable` get the text cursor. Disabled controls get the arrow.
+- Drag handles and resizers opt in with `data-cursor="grab" | "grabbing" | "move" | "ew-resize" | "ns-resize" | "crosshair" | "not-allowed" | "pointer" | "text" | "default"`.
+- A hover effect that moves its own element is frozen after a few flips (no `transform`, `translate` or `scale`).
+- After the page changes its DOM under a resting pointer, the host re-sends the mouse position only when the cursor under it should change. Unchanged cursors are left alone, so polling pages do not make the pointer blink.
+
+Rules for apps (also in the chat's app-builder instructions): put `cursor` on the whole interactive element, never on its children or in style attributes. Use real buttons and links. Use `data-cursor` for drag handles. Do not move elements on hover. Update DOM in place instead of rebuilding it on a timer.
+
 ## Tab bar
 
 - Height 44 pt (`WorkspaceChrome.toolbarHeight`), colour `WorkspaceChrome.stripColor` (#242424 dark).

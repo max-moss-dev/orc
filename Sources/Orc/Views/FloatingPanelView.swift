@@ -68,6 +68,7 @@ struct FloatingPanelView: View {
     @State private var draggingTab: UUID?
     @State private var restoredWorkspace = false
     @ObservedObject private var versionControl = AppVersionControl.shared
+    @ObservedObject private var notices = AppNotices.shared
     @ObservedObject private var backgrounds = WebBackgroundTracker.shared
     @State private var searchFocused = true
     /// Index into `filteredApps` of the card Tab has moved to; Return opens it.
@@ -253,6 +254,21 @@ struct FloatingPanelView: View {
                 .onExitCommand { capabilitiesOpen = false }
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if !notices.notices.isEmpty {
+                VStack(alignment: .trailing, spacing: 8) {
+                    ForEach(notices.notices) { notice in
+                        NoticeToast(notice: notice, open: {
+                            if let id = notice.appID, let app = store.miniApp(with: id) { open(app, forceNew: false) }
+                            notices.dismiss(notice.id)
+                        }, dismiss: { notices.dismiss(notice.id) })
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .padding(.top, WorkspaceChrome.toolbarHeight + 4).padding(.trailing, 12)
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: notices.notices)
         .animation(.easeOut(duration: 0.12), value: capabilitiesOpen)
         .animation(.easeOut(duration: 0.12), value: shortcutsOpen)
         .animation(.easeOut(duration: 0.12), value: menuOpen)
