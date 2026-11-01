@@ -59,8 +59,6 @@ struct FloatingPanelView: View {
     @State private var menuOpen = false
     @State private var shortcutsOpen = false
     @State private var capabilitiesOpen = false
-    /// Where a right click opened the options menu (view coordinates); nil when the chevron opened it.
-    @State private var menuAnchor: CGPoint?
     @State private var dockOpen = false
     @AppStorage("OrcDockTab") private var dockTab = DockTab.logs
     @AppStorage("OrcDockHeight") private var dockHeight = 260.0
@@ -193,29 +191,17 @@ struct FloatingPanelView: View {
             .padding(.horizontal, 6).padding(.bottom, 6)
         }
         .frame(minWidth: 720, minHeight: 500)
-        .overlay {
-            // Drawn inside the window, under the chevron or at the right click, so it never spills past the window edge.
+        .overlay(alignment: .topTrailing) {
+            // Drawn inside the window, under the chevron, so it never spills past the window edge.
             if menuOpen {
-                GeometryReader { geometry in
-                    ZStack(alignment: menuAnchor == nil ? .topTrailing : .topLeading) {
-                        Color.black.opacity(0.001).onTapGesture { menuOpen = false }
-                        optionsMenu
-                            .padding(.top, menuAnchor == nil ? WorkspaceChrome.toolbarHeight - 2 : 0).padding(.trailing, menuAnchor == nil ? 8 : 0)
-                            .offset(x: menuAnchor.map { min(max($0.x, 8), max(8, geometry.size.width - 250)) } ?? 0,
-                                    y: menuAnchor.map { min(max($0.y, 8), max(8, geometry.size.height - 430)) } ?? 0)
-                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: menuAnchor == nil ? .topTrailing : .topLeading)))
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .onExitCommand { menuOpen = false }
+                ZStack(alignment: .topTrailing) {
+                    Color.black.opacity(0.001).onTapGesture { menuOpen = false }
+                    optionsMenu
+                        .padding(.top, WorkspaceChrome.toolbarHeight - 2).padding(.trailing, 8)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
                 }
+                .onExitCommand { menuOpen = false }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .orcShowAppMenu)) { note in
-            guard let window = note.object as? NSWindow, window === NSApp.keyWindow || window.isKeyWindow,
-                  let point = (note.userInfo?["point"] as? NSValue)?.pointValue,
-                  let height = window.contentView?.bounds.height else { return }
-            menuAnchor = CGPoint(x: point.x, y: height - point.y)
-            menuOpen = true
         }
         .overlay {
             if let request = contextMenu {
@@ -322,6 +308,10 @@ struct FloatingPanelView: View {
                 }
             }
             .keyboardShortcut("s", modifiers: [.command, .shift]).hidden()
+            Button("Toggle Terminal") { toggleDock(.terminal) }
+                .keyboardShortcut("`", modifiers: .control).hidden()
+            Button("Toggle Logs") { toggleDock(.logs) }
+                .keyboardShortcut("l", modifiers: [.command, .shift]).hidden()
             Button("Keyboard Shortcuts") { menuOpen = false; shortcutsOpen.toggle() }
                 .keyboardShortcut("/", modifiers: .command).hidden()
         }
@@ -344,13 +334,8 @@ struct FloatingPanelView: View {
         }
         .onDrop(of: [.text], delegate: TabReorderDelegate(target: entry.tab, tabs: $openedTabs, dragging: $draggingTab, onMoved: {}))
         .onRightClick { point in
-            var items = [OptionsItem(title: entry.tab.pinned ? "Unpin Tab" : "Pin Tab", icon: entry.tab.pinned ? "pin.slash" : "pin") { togglePin(entry.tab.id) }]
-            if entry.app.kind == "chat" {
-                items.append(OptionsItem(title: "Duplicate Tab", icon: "plus.square.on.square") { open(entry.app, forceNew: true) })
-            } else {
-                items.append(OptionsItem(title: "Clone App", icon: "plus.square.on.square") { clone(entry.app) })
-                items.append(OptionsItem(title: "Delete App", icon: "trash", destructive: true) { store.deleteMiniApp(entry.app) })
-            }
+            // Only what belongs to the tab; the app's own actions are in the options menu.
+            let items = [OptionsItem(title: entry.tab.pinned ? "Unpin Tab" : "Pin Tab", icon: entry.tab.pinned ? "pin.slash" : "pin") { togglePin(entry.tab.id) }]
             contextMenu = ContextMenuRequest(location: point, items: items)
         }
         .id(entry.tab.id)
@@ -415,7 +400,7 @@ struct FloatingPanelView: View {
             ForEach(AppAction.allCases.filter { pinnedActions.contains($0) && $0.isAvailable(for: selectedApp) }) { action in
                 toolbarButton(action)
             }
-            Button { menuAnchor = nil; menuOpen.toggle() } label: {
+            Button { menuOpen.toggle() } label: {
                 Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(menuOpen ? Color.primary : Color.secondary)
                     .frame(width: 32, height: 32)
@@ -509,6 +494,9 @@ struct FloatingPanelView: View {
         }
     }
 
+    /// Whether the options menu starts with the selected app's own actions.
+    private var hasAppSection: Bool { selectedApp.map { $0.kind != "chat" } ?? false }
+
     /// The options popover: the selected app's actions first, then Orc's own.
     private var optionsMenu: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -517,7 +505,7 @@ struct FloatingPanelView: View {
                 ForEach(AppAction.allCases.filter { $0.isAvailable(for: app) }) { action in
                     OptionsPinnableRow(
                         title: action.menuTitle, icon: action.icon, pinned: pinnedActions.contains(action),
-                        trailing: action == .tools ? (app.runtimeWebManifest?.tools?.count).flatMap { $0 > 0 ? String($0) : nil } : nil,
+                        trailing: action == .tools ? (app.runtimeWebManifest?.tools?.count).flatMap { $0 > 0 ? String($0) : nil } : action.shortcut,
                         action: { menuOpen = false; perform(action, app) },
                         togglePin: { togglePin(action) }
                     )
@@ -527,9 +515,12 @@ struct FloatingPanelView: View {
             }
             OptionsSectionTitle(title: "Orc")
             OptionsRow(title: "Settings…", icon: "gearshape", trailing: "⌘,") { menuOpen = false; openSettings() }
-            OptionsRow(title: "Open Apps Folder", icon: "folder.badge.gearshape") { menuOpen = false; store.openRuntimeMiniAppsFolder() }
-            OptionsRow(title: "Logs", icon: "text.alignleft") { menuOpen = false; dockTab = .logs; dockOpen = true }
-            OptionsRow(title: "Terminal", icon: "terminal") { menuOpen = false; dockTab = .terminal; dockOpen = true }
+            // With an app open, Logs, Terminal and the apps folder are already in its section above.
+            if !hasAppSection {
+                OptionsRow(title: "Open Apps Folder", icon: "folder.badge.gearshape") { menuOpen = false; store.openRuntimeMiniAppsFolder() }
+                OptionsRow(title: "Logs", icon: "text.alignleft", trailing: AppAction.logs.shortcut) { menuOpen = false; dockTab = .logs; dockOpen = true }
+                OptionsRow(title: "Terminal", icon: "terminal", trailing: AppAction.terminal.shortcut) { menuOpen = false; dockTab = .terminal; dockOpen = true }
+            }
             OptionsRow(title: "Keyboard Shortcuts", icon: "keyboard", trailing: "⌘/") { menuOpen = false; shortcutsOpen = true }
         }
         .modifier(OptionsMenuChrome())

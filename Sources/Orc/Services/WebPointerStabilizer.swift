@@ -93,18 +93,21 @@ final class WebPointerMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-extension Notification.Name {
-    /// A right click in an app page: the window shows its options menu at that point (userInfo "point": NSValue in window coordinates).
-    static let orcShowAppMenu = Notification.Name("OrcShowAppMenu")
-}
-
 final class OrcWebView: WKWebView {
-    // The browser's own context menu (Reload, Inspect Element) is replaced by Orc's options menu.
-    override func rightMouseDown(with event: NSEvent) { showOptionsMenu(for: event) }
-    override func menu(for event: NSEvent) -> NSMenu? { showOptionsMenu(for: event); return nil }
+    // The browser's own context menu (Reload, Inspect Element) is dropped. The page still gets its `contextmenu`
+    // event, so an app can offer its own right-click actions; Inspect Element is in Orc's options menu.
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        menu.removeAllItems()
+    }
 
-    private func showOptionsMenu(for event: NSEvent) {
-        NotificationCenter.default.post(name: .orcShowAppMenu, object: window, userInfo: ["point": NSValue(point: event.locationInWindow)])
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        // Who has keyboard focus after the click (debug level): a click that cannot move focus into the page shows up here.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window else { return }
+            let responder = window.firstResponder.map { String(describing: type(of: $0)) } ?? "none"
+            LogStore.shared.record(.debug, source: "web", "Click in page: first responder \(responder), page is first responder: \(window.firstResponder === self), window key: \(window.isKeyWindow)")
+        }
     }
 
     /// Opens the web inspector for this page, the same one "Inspect Element" opened.

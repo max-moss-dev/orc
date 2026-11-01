@@ -153,6 +153,10 @@ enum OrcShortcuts {
             Item(title: "Grab a screenshot", keys: ["⌘", "⇧", "S"]),
             Item(title: "Close the menu", keys: ["⎋"]),
         ]),
+        Group(title: "Panels", items: [
+            Item(title: "Terminal", keys: ["⌃", "`"]),
+            Item(title: "Logs", keys: ["⌘", "⇧", "L"]),
+        ]),
         Group(title: "Orc", items: [
             Item(title: "Show or hide Orc", keys: ["⌃", "⌥", "Space"]),
             Item(title: "Keyboard shortcuts", keys: ["⌘", "/"]),
@@ -218,6 +222,15 @@ enum AppAction: String, CaseIterable, Identifiable {
         case .chat: return "Chat about this app"
         case .clone: return "Clone App"
         case .folder: return "Show App Folder"
+        }
+    }
+
+    /// Keyboard shortcut shown beside the menu row, for the actions that have one.
+    var shortcut: String? {
+        switch self {
+        case .terminal: return "⌃`"
+        case .logs: return "⌘⇧L"
+        default: return nil
         }
     }
 

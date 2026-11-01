@@ -41,6 +41,21 @@ final class PageLogCapture: NSObject, WKScriptMessageHandler {
         if (t && t !== window && (t.src || t.href)) { post('error', 'Failed to load ' + (t.src || t.href)); return; }
         post('error', (e.message || 'Error') + ' at ' + (e.filename || '') + ':' + (e.lineno || 0) + ':' + (e.colno || 0));
       }, true);
+      // Where a click put the caret and focus, for "I cannot put the cursor there" reports (debug level).
+      function desc(n) {
+        var out = [];
+        for (var d = 0; n && d < 4; n = n.parentNode, d++) {
+          out.push(n.nodeName + (n.id ? '#' + n.id : '') + (typeof n.className === 'string' && n.className ? '.' + n.className.split(' ').join('.') : ''));
+        }
+        return out.join(' < ');
+      }
+      document.addEventListener('mousedown', function (e) {
+        var target = e.target;
+        setTimeout(function () {
+          var s = getSelection();
+          if (allowed()) post('debug', 'click on ' + desc(target) + ' -> selection ' + (s.anchorNode ? desc(s.anchorNode) + ' @' + s.anchorOffset : 'none') + ', focus ' + desc(document.activeElement));
+        }, 60);
+      }, true);
       window.addEventListener('unhandledrejection', function (e) {
         post('error', 'Unhandled promise rejection: ' + str(e.reason));
       });
