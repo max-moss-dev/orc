@@ -279,6 +279,8 @@ struct RuntimeMiniAppLoadIssue: Identifiable, Equatable, Sendable {
 enum WorkerKind: String, CaseIterable, Codable, Identifiable, Sendable {
     case codex
     case claude
+    /// Google's Antigravity CLI (`agy`), which replaced Gemini CLI for personal Google accounts.
+    case antigravity
 
     var id: String { rawValue }
 
@@ -292,6 +294,7 @@ enum WorkerKind: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .codex: "Codex"
         case .claude: "Claude"
+        case .antigravity: "Antigravity"
         }
     }
 
@@ -299,6 +302,7 @@ enum WorkerKind: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .codex: "OpenAI"
         case .claude: "Anthropic"
+        case .antigravity: "Google"
         }
     }
 
@@ -308,6 +312,8 @@ enum WorkerKind: String, CaseIterable, Codable, Identifiable, Sendable {
             ["gpt-5.4-mini", "gpt-5.5", "gpt-5.4"]
         case .claude:
             ["claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-7"]
+        case .antigravity:
+            WorkerKind.antigravityFallbackModels.map(\.id)
         }
     }
 
@@ -317,6 +323,8 @@ enum WorkerKind: String, CaseIterable, Codable, Identifiable, Sendable {
             ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini"]
         case .claude:
             ["claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5"]
+        case .antigravity:
+            WorkerKind.antigravityFallbackModels.map(\.id)
         }
     }
 }
@@ -631,6 +639,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var codexPath: String
     var codexSandboxMode: CodexSandboxMode?
     var claudePath: String
+    var antigravityPath: String?
     var preferredWorker: WorkerKind
     var chatWorker: WorkerKind?
     var taskWorker: WorkerKind?
@@ -770,6 +779,8 @@ struct AppSettings: Codable, Equatable, Sendable {
             return normalizedCodexModel(trimmed)
         case .claude:
             return normalizedClaudeModel(trimmed)
+        case .antigravity:
+            return trimmed.isEmpty ? WorkerKind.antigravity.defaultChatModel : trimmed
         }
     }
 }

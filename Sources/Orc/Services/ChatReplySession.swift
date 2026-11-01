@@ -32,6 +32,7 @@ final class ChatReplySession {
     private var chatOnly = false
     private var worker = WorkerKind.codex
     private var claudeParser = ClaudeStreamParser()
+    private var antigravityParser = AntigravityStreamParser()
     private var claudeAnswer: String?
     private var claudeError: String?
     private var lastStderr = ""
@@ -98,6 +99,8 @@ final class ChatReplySession {
                 )
             case .claude:
                 profile = AppSandbox.claudeChatProfile(workingDirectory: workingDirectory, executable: command.executable, extraReadable: imageDirectories)
+            case .antigravity:
+                profile = AppSandbox.antigravityChatProfile(workingDirectory: workingDirectory, executable: command.executable, extraReadable: imageDirectories)
             }
             (launchExecutable, launchArguments) = AppSandbox.wrap(executable: command.executable, arguments: command.arguments, profile: profile)
         }
@@ -245,6 +248,17 @@ final class ChatReplySession {
                 WorkerKind.claudeChatPrompt(prompt, imagePaths: imagePaths),
                 currentDirectory
             )
+        case .antigravity:
+            let options = WorkerKind.antigravityModels()
+            return (
+                settings.antigravityPath ?? WorkerKind.antigravity.chatExecutable ?? "agy",
+                WorkerKind.antigravityChatArguments(
+                    model: WorkerKind.antigravityModelID(model, effort: reasoningEffort, options: options),
+                    imageDirectories: Self.imageDirectories(imagePaths)
+                ),
+                WorkerKind.antigravityInput(WorkerKind.claudeChatPrompt(prompt, imagePaths: imagePaths)),
+                currentDirectory
+            )
         case .claude:
             return (
                 settings.claudePath,
@@ -334,6 +348,10 @@ final class ChatReplySession {
             consumeClaude(line)
             return
         }
+        if worker == .antigravity, !isError {
+            consumeStructured(antigravityParser.parse(line))
+            return
+        }
         if let activity = Self.activity(fromJSONLine: line) {
             emit(.activity(activity))
         }
@@ -352,7 +370,11 @@ final class ChatReplySession {
     }
 
     private func consumeClaude(_ line: String) {
-        let output = claudeParser.parse(line)
+        consumeStructured(claudeParser.parse(line))
+    }
+
+    /// One parsed line of a Claude or Antigravity stream: steps, the text so far, the final answer or the failure.
+    private func consumeStructured(_ output: ClaudeStreamParser.Output) {
         for activity in output.activities { emit(.activity(activity)) }
         if let partial = output.partialText, !partial.isEmpty {
             // What the model has written so far, shown before the message is complete.

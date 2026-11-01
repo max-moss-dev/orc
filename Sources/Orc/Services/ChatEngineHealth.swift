@@ -36,6 +36,7 @@ extension WorkerKind {
         switch self {
         case .codex: "npm install -g @openai/codex"
         case .claude: "curl -fsSL https://claude.ai/install.sh | bash"
+        case .antigravity: "curl -fsSL https://antigravity.google/cli/install.sh | bash"
         }
     }
 
@@ -43,6 +44,7 @@ extension WorkerKind {
         switch self {
         case .codex: "brew install codex"
         case .claude: "npm install -g @anthropic-ai/claude-code"
+        case .antigravity: "curl -fsSL https://antigravity.google/cli/install.sh | bash"
         }
     }
 
@@ -50,6 +52,8 @@ extension WorkerKind {
         switch self {
         case .codex: "codex login"
         case .claude: "claude auth login"
+        // Signing in happens on the first run without arguments.
+        case .antigravity: "agy"
         }
     }
 }

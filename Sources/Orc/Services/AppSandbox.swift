@@ -73,6 +73,19 @@ enum AppSandbox {
                        readWritePrefixes: [home + "/.claude.json"])
     }
 
+    /// Profile for an Antigravity chat reply: reads the working tree and the CLI, reads and writes `~/.gemini` (its login, settings,
+    /// conversations and the helpers it updates itself), and reads the login keychain file. The rest of the home folder is denied.
+    static func antigravityChatProfile(home: String = NSHomeDirectory(), workingDirectory: String, executable: String,
+                                       extraReadable: [String] = []) -> String {
+        let home = canonical(home)
+        // `~/.local/bin/agy` is a single binary; `~/.local` also holds other tools' data and stays closed.
+        let runtime = runtimeRoots(forExecutable: executable, home: home).filter { $0 != home + "/.local" }
+        return profile(home: home,
+                       readOnly: [workingDirectory] + extraReadable + runtime,
+                       readWrite: [home + "/.gemini"],
+                       readFiles: [executable, home + "/Library/Keychains/login.keychain-db"])
+    }
+
     /// Returns `/usr/bin/sandbox-exec -p <profile> <executable> <arguments...>`.
     static func wrap(executable: String, arguments: [String], profile: String) -> (executable: String, arguments: [String]) {
         (executablePath, ["-p", profile, executable] + arguments)

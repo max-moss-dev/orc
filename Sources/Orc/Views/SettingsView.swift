@@ -147,7 +147,7 @@ struct SettingsView: View {
                 Text("Default effort").font(.system(size: 13)).foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 Picker("Default effort", selection: Binding(get: { defaultEffort }, set: { store.setDefaultChatEffort($0, for: engine) })) {
-                    ForEach(effortLevels, id: \.self) { Text($0.capitalized).tag($0) }
+                    ForEach(effortLevels, id: \.self) { Text(WorkerKind.effortName($0)).tag($0) }
                 }
                 .labelsHidden().fixedSize()
             }

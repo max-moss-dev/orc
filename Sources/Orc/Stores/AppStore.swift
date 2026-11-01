@@ -1964,6 +1964,8 @@ final class AppStore: ObservableObject {
             sanitizedCodexModel(settings.codexModel)
         case .claude:
             settings.claudeModel ?? ""
+        case .antigravity:
+            WorkerKind.antigravity.defaultChatModel
         }
     }
 
@@ -1973,6 +1975,8 @@ final class AppStore: ObservableObject {
             sanitizedCodexProvider(settings.codexProvider)
         case .claude:
             "Anthropic"
+        case .antigravity:
+            "Google"
         }
     }
 
@@ -2024,6 +2028,8 @@ final class AppStore: ObservableObject {
             }
         case .claude:
             copy.provider = copy.provider.isEmpty ? "Anthropic" : copy.provider
+        case .antigravity:
+            copy.provider = copy.provider.isEmpty ? "Google" : copy.provider
         }
         return copy
     }
@@ -2051,6 +2057,8 @@ final class AppStore: ObservableObject {
             return !value.hasPrefix("gemini-")
         case .claude:
             return !value.hasPrefix("gemini-") && !value.hasPrefix("gpt-")
+        case .antigravity:
+            return WorkerKind.antigravity.chatModels.contains { $0.id == model }
         }
     }
 
@@ -2061,6 +2069,8 @@ final class AppStore: ObservableObject {
             return value != "google"
         case .claude:
             return value == "anthropic" || value.isEmpty
+        case .antigravity:
+            return value == "google" || value.isEmpty
         }
     }
 
@@ -2071,6 +2081,8 @@ final class AppStore: ObservableObject {
             path = settings.codexPath
         case .claude:
             path = settings.claudePath
+        case .antigravity:
+            path = settings.antigravityPath ?? WorkerKind.antigravity.chatExecutable ?? "agy"
         }
         guard FileManager.default.isExecutableFile(atPath: path) else {
             updateTask(task.id) { item in

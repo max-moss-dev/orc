@@ -257,3 +257,93 @@ struct ClaudeSandboxTests {
         #expect(ComposerListFormat.newlineEdit(in: "plain", caret: 5) == nil)
     }
 }
+
+@Suite struct AntigravityEngineTests {
+    /// Lines from a real `agy -p --output-format stream-json` run that read a file and answered.
+    static let readFileRun = [
+        #"{"event":"init","conversation_id":"c1","init":{"model":"gemini-3.8-flash-medium","cwd":"/tmp","permission_mode":"request-review"}}"#,
+        #"{"event":"step_update","step_update":{"conversation_id":"c1","step_index":0,"state":"DONE","step_type":"user_input"}}"#,
+        #"{"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":6908,"output_tokens":112}}}"#,
+        #"{"event":"step_update","step_update":{"conversation_id":"c1","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/tmp/sample.txt"}}}}"#,
+        #"{"event":"step_update","step_update":{"conversation_id":"c1","step_index":2,"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/tmp/sample.txt"},"output":"alpha\nbeta"}}}"#,
+        #"{"event":"step_update","step_update":{"conversation_id":"c1","step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"The second line "}}"#,
+        #"{"event":"step_update","step_update":{"conversation_id":"c1","step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"is beta.\n","usage":{"input_tokens":7110,"output_tokens":171}}}"#,
+        #"{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"The second line is beta.\n","num_turns":1,"usage":{"input_tokens":14018,"output_tokens":283}}}"#,
+    ]
+
+    @Test func streamBecomesStepsTextAndAnswer() {
+        var parser = AntigravityStreamParser()
+        let outputs = Self.readFileRun.map { parser.parse($0) }
+        #expect(outputs[0].activities.first?.detail == "gemini-3.8-flash-medium")
+        let read = outputs[4].activities.first
+        #expect(read?.title == "Reading file")
+        #expect(read?.running == false)
+        #expect(read?.detail?.contains("beta") == true)
+        #expect(outputs[5].partialText == "The second line")
+        #expect(outputs[5].text == nil)
+        #expect(outputs[6].text == "The second line is beta.")
+        #expect(outputs[7].answer == "The second line is beta.")
+        #expect(outputs[7].activities.last?.detail == "input 14018, output 283 tokens, context 7110")
+    }
+
+    @Test func failureAndDeniedCommandsAreReported() {
+        var parser = AntigravityStreamParser()
+        let denied = parser.parse(#"{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"RunCommand"}]}}"#)
+        #expect(denied.activities.first?.title == "Not allowed in Chat")
+        #expect(denied.answer?.contains("RunCommand") == true)
+        let failed = parser.parse(#"{"event":"result","result":{"status":"ERROR","response":"","error":"authentication failed or timed out"}}"#)
+        #expect(failed.error == "authentication failed or timed out")
+        #expect(WorkerKind.antigravity.readableChatError(failed.error ?? "") == WorkerKind.antigravity.loginHint)
+        #expect(parser.parse("warning: something") == AntigravityStreamParser.Output())
+    }
+
+    @Test func modelListingGroupsEfforts() {
+        let listing = "Fetching available models...\ngemini-4-argon-medium\tGemini 4 Argon (Medium)\ngemini-4-argon-high\tGemini 4 Argon (High)\ngemini-4-argon-low\tGemini 4 Argon (Low)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\nsolo-model\tSolo"
+        let options = WorkerKind.antigravityModelOptions(listing: listing)
+        #expect(options.map(\.id) == ["gemini-4-argon", "claude-opus-5-5", "solo-model"])
+        #expect(options[0].name == "Gemini 4 Argon")
+        #expect(options[0].efforts == ["low", "medium", "high"])
+        #expect(WorkerKind.antigravityModelID("gemini-4-argon", effort: "high", options: options) == "gemini-4-argon-high")
+        #expect(WorkerKind.antigravityModelID("gemini-4-argon", effort: "max", options: options) == "gemini-4-argon-medium")
+        #expect(WorkerKind.antigravityModelID("solo-model", effort: "low", options: options) == "solo-model")
+    }
+
+    @Test func promptGoesThroughStdinAsOneMessage() throws {
+        let arguments = WorkerKind.antigravityChatArguments(model: "gemini-3.8-flash-low", imageDirectories: ["/tmp/images"])
+        #expect(arguments.first == "-p=")
+        #expect(arguments.contains("stream-json"))
+        #expect(arguments.suffix(2) == ["--add-dir", "/tmp/images"])
+        #expect(arguments.contains(WorkerKind.antigravityChatSettings))
+        let line = WorkerKind.antigravityInput("Say \"hi\"\nplease")
+        #expect(line.hasSuffix("\n"))
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        #expect(object["event"] as? String == "user")
+        #expect((object["message"] as? [String: Any])?["content"] as? String == "Say \"hi\"\nplease")
+    }
+
+    @Test func sandboxOpensOnlyGeminiFolder() {
+        let profile = AppSandbox.antigravityChatProfile(home: "/Users/x", workingDirectory: "/Users/x/Apps/a", executable: "/Users/x/.local/bin/agy")
+        #expect(profile.contains(#"(allow file-write* (subpath "/Users/x/.gemini"))"#))
+        #expect(profile.contains(#"(allow file-read* (literal "/Users/x/.local/bin/agy"))"#))
+        #expect(!profile.contains(#"(subpath "/Users/x/.local")"#))
+        #expect(!profile.contains(#"(allow file-write* (subpath "/Users/x/Apps/a"))"#))
+    }
+
+    @Test func claudeEffortsComeFromItsHelp() {
+        let help = "  --effort <level>                      Effort level for the current session\n                                        (low, medium, high, xhigh, max)\n  --environment <id>   Create (cloud)"
+        #expect(WorkerKind.claudeEfforts(help: help) == ["low", "medium", "high", "xhigh", "max"])
+        #expect(WorkerKind.claudeEfforts(help: "no such flag") == [])
+        #expect(WorkerKind.claude.chatModels.allSatisfy { $0.efforts.count >= 5 })
+    }
+
+    @Test func contextWindowIsReportedOrLookedUp() {
+        var parser = ClaudeStreamParser()
+        let result = parser.parse(#"{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":10,"output_tokens":2},"modelUsage":{"claude-opus-5-5":{"inputTokens":10,"contextWindow":1000000}}}"#)
+        #expect(result.activities.last?.detail == "input 10, output 2 tokens, window 1000000")
+        let cache = Data(#"{"models":[{"slug":"gpt-6.1-sol","context_window":272000,"effective_context_window_percent":95},{"slug":"big","context_window":500000}]}"#.utf8)
+        #expect(WorkerKind.contextWindow(engine: .codex, model: "gpt-6.1-sol", codexCache: cache) == 258_400)
+        #expect(WorkerKind.contextWindow(engine: .codex, model: "big", codexCache: cache) == 500_000)
+        #expect(WorkerKind.contextWindow(engine: .codex, model: "unknown", codexCache: cache) == 258_000)
+        #expect(WorkerKind.contextWindow(engine: .antigravity, model: nil) == 1_000_000)
+    }
+}

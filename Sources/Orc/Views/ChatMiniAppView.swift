@@ -494,7 +494,7 @@ struct ChatMiniAppView: View {
                 Text("Updated \(Self.ago(snapshot.updatedAt))").font(.system(size: 11)).foregroundStyle(.tertiary)
                     .padding(.horizontal, 8).padding(.top, 2)
             } else {
-                Text(chat.engine == .claude ? "Limits appear after the first reply." : "Limits appear after Codex has run once.")
+                Text(chat.engine == .codex ? "Limits appear after Codex has run once." : chat.engine == .claude ? "Limits appear after the first reply." : "\(chat.engine.chatName) does not report its limits.")
                     .font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 6)
             }
         }
@@ -511,7 +511,7 @@ struct ChatMiniAppView: View {
 
     private var modelMenu: some View {
         Button { modelMenuOpen.toggle() } label: {
-            (Text(chat.selectedModelName) + Text(" " + chat.effort.capitalized).foregroundColor(.secondary))
+            (Text(chat.selectedModelName) + Text(" " + WorkerKind.effortName(chat.effort)).foregroundColor(.secondary))
                 .font(.system(size: 13)).lineLimit(1).fixedSize()
                 .padding(.horizontal, 6).frame(minHeight: 32)
                 .contentShape(Rectangle())
@@ -520,7 +520,7 @@ struct ChatMiniAppView: View {
         .modifier(ChromeHoverSurface())
         .anchorPreference(key: ModelButtonAnchorKey.self, value: .bounds) { $0 }
         .help("Model and reasoning effort (applies from the next message)")
-        .accessibilityLabel("Model: \(chat.selectedModelName), \(chat.effort.capitalized)")
+        .accessibilityLabel("Model: \(chat.selectedModelName), \(WorkerKind.effortName(chat.effort))")
     }
 
     /// Earlier conversations, newest first, in Orc's menu style.
@@ -561,7 +561,7 @@ struct ChatMiniAppView: View {
             Divider().padding(.vertical, 6).padding(.horizontal, 8)
             OptionsSectionTitle(title: "Effort")
             ForEach(chat.reasoningLevels, id: \.self) { effort in
-                OptionsRow(title: effort.capitalized, checked: effort == chat.effort) {
+                OptionsRow(title: WorkerKind.effortName(effort), checked: effort == chat.effort) {
                     chat.configure(effort: effort)
                     modelMenuOpen = false
                 }

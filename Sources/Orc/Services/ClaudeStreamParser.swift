@@ -142,7 +142,10 @@ struct ClaudeStreamParser {
         let usage = object["usage"] as? [String: Any]
         let input = (usage?["input_tokens"] as? Int ?? 0) + (usage?["cache_read_input_tokens"] as? Int ?? 0) + (usage?["cache_creation_input_tokens"] as? Int ?? 0)
         let context = lastContext > 0 ? ", context \(lastContext)" : ""
-        let detail = usage.map { _ in "input \(input), output \(usage?["output_tokens"] as? Int ?? 0) tokens" + context }
+        // The CLI reports each model's context window (1M for the 5.5 models, 200k for older ones); the chat's meter uses it.
+        let windows = (object["modelUsage"] as? [String: Any])?.values.compactMap { ($0 as? [String: Any])?["contextWindow"] as? Int } ?? []
+        let window = windows.max().map { $0 > 0 ? ", window \($0)" : "" } ?? ""
+        let detail = usage.map { _ in "input \(input), output \(usage?["output_tokens"] as? Int ?? 0) tokens" + context + window }
         return Output(activities: [ChatActivity(id: UUID().uuidString, kind: "log", title: "Turn finished", detail: detail, running: false)], answer: text)
     }
 

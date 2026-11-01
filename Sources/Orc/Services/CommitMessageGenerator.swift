@@ -134,6 +134,7 @@ enum CommitMessageEngine {
         let id: String
         switch engine {
         case .claude: id = "haiku"
+        case .antigravity: id = options.first { $0.id.contains("flash") }?.id ?? engine.defaultChatModel
         case .codex: id = WorkerKind.smallestCodexModel(cache: codexCache)
             ?? WorkerKind.resolvedChatModel(chosen, in: options, default: engine.defaultChatModel)
         }
@@ -151,6 +152,7 @@ enum CommitMessageEngine {
         switch engine {
         case .codex: settings.codexPath = executable
         case .claude: settings.claudePath = executable
+        case .antigravity: settings.antigravityPath = executable
         }
         let (model, effort) = model(for: engine, chosen: settings.chatModel)
         let gate = Gate()

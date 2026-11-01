@@ -165,6 +165,18 @@ final class WorkerSession {
                 ] + claudeModelArguments(task) + [task.prompt],
                 nil
             )
+        case .antigravity:
+            return (
+                settings.antigravityPath ?? WorkerKind.antigravity.chatExecutable ?? "agy",
+                [
+                    "-p=",
+                    "--input-format", "stream-json",
+                    "--output-format", "stream-json",
+                    "--mode", "accept-edits",
+                    "--add-dir", task.projectPath,
+                ] + (task.model.isEmpty ? [] : ["--model", WorkerKind.antigravityModelID(task.model, effort: nil)]),
+                WorkerKind.antigravityInput(task.prompt)
+            )
         }
     }
 
