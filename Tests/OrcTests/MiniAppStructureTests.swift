@@ -54,7 +54,8 @@ import Testing
         let text = ChatToolCall.instructions(for: [music], scoped: false)
         #expect(text.contains("tool play: Play a track"))
         #expect(text.contains("Prefer ambient."))
-        #expect(ChatToolCall.instructions(for: [app(tools: [])], scoped: false).isEmpty)
+        // An app without tools adds nothing; the built-in logs tool is always offered.
+        #expect(ChatToolCall.instructions(for: [app(tools: [])], scoped: false) == ChatToolCall.logsInstructions)
     }
 }
 

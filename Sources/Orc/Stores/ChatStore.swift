@@ -336,8 +336,23 @@ final class ChatStore: ObservableObject {
             var outcome: (ok: Bool, text: String)
             if chain > ChatToolCall.maxChain {
                 outcome = (false, "Too many tool calls in a row; stopped.")
+            } else if call.appID == ChatToolCall.hostID {
+                outcome = LogStore.shared.runTool(
+                    arguments: call.arguments,
+                    resolveApp: { name in
+                        AppStore.shared.allMiniApps.first {
+                            $0.name.caseInsensitiveCompare(name) == .orderedSame || $0.runtimeID == name || $0.id.uuidString == name
+                        }?.logKey
+                    },
+                    appName: { key in AppStore.shared.allMiniApps.first { $0.logKey == key }?.name ?? key }
+                )
             } else if let app = AppStore.shared.miniApp(with: call.appID) {
+                let key = app.logKey
+                AppLog.info("Tool \(call.tool) called with \(call.arguments)", source: "tool", app: key)
                 outcome = await AppToolRunner.run(tool: call.tool, arguments: call.arguments, in: app)
+                let summary = String(outcome.text.prefix(300))
+                if outcome.ok { AppLog.info("Tool \(call.tool) done: \(summary)", source: "tool", app: key) }
+                else { AppLog.error("Tool \(call.tool) failed: \(summary)", source: "tool", app: key) }
             } else {
                 outcome = (false, "The app no longer exists.")
             }

@@ -93,7 +93,25 @@ final class WebPointerMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+extension Notification.Name {
+    /// A right click in an app page: the window shows its options menu at that point (userInfo "point": NSValue in window coordinates).
+    static let orcShowAppMenu = Notification.Name("OrcShowAppMenu")
+}
+
 final class OrcWebView: WKWebView {
+    // The browser's own context menu (Reload, Inspect Element) is replaced by Orc's options menu.
+    override func rightMouseDown(with event: NSEvent) { showOptionsMenu(for: event) }
+    override func menu(for event: NSEvent) -> NSMenu? { showOptionsMenu(for: event); return nil }
+
+    private func showOptionsMenu(for event: NSEvent) {
+        NotificationCenter.default.post(name: .orcShowAppMenu, object: window, userInfo: ["point": NSValue(point: event.locationInWindow)])
+    }
+
+    /// Opens the web inspector for this page, the same one "Inspect Element" opened.
+    func showInspector() {
+        (value(forKey: "_inspector") as? NSObject)?.perform(Selector(("show")))
+    }
+
     /// Re-sends the current mouse position so WebKit recomputes the pointer after the page replaced nodes.
     func refreshPointer() {
         guard let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor else { return }

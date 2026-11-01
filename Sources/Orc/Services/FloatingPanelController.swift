@@ -48,6 +48,8 @@ final class WorkspaceWindow: NSWindow {
 final class FloatingPanelController: NSObject, NSWindowDelegate {
     static let shared = FloatingPanelController()
 
+    private static let frameName = "OrcWorkspaceWindow"
+
     private var panel: WorkspaceWindow?
 
     private override init() {}
@@ -70,7 +72,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         }
 
         guard let panel else { return }
-        panel.center()
+        // Centre only the first time; after that the saved frame stays.
+        if UserDefaults.standard.string(forKey: "NSWindow Frame \(Self.frameName)") == nil { panel.center() }
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         centerTrafficLights(in: panel)
@@ -133,6 +136,8 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         panel.minSize = NSSize(width: 720, height: 500)
         panel.delegate = self
         panel.contentView = NSHostingView(rootView: FloatingPanelView(store: store))
+        // Opens with the size and position it had when it was last closed.
+        panel.setFrameAutosaveName(Self.frameName)
         centerTrafficLights(in: panel)
         return panel
     }

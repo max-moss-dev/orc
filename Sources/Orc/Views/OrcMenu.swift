@@ -55,8 +55,12 @@ struct OptionsRowLabel: View {
     var body: some View {
         HStack(spacing: 10) {
             if let icon {
-                Image(systemName: icon).font(.system(size: 13)).frame(width: 18)
-                    .foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : Color.secondary)
+                if icon == AppAction.gitHubIcon {
+                    GitHubMark().fill(Color.secondary).frame(width: 14, height: 14).frame(width: 18)
+                } else {
+                    Image(systemName: icon).font(.system(size: 13)).frame(width: 18)
+                        .foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : Color.secondary)
+                }
             }
             Text(title).font(.system(size: 13)).foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : Color.primary)
             Spacer(minLength: 8)
@@ -181,5 +185,105 @@ struct ShortcutsPanel: View {
             }
         }
         .frame(width: 300)
+    }
+}
+
+/// What can be done with the selected app from the options menu. Any of them can be pinned to the toolbar.
+enum AppAction: String, CaseIterable, Identifiable {
+    case files, tools, versions, logs, terminal, inspect, chat, clone, folder
+
+    var id: String { rawValue }
+
+    /// Not an SF Symbol: the menu draws the GitHub mark, the same one the toolbar button uses.
+    static let gitHubIcon = "github.mark"
+
+    static let defaultPinned: Set<AppAction> = [.files, .versions, .chat]
+
+    static func decode(_ raw: String) -> Set<AppAction> {
+        Set(raw.split(separator: ",").compactMap { AppAction(rawValue: String($0)) })
+    }
+
+    static func encode(_ actions: Set<AppAction>) -> String {
+        allCases.filter(actions.contains).map(\.rawValue).joined(separator: ",")
+    }
+
+    var title: String {
+        switch self {
+        case .files: return "Files"
+        case .tools: return "Tools and Skills"
+        case .versions: return "Versions and GitHub"
+        case .logs: return "Logs"
+        case .terminal: return "Terminal"
+        case .inspect: return "Inspect Element"
+        case .chat: return "Chat about this app"
+        case .clone: return "Clone App"
+        case .folder: return "Show App Folder"
+        }
+    }
+
+    var menuTitle: String { self == .files ? "Edit Files" : title }
+
+    var icon: String {
+        switch self {
+        case .files: return "folder"
+        case .tools: return "wrench.and.screwdriver"
+        case .versions: return Self.gitHubIcon
+        case .logs: return "text.alignleft"
+        case .terminal: return "terminal"
+        case .inspect: return "viewfinder"
+        case .chat: return "bubble.left.and.bubble.right"
+        case .clone: return "plus.square.on.square"
+        case .folder: return "folder.badge.gearshape"
+        }
+    }
+
+    func help(for app: MiniAppDefinition) -> String {
+        switch self {
+        case .files: return "Files of \(app.name): open and edit them"
+        case .chat: return "Chat about \(app.name)"
+        case .logs: return "Logs of \(app.name)"
+        case .terminal: return "Terminal in \(app.name)"
+        default: return title
+        }
+    }
+
+    /// Whether the action applies to the app (nil: no app is open, which only matters for the disabled chat button).
+    func isAvailable(for app: MiniAppDefinition?) -> Bool {
+        guard let app else { return self == .chat }
+        if app.kind == "chat" { return false }
+        switch self {
+        case .files, .versions, .folder: return app.runtimeFolderPath != nil
+        case .tools, .inspect: return app.runtimeWebManifest != nil
+        case .logs, .terminal, .chat, .clone: return true
+        }
+    }
+}
+
+/// A menu row with a pin button that shows on hover (always when pinned): pinned actions get a button in the toolbar.
+struct OptionsPinnableRow: View {
+    let title: String
+    var icon: String?
+    var pinned: Bool
+    var trailing: String?
+    let action: () -> Void
+    let togglePin: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            OptionsRow(title: title, icon: icon, trailing: hovering ? nil : trailing, action: action)
+            Button(action: togglePin) {
+                Image(systemName: pinned ? "pin.fill" : "pin")
+                    .font(.system(size: 11))
+                    .foregroundStyle(pinned ? Color.primary : Color.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(hovering || pinned ? 1 : 0)
+            .help(pinned ? "Unpin from the toolbar" : "Pin to the toolbar")
+            .accessibilityLabel(pinned ? "Unpin \(title)" : "Pin \(title)")
+        }
+        .onHover { hovering = $0 }
     }
 }

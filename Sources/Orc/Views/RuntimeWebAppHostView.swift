@@ -76,6 +76,11 @@ private struct RuntimeWebView: NSViewRepresentable {
             forMainFrameOnly: true
         ))
 
+        configuration.userContentController.add(PageLogCapture(appKey: miniApp.logKey), name: PageLogCapture.handlerName)
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: PageLogCapture.script, injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
+
         let webView = OrcWebView(frame: .zero, configuration: configuration)
         pointerHandler.webView = webView
         AppToolRunner.register(webView, for: miniApp.id)
@@ -108,6 +113,7 @@ private struct RuntimeWebView: NSViewRepresentable {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "orcBridge", contentWorld: .page)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: WebPointerStabilizer.handlerName)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: WebBackgroundTracker.handlerName)
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: PageLogCapture.handlerName)
     }
 
     func makeCoordinator() -> Coordinator {
@@ -299,27 +305,27 @@ private struct RuntimeWebView: NSViewRepresentable {
                         }
                         let missing = keys.filter { Bundle.main.object(forInfoDictionaryKey: $0) == nil }
                         guard missing.isEmpty else {
-                                AppLog.error("\(miniApp.name): media capture refused, Info.plist lacks \(missing.joined(separator: ", "))")
+                                AppLog.error("Media capture refused, Info.plist lacks \(missing.joined(separator: ", "))", source: "web", app: miniApp.logKey)
                                 decisionHandler(.deny)
                                 return
                         }
-                        AppLog.info("\(miniApp.name): media capture requested by \(origin.host) type=\(type.rawValue)")
+                        AppLog.info("Media capture requested by \(origin.host) type=\(type.rawValue)", source: "web", app: miniApp.logKey)
                         decisionHandler(.prompt)
                 }
 
                 // MARK: Page health
 
                 func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-                        AppLog.error("\(miniApp.name): web content process terminated, reloading")
+                        AppLog.error("Web content process terminated, reloading", source: "web", app: miniApp.logKey)
                         webView.reload()
                 }
 
                 func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-                        AppLog.error("\(miniApp.name): navigation failed: \(error.localizedDescription)")
+                        AppLog.error("Navigation failed: \(error.localizedDescription)", source: "web", app: miniApp.logKey)
                 }
 
                 func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-                        AppLog.error("\(miniApp.name): load failed: \(error.localizedDescription)")
+                        AppLog.error("Load failed: \(error.localizedDescription)", source: "web", app: miniApp.logKey)
                 }
 
                 /// Native calls are allowed from the app's own files or from its own backend origin.

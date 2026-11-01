@@ -1,7 +1,8 @@
 import Foundation
 import os
 
-/// Logs to the unified log (`script/build_and_run.sh logs`) and to ~/Library/Logs/Orc/orc.log.
+/// Logs to the unified log (`script/build_and_run.sh logs`), to ~/Library/Logs/Orc/orc.log and to the structured `LogStore`
+/// (~/Library/Logs/Orc/orc.jsonl, shown in the Logs panel and readable by the chat).
 enum AppLog {
     private static let logger = Logger(subsystem: "ai.orc.pm", category: "app")
     private static let queue = DispatchQueue(label: "ai.orc.pm.log")
@@ -12,8 +13,9 @@ enum AppLog {
         return dir.appendingPathComponent("orc.log")
     }()
 
-    static func info(_ message: String) { write("INFO", message) }
-    static func error(_ message: String) { write("ERROR", message) }
+    static func info(_ message: String, source: String = "host", app: String? = nil) { write(.info, message, source: source, app: app) }
+    static func warn(_ message: String, source: String = "host", app: String? = nil) { write(.warn, message, source: source, app: app) }
+    static func error(_ message: String, source: String = "host", app: String? = nil) { write(.error, message, source: source, app: app) }
 
     /// Records uncaught Objective-C exceptions before the process dies.
     static func install() {
@@ -23,9 +25,10 @@ enum AppLog {
         info("Orc started, pid \(ProcessInfo.processInfo.processIdentifier)")
     }
 
-    private static func write(_ level: String, _ message: String) {
-        if level == "ERROR" { logger.error("\(message, privacy: .public)") } else { logger.info("\(message, privacy: .public)") }
-        let line = "\(ISO8601DateFormatter().string(from: Date())) [\(level)] \(message)\n"
+    private static func write(_ level: LogLevel, _ message: String, source: String, app: String?) {
+        LogStore.shared.record(level, source: source, app: app, message)
+        if level == .error { logger.error("\(message, privacy: .public)") } else { logger.info("\(message, privacy: .public)") }
+        let line = "\(ISO8601DateFormatter().string(from: Date())) [\(level.rawValue.uppercased())] \(LogRedactor.redact(message))\n"
         queue.async {
             guard let data = line.data(using: .utf8) else { return }
             if let handle = try? FileHandle(forWritingTo: fileURL) {

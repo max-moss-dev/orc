@@ -154,11 +154,13 @@ final class MiniAppBackendService {
             Task { @MainActor in
                 guard let self else { return }
                 self.lastExit[runtimeID] = "Exited with status \(status) at " + ISO8601DateFormatter().string(from: Date())
+                LogStore.shared.record(status == 0 ? .info : .error, source: "backend", app: runtimeID, "Backend exited with status \(status)")
                 if self.instances[runtimeID]?.process === process { self.instances[runtimeID] = nil }
             }
         }
         try process.run()
         instances[runtimeID] = Instance(process: process, port: port)
+        LogStore.shared.record(.info, source: "backend", app: runtimeID, "Backend started on port \(port)")
 
         let deadline = Date().addingTimeInterval(20)
         while Date() < deadline {
@@ -172,7 +174,12 @@ final class MiniAppBackendService {
 
     private func appendLog(_ text: String, runtimeID: String) {
         var lines = logs[runtimeID] ?? []
-        lines.append(contentsOf: text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init))
+        let fresh = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        for line in fresh {
+            let failed = line.range(of: #"\b(error|exception|uncaught|fatal|ECONN\w*|EADDRINUSE)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+            LogStore.shared.record(failed ? .error : .info, source: "backend", app: runtimeID, line)
+        }
+        lines.append(contentsOf: fresh)
         if lines.count > 300 { lines.removeFirst(lines.count - 300) }
         logs[runtimeID] = lines
     }

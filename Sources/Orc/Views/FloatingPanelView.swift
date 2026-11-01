@@ -59,6 +59,13 @@ struct FloatingPanelView: View {
     @State private var menuOpen = false
     @State private var shortcutsOpen = false
     @State private var capabilitiesOpen = false
+    /// Where a right click opened the options menu (view coordinates); nil when the chevron opened it.
+    @State private var menuAnchor: CGPoint?
+    @State private var dockOpen = false
+    @AppStorage("OrcDockTab") private var dockTab = DockTab.logs
+    @AppStorage("OrcDockHeight") private var dockHeight = 260.0
+    /// App actions shown as buttons in the toolbar, set by pinning them in the options menu.
+    @AppStorage("OrcPinnedAppActions") private var pinnedRaw = AppAction.encode(AppAction.defaultPinned)
     @State private var contextMenu: ContextMenuRequest?
     @State private var draggingTab: UUID?
     @State private var restoredWorkspace = false
@@ -155,6 +162,10 @@ struct FloatingPanelView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        if dockOpen {
+                            BottomDock(tab: $dockTab, height: $dockHeight, maxHeight: geometry.size.height - 160,
+                                       appKey: selectedApp?.logKey, folder: selectedApp?.runtimeFolderPath) { dockOpen = false }
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -182,17 +193,29 @@ struct FloatingPanelView: View {
             .padding(.horizontal, 6).padding(.bottom, 6)
         }
         .frame(minWidth: 720, minHeight: 500)
-        .overlay(alignment: .topTrailing) {
-            // Drawn inside the window, under the chevron, so it never spills past the window edge.
+        .overlay {
+            // Drawn inside the window, under the chevron or at the right click, so it never spills past the window edge.
             if menuOpen {
-                ZStack(alignment: .topTrailing) {
-                    Color.black.opacity(0.001).onTapGesture { menuOpen = false }
-                    optionsMenu
-                        .padding(.top, WorkspaceChrome.toolbarHeight - 2).padding(.trailing, 8)
-                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+                GeometryReader { geometry in
+                    ZStack(alignment: menuAnchor == nil ? .topTrailing : .topLeading) {
+                        Color.black.opacity(0.001).onTapGesture { menuOpen = false }
+                        optionsMenu
+                            .padding(.top, menuAnchor == nil ? WorkspaceChrome.toolbarHeight - 2 : 0).padding(.trailing, menuAnchor == nil ? 8 : 0)
+                            .offset(x: menuAnchor.map { min(max($0.x, 8), max(8, geometry.size.width - 250)) } ?? 0,
+                                    y: menuAnchor.map { min(max($0.y, 8), max(8, geometry.size.height - 430)) } ?? 0)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: menuAnchor == nil ? .topTrailing : .topLeading)))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onExitCommand { menuOpen = false }
                 }
-                .onExitCommand { menuOpen = false }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .orcShowAppMenu)) { note in
+            guard let window = note.object as? NSWindow, window === NSApp.keyWindow || window.isKeyWindow,
+                  let point = (note.userInfo?["point"] as? NSValue)?.pointValue,
+                  let height = window.contentView?.bounds.height else { return }
+            menuAnchor = CGPoint(x: point.x, y: height - point.y)
+            menuOpen = true
         }
         .overlay {
             if let request = contextMenu {
@@ -389,48 +412,10 @@ struct FloatingPanelView: View {
                 }
             }
             }
-            if let app = selectedApp, app.runtimeFolderPath != nil {
-                Button { toggleEditor(app) } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 15))
-                        .foregroundStyle(selectedEditorApp?.id == app.id ? Color.primary : Color.secondary)
-                        .frame(width: 32, height: 32)
-                        .background(Color.primary.opacity(selectedEditorApp?.id == app.id ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
-                }
-                .help("Files of \(app.name): open and edit them")
-                .accessibilityLabel("Files")
-                let repo = versionControl.state(for: app)
-                Button { versionsOpen.toggle() } label: {
-                    GitHubMark()
-                        .fill(repo.updateAvailable ? Color.blue : (repo.hasChanges ? Color.orange : Color.secondary))
-                        .frame(width: 17, height: 17)
-                        .frame(width: 32, height: 32)
-                        // Open state: a grey plate, like the Files and chat buttons.
-                        .background(Color.primary.opacity(versionsOpen ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(alignment: .topTrailing) {
-                            if repo.hasChanges || repo.updateAvailable {
-                                Circle().fill(repo.updateAvailable ? Color.blue : Color.orange).frame(width: 7, height: 7).offset(x: -4, y: 4)
-                            }
-                        }
-                }
-                .help("Versions and GitHub · \(repo.versionLabel)")
-                .accessibilityLabel("Versions and GitHub")
+            ForEach(AppAction.allCases.filter { pinnedActions.contains($0) && $0.isAvailable(for: selectedApp) }) { action in
+                toolbarButton(action)
             }
-            // The Chat app is the chat itself: no side chat for it, and it has no files or versions either.
-            if selectedApp?.kind != "chat" {
-            Button { toggleAppChat() } label: {
-                Image(systemName: "bubble.left.and.bubble.right")
-                    .font(.system(size: 15))
-                    .foregroundStyle(isAppChatOpen && !versionsOpen && selectedApp != nil ? Color.primary : Color.secondary)
-                    .frame(width: 32, height: 32)
-                    // Open state: a grey plate, not an accent colour.
-                    .background(Color.primary.opacity(isAppChatOpen && !versionsOpen && selectedApp != nil ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
-            }
-            .disabled(selectedApp == nil)
-            .help(selectedApp.map { "Chat about \($0.name)" } ?? "Open an app to start its dedicated chat")
-            .accessibilityLabel("Toggle app chat")
-            }
-            Button { menuOpen.toggle() } label: {
+            Button { menuAnchor = nil; menuOpen.toggle() } label: {
                 Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(menuOpen ? Color.primary : Color.secondary)
                     .frame(width: 32, height: 32)
@@ -444,35 +429,98 @@ struct FloatingPanelView: View {
         .background(WorkspaceChrome.stripColor)
     }
 
+    private var pinnedActions: Set<AppAction> { AppAction.decode(pinnedRaw) }
+
+    private func togglePin(_ action: AppAction) {
+        var pinned = pinnedActions
+        if pinned.contains(action) { pinned.remove(action) } else { pinned.insert(action) }
+        pinnedRaw = AppAction.encode(pinned)
+    }
+
+    /// One action of the selected app, run from the options menu or from its pinned button in the toolbar.
+    private func perform(_ action: AppAction, _ app: MiniAppDefinition) {
+        switch action {
+        case .files: toggleEditor(app)
+        case .versions: versionsOpen.toggle()
+        case .chat: toggleAppChat()
+        case .tools: capabilitiesOpen = true
+        case .logs: toggleDock(.logs)
+        case .terminal: toggleDock(.terminal)
+        case .inspect: (AppToolRunner.webView(for: app.id) as? OrcWebView)?.showInspector()
+        case .clone: clone(app)
+        case .folder:
+            if let path = app.runtimeFolderPath { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+        }
+    }
+
+    /// Opens the bottom dock on a tab, or closes it when that tab is already showing.
+    private func toggleDock(_ tab: DockTab) {
+        if dockOpen && dockTab == tab { dockOpen = false } else { dockTab = tab; dockOpen = true }
+    }
+
+    private func isActive(_ action: AppAction) -> Bool {
+        switch action {
+        case .files: return selectedEditorApp?.id == selectedApp?.id && selectedApp != nil
+        case .versions: return versionsOpen
+        case .chat: return isAppChatOpen && !versionsOpen && selectedApp != nil
+        case .tools: return capabilitiesOpen
+        case .logs: return dockOpen && dockTab == .logs
+        case .terminal: return dockOpen && dockTab == .terminal
+        case .clone, .folder, .inspect: return false
+        }
+    }
+
+    @ViewBuilder
+    private func toolbarButton(_ action: AppAction) -> some View {
+        switch action {
+        case .versions:
+            if let app = selectedApp {
+                let repo = versionControl.state(for: app)
+                Button { perform(.versions, app) } label: {
+                    GitHubMark()
+                        .fill(repo.updateAvailable ? Color.blue : (repo.hasChanges ? Color.orange : Color.secondary))
+                        .frame(width: 17, height: 17)
+                        .frame(width: 32, height: 32)
+                        // Open state: a grey plate, like the other toolbar buttons.
+                        .background(Color.primary.opacity(versionsOpen ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(alignment: .topTrailing) {
+                            if repo.hasChanges || repo.updateAvailable {
+                                Circle().fill(repo.updateAvailable ? Color.blue : Color.orange).frame(width: 7, height: 7).offset(x: -4, y: 4)
+                            }
+                        }
+                }
+                .help("Versions and GitHub · \(repo.versionLabel)")
+                .accessibilityLabel("Versions and GitHub")
+            }
+        default:
+            Button {
+                if let app = selectedApp { perform(action, app) }
+            } label: {
+                Image(systemName: action.icon)
+                    .font(.system(size: 15))
+                    .foregroundStyle(isActive(action) ? Color.primary : Color.secondary)
+                    .frame(width: 32, height: 32)
+                    // Open state: a grey plate, not an accent colour.
+                    .background(Color.primary.opacity(isActive(action) ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .disabled(selectedApp == nil)
+            .help(selectedApp.map { action.help(for: $0) } ?? (action == .chat ? "Open an app to start its dedicated chat" : action.title))
+            .accessibilityLabel(action.title)
+        }
+    }
+
     /// The options popover: the selected app's actions first, then Orc's own.
     private var optionsMenu: some View {
         VStack(alignment: .leading, spacing: 2) {
             if let app = selectedApp, app.kind != "chat" {
                 OptionsSectionTitle(title: app.name)
-                if app.runtimeFolderPath != nil {
-                    OptionsRow(title: "Edit Files", icon: "chevron.left.forwardslash.chevron.right") {
-                        menuOpen = false
-                        openEditor(app)
-                    }
-                }
-                if app.runtimeWebManifest != nil {
-                    OptionsRow(title: "Tools and Skills", icon: "wrench.and.screwdriver",
-                               trailing: (app.runtimeWebManifest?.tools?.count).flatMap { $0 > 0 ? String($0) : nil }) {
-                        menuOpen = false
-                        capabilitiesOpen = true
-                    }
-                }
-                OptionsRow(title: "Versions and GitHub", icon: "clock.arrow.circlepath") {
-                    menuOpen = false
-                    versionsOpen = true
-                }
-                OptionsRow(title: "Chat about this app", icon: "bubble.left.and.bubble.right") { menuOpen = false; toggleAppChat() }
-                OptionsRow(title: "Clone App", icon: "plus.square.on.square") { menuOpen = false; clone(app) }
-                if let path = app.runtimeFolderPath {
-                    OptionsRow(title: "Show App Folder", icon: "folder") {
-                        menuOpen = false
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                    }
+                ForEach(AppAction.allCases.filter { $0.isAvailable(for: app) }) { action in
+                    OptionsPinnableRow(
+                        title: action.menuTitle, icon: action.icon, pinned: pinnedActions.contains(action),
+                        trailing: action == .tools ? (app.runtimeWebManifest?.tools?.count).flatMap { $0 > 0 ? String($0) : nil } : nil,
+                        action: { menuOpen = false; perform(action, app) },
+                        togglePin: { togglePin(action) }
+                    )
                 }
                 OptionsRow(title: "Delete App", icon: "trash", destructive: true) { menuOpen = false; store.deleteMiniApp(app) }
                 Divider().padding(.vertical, 6).padding(.horizontal, 8)
@@ -480,6 +528,8 @@ struct FloatingPanelView: View {
             OptionsSectionTitle(title: "Orc")
             OptionsRow(title: "Settings…", icon: "gearshape", trailing: "⌘,") { menuOpen = false; openSettings() }
             OptionsRow(title: "Open Apps Folder", icon: "folder.badge.gearshape") { menuOpen = false; store.openRuntimeMiniAppsFolder() }
+            OptionsRow(title: "Logs", icon: "text.alignleft") { menuOpen = false; dockTab = .logs; dockOpen = true }
+            OptionsRow(title: "Terminal", icon: "terminal") { menuOpen = false; dockTab = .terminal; dockOpen = true }
             OptionsRow(title: "Keyboard Shortcuts", icon: "keyboard", trailing: "⌘/") { menuOpen = false; shortcutsOpen = true }
         }
         .modifier(OptionsMenuChrome())

@@ -221,7 +221,10 @@ final class ComposerTextView: NSTextView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option])
-        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "v", attachClipboardImage() {
+        // The window offers key equivalents to every view, not only the focused one. Without this check an
+        // image ⌘V meant for a mini app's web view would be taken by the chat input.
+        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "v",
+           window?.firstResponder === self, attachClipboardImage() {
             return true
         }
         return super.performKeyEquivalent(with: event)
