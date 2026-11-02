@@ -178,7 +178,7 @@ struct WindowDragArea: NSViewRepresentable {
                 switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
                 case "Minimize": window.miniaturize(nil)
                 case "None": break
-                default: window.zoom(nil)
+                default: WindowZoom.toggle(window)
                 }
             } else {
                 // Where the pointer holds the window, relative to its origin.
@@ -198,4 +198,35 @@ struct WindowDragArea: NSViewRepresentable {
 
     func makeNSView(context: Context) -> DragView { DragView() }
     func updateNSView(_ view: DragView, context: Context) {}
+}
+
+/// Double-click zoom that also works when Orc opens already filling the screen. AppKit's `zoom` returns to the frame the
+/// window had before it zoomed, and a window restored at full size has none, so the double-click did nothing.
+enum WindowZoom {
+    private static let normalFrameKey = "OrcWorkspaceNormalFrame"
+
+    @MainActor static func toggle(_ window: NSWindow) {
+        guard let screen = window.screen ?? NSScreen.main, !window.styleMask.contains(.fullScreen) else { return window.zoom(nil) }
+        let visible = screen.visibleFrame
+        if fills(window.frame, visible) {
+            let saved = UserDefaults.standard.string(forKey: normalFrameKey).map(NSRectFromString)
+            let normal = saved.flatMap { visible.contains($0) && !fills($0, visible) ? $0 : nil } ?? defaultFrame(in: visible)
+            window.setFrame(normal, display: true, animate: true)
+        } else {
+            UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: normalFrameKey)
+            window.setFrame(visible, display: true, animate: true)
+        }
+    }
+
+    /// Covers the visible screen to within a few points on every side (a restored frame can also run past it).
+    private static func fills(_ frame: NSRect, _ visible: NSRect) -> Bool {
+        frame.contains(visible.insetBy(dx: 8, dy: 8))
+    }
+
+    /// No smaller size known yet: three quarters of the screen, centred.
+    private static func defaultFrame(in visible: NSRect) -> NSRect {
+        let size = NSSize(width: (visible.width * 0.75).rounded(), height: (visible.height * 0.75).rounded())
+        return NSRect(x: (visible.midX - size.width / 2).rounded(), y: (visible.midY - size.height / 2).rounded(),
+                      width: size.width, height: size.height)
+    }
 }
