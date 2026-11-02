@@ -37,6 +37,9 @@ final class ChatReplySession {
     private var claudeError: String?
     private var lastStderr = ""
     private let lock = NSLock()
+    private let startedAt = Date()
+    private var loggedSteps = Set<String>()
+    private var resultSeen = false
     private var stdoutClosed = false
     private var stderrClosed = false
     private var exited = false
@@ -289,7 +292,8 @@ final class ChatReplySession {
 
     private func finishIfReady(status: Int32?, force: Bool) {
         lock.lock()
-        guard !finished, exited, let status, force || (stdoutClosed && stderrClosed) else { lock.unlock(); return }
+        // Antigravity can hang while shutting down after it has sent its result; the answer is complete, so it does not wait for the exit.
+        guard !finished, exited || (force && resultSeen), let status, force || (stdoutClosed && stderrClosed) else { lock.unlock(); return }
         finished = true
         outputPipe.fileHandleForReading.readabilityHandler = nil
         errorPipe.fileHandleForReading.readabilityHandler = nil
@@ -349,7 +353,12 @@ final class ChatReplySession {
             return
         }
         if worker == .antigravity, !isError {
-            consumeStructured(antigravityParser.parse(line))
+            let output = antigravityParser.parse(line)
+            // Antigravity can think or explore for minutes without a word; the log shows where the time went.
+            for activity in output.activities where (activity.kind != "log" || activity.title == "Turn finished") && loggedSteps.insert("\(activity.id)|\(activity.running)").inserted {
+                AppLog.info("Antigravity +\(Int(Date().timeIntervalSince(startedAt)))s \(activity.title)\(activity.running ? "…" : "")\(activity.detail.map { ": " + String($0.prefix(80)) } ?? "")", source: "chat")
+            }
+            consumeStructured(output)
             return
         }
         if let activity = Self.activity(fromJSONLine: line) {
@@ -385,8 +394,28 @@ final class ChatReplySession {
             appendVisibleOutput(text)
             publishSnapshot(visibleOutputBuffer)
         }
-        if let answer = output.answer { claudeAnswer = answer }
+        if let answer = output.answer {
+            claudeAnswer = answer
+            if worker == .antigravity { finishAfterResult() }
+        }
         if let error = output.error { claudeError = error }
+    }
+
+    /// The result event is the end of the turn. If the CLI has not exited a moment later, stop it and complete the reply.
+    private func finishAfterResult() {
+        resultSeen = true
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); let done = self.finished; self.lock.unlock()
+            guard !done else { return }
+            AppLog.info("Antigravity did not exit after its result; stopping it.", source: "chat")
+            self.finishIfReady(status: 0, force: true)
+            self.terminate()
+            // A hung CLI ignores the polite request.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+                if self.process.isRunning { kill(self.process.processIdentifier, SIGKILL) }
+            }
+        }
     }
 
     private func appendVisibleOutput(_ text: String) {

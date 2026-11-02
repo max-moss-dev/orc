@@ -423,6 +423,10 @@ final class ChatStore: ObservableObject {
         let run = Run()
         runs[chatID] = run
         runningIDs.insert(chatID)
+        // Let the message and the reply bubble reach the screen first; building the prompt and starting the CLI come right after.
+        Task { @MainActor [self] in
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        guard runs[chatID]?.token == run.token else { return }
         var settings = AppSettings.defaults
         switch engine {
         case .codex: settings.codexPath = executable
@@ -541,6 +545,7 @@ final class ChatStore: ObservableObject {
         }
         session.start(input: appContext + "\n" + context, projectPath: miniApp?.runtimeFolderPath ?? directory.path,
                       worker: engine, model: model, settings: settings, memory: [], chatOnly: true, reasoningEffort: effort, sandbox: "read-only", imagePaths: imagePaths)
+        }
     }
 
     /// Stops the running reply and sends this queued message now; the other queued messages stay queued.
@@ -598,17 +603,26 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// Writes the history off the main thread: reading, merging and rewriting the file would hold up the screen on every send.
+    /// One serial queue keeps the writes in order, so the last snapshot is what ends up on disk.
+    private static let saveQueue = DispatchQueue(label: "orc.chat.save", qos: .utility)
+
     private func save() {
-        do {
-            var disk = (try? JSONDecoder().decode([LocalConversation].self, from: Data(contentsOf: file))) ?? []
-            // An empty chat is only a blank page: it is not history, so it never reaches the file (and old ones are cleared out).
-            disk.removeAll { $0.messages.isEmpty }
-            for conversation in conversations where touched.contains(conversation.id) && !conversation.messages.isEmpty {
-                if let k = disk.firstIndex(where: { $0.id == conversation.id }) { disk[k] = conversation }
-                else { disk.insert(conversation, at: 0) }
+        let snapshot = conversations.filter { touched.contains($0.id) && !$0.messages.isEmpty }
+        let file = file
+        Self.saveQueue.async { [weak self] in
+            do {
+                var disk = (try? JSONDecoder().decode([LocalConversation].self, from: Data(contentsOf: file))) ?? []
+                // An empty chat is only a blank page: it is not history, so it never reaches the file (and old ones are cleared out).
+                disk.removeAll { $0.messages.isEmpty }
+                for conversation in snapshot {
+                    if let k = disk.firstIndex(where: { $0.id == conversation.id }) { disk[k] = conversation }
+                    else { disk.insert(conversation, at: 0) }
+                }
+                try JSONEncoder().encode(disk).write(to: file, options: .atomic)
+            } catch {
+                DispatchQueue.main.async { self?.error = "Could not save this chat: \(error.localizedDescription)" }
             }
-            try JSONEncoder().encode(disk).write(to: file, options: .atomic)
         }
-        catch { self.error = "Could not save this chat: \(error.localizedDescription)" }
     }
 }
