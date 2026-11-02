@@ -49,13 +49,15 @@ enum AppSandbox {
         profile(home: home, readOnly: [appFolder] + runtimeRoots(forExecutable: executable, home: home), readWrite: [dataFolder])
     }
 
-    /// Profile for a Codex chat reply: reads the working tree, the CLI install and `~/.codex`; writes only `~/.codex` and temp.
+    /// Profile for a Codex chat reply: reads the working tree, the CLI install, `~/.codex` and the shared skills folder
+    /// `~/.agents/skills` (Codex walks it on start; a denied folder logs an error even when it does not exist); writes only
+    /// `~/.codex` and temp.
     /// `extraReadable` covers attached files outside the working tree; `workingDirectoryWritable` is only for a user-chosen workspace-write chat.
     static func codexChatProfile(home: String = NSHomeDirectory(), workingDirectory: String, executable: String,
                                  extraReadable: [String] = [], workingDirectoryWritable: Bool = false) -> String {
         let codexHome = ProcessInfo.processInfo.environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? home + "/.codex"
         return profile(home: home,
-                       readOnly: [workingDirectory] + extraReadable + runtimeRoots(forExecutable: executable, home: home),
+                       readOnly: [workingDirectory] + extraReadable + runtimeRoots(forExecutable: executable, home: home) + [home + "/.agents/skills"],
                        readWrite: [codexHome] + (workingDirectoryWritable ? [workingDirectory] : []))
     }
 

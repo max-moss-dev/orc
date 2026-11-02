@@ -33,7 +33,10 @@ final class UsageLimits: ObservableObject {
     func snapshot(for engine: WorkerKind) -> UsageSnapshot? { snapshots[engine.rawValue] }
 
     func record(_ snapshot: UsageSnapshot, for engine: WorkerKind) {
-        guard snapshot.windows != snapshots[engine.rawValue]?.windows else { return }
+        if let old = snapshots[engine.rawValue], old.windows == snapshot.windows {
+            // Nothing changed, but a newer check still means the numbers are current.
+            guard snapshot.updatedAt > old.updatedAt else { return }
+        }
         snapshots[engine.rawValue] = snapshot
         if let data = try? JSONEncoder().encode(snapshots) { UserDefaults.standard.set(data, forKey: Self.storageKey) }
     }
@@ -42,6 +45,38 @@ final class UsageLimits: ObservableObject {
     func refreshCodex() async {
         let found = await Task.detached { Self.latestCodexSnapshot() }.value
         if let found { record(found, for: .codex) }
+    }
+
+    private var claudeRefreshing = false
+    private var claudeCheckedAt = Date.distantPast
+
+    /// Claude Code: `claude -p /usage` prints the plan limits without calling a model (about 4 seconds). The `rate_limit_event` of a reply
+    /// only arrives with a reply, so without this the panel would show the numbers of the last one, however old. Throttled like Antigravity's.
+    func refreshClaude(force: Bool = false) async {
+        guard !claudeRefreshing, force || Date().timeIntervalSince(claudeCheckedAt) > 20,
+              let executable = WorkerKind.claude.chatExecutable else { return }
+        claudeRefreshing = true
+        defer { claudeRefreshing = false; claudeCheckedAt = Date() }
+        let output = await Task.detached { Self.runClaudeUsage(executable) }.value
+        let windows = Self.parseClaudeUsage(output ?? "")
+        if !windows.isEmpty { record(UsageSnapshot(windows: windows, updatedAt: Date()), for: .claude) }
+    }
+
+    nonisolated private static func runClaudeUsage(_ executable: String) -> String? {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["-p", "/usage", "--output-format", "text"]
+        process.environment = CLIEnvironment.build(forExecutableAtPath: executable)
+        process.currentDirectoryURL = URL(fileURLWithPath: NSHomeDirectory())
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30) { if process.isRunning { process.terminate() } }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 
     private var antigravityRefreshing = false
@@ -121,6 +156,52 @@ final class UsageLimits: ObservableObject {
             windows.append(UsageWindow(label: group + " · " + period, percent: min(100, max(0, 100 - remaining)), resetsAt: reset))
         }
         return windows
+    }
+
+    /// `claude -p /usage`: "Current session: 22% used · resets Nov 2 at 1:09pm (Europe/Zagreb)" and "Current week (all models): 4% used · resets
+    /// Nov 9 at 12:59am (Europe/Zagreb)", plus a line for each model that has a weekly limit of its own. The reset has no year, and is
+    /// only a time when it is within a day.
+    nonisolated static func parseClaudeUsage(_ text: String, now: Date = Date()) -> [UsageWindow] {
+        guard let regex = try? NSRegularExpression(pattern: #"^Current (session|week)(?: \(([^)]+)\))?: (\d+(?:\.\d+)?)% used · resets (.+?)(?: \(([^)]+)\))?$"#) else { return [] }
+        var windows: [UsageWindow] = []
+        for line in text.split(separator: "\n") {
+            let line = String(line).trimmingCharacters(in: .whitespaces)
+            let range = NSRange(line.startIndex..., in: line)
+            guard let match = regex.firstMatch(in: line, range: range) else { continue }
+            func group(_ i: Int) -> String? { Range(match.range(at: i), in: line).map { String(line[$0]) } }
+            guard let kind = group(1), let used = group(3).flatMap(Double.init), let when = group(4),
+                  let reset = claudeResetDate(when, zone: group(5), now: now) else { continue }
+            let label = kind == "session" ? "5-hour limit" : "Weekly · " + (group(2) ?? "all models")
+            windows.append(UsageWindow(label: label, percent: min(100, max(0, used)), resetsAt: reset))
+        }
+        return windows
+    }
+
+    nonisolated private static func claudeResetDate(_ text: String, zone: String?, now: Date) -> Date? {
+        var calendar = Calendar(identifier: .gregorian)
+        let timeZone = zone.flatMap { TimeZone(identifier: $0) } ?? .current
+        calendar.timeZone = timeZone
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        let cleaned = text.replacingOccurrences(of: " at ", with: " ")
+        for format in ["MMM d h:mma", "MMM d ha"] {
+            formatter.dateFormat = format
+            guard let parsed = formatter.date(from: cleaned) else { continue }
+            var parts = calendar.dateComponents([.month, .day, .hour, .minute], from: parsed)
+            parts.year = calendar.component(.year, from: now)
+            guard var date = calendar.date(from: parts) else { continue }
+            // No year is given: a date long past is next year's.
+            if date < now.addingTimeInterval(-180 * 86400), let next = calendar.date(byAdding: .year, value: 1, to: date) { date = next }
+            return date
+        }
+        for format in ["h:mma", "ha"] {
+            formatter.dateFormat = format
+            guard let parsed = formatter.date(from: cleaned) else { continue }
+            let time = calendar.dateComponents([.hour, .minute], from: parsed)
+            return calendar.nextDate(after: now.addingTimeInterval(-60), matching: time, matchingPolicy: .nextTime)
+        }
+        return nil
     }
 
     nonisolated private static func label(minutes: Int) -> String {

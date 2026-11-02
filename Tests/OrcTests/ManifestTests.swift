@@ -65,6 +65,21 @@ import Testing
         #expect(result.artifact.html == "<script>function mark() { before = 1; } const q = \"a\\b\";\n</script>")
     }
 
+    @Test func missingLastBraceBeforeFenceIsClosed() throws {
+        let reply = "Blue accent.\n\n```orc-miniapp\n{\"name\":\"Notes\",\"html\":\"<p>}</p>\",\"files\":{\"css/a.css\":\".a{color:blue}\"}\n```\n\nDone."
+        let result = try #require(try ChatMiniAppArtifact.extract(from: reply))
+        #expect(result.artifact.files?["css/a.css"] == ".a{color:blue}")
+        #expect(result.visibleText.hasPrefix("Blue accent."))
+        #expect(result.visibleText.hasSuffix("Done."))
+        #expect(!result.visibleText.contains("```"))
+    }
+
+    @Test func replyCutInsideAStringStaysIncomplete() {
+        #expect(throws: ChatMiniAppArtifact.ArtifactError.self) {
+            try ChatMiniAppArtifact.extract(from: "```orc-miniapp\n{\"name\":\"A\",\"html\":\"<p>```")
+        }
+    }
+
     @Test func badArtifactSaysWhatIsWrong() {
         do {
             _ = try ChatMiniAppArtifact.extract(from: "```orc-miniapp\n{\"html\":\"<p>hi</p>\"}\n```")

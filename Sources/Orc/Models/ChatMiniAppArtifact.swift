@@ -27,14 +27,21 @@ struct ChatMiniAppArtifact: Decodable {
         let remaining = response[start.upperBound...]
         // The JSON ends where its top-level object closes, not at the next fence: app code often contains ``` itself
         // (markdown editors, code blocks), which would cut the JSON in the middle of a string.
-        guard let object = jsonObjectRange(in: remaining) else {
+        let json: Substring
+        let end: Substring.Index
+        if let object = jsonObjectRange(in: remaining) {
+            json = remaining[object]
+            let afterJSON = remaining[object.upperBound...]
+            end = afterJSON.range(of: "```").map { $0.upperBound } ?? afterJSON.endIndex
+        } else if let fence = remaining.range(of: "```", options: .backwards),
+                  let closed = closingUnclosedObject(remaining[..<fence.lowerBound]) {
+            // Models now and then drop the last closing brace (`"}` for `"}}`) before the closing fence; the block is otherwise whole.
+            json = Substring(closed)
+            end = fence.upperBound
+        } else {
             throw ArtifactError.invalid("The app response was incomplete. Ask Chat to try again.")
         }
-        let json = remaining[object]
         guard json.utf8.count <= 2_000_000 else { throw ArtifactError.invalid("The generated app is too large.") }
-        let afterJSON = remaining[object.upperBound...]
-        let fence = afterJSON.range(of: "```")
-        let end = fence.map { $0.upperBound } ?? afterJSON.endIndex
         let artifact: Self
         do {
             artifact = try JSONDecoder().decode(Self.self, from: Data(json.utf8))
@@ -98,6 +105,30 @@ struct ChatMiniAppArtifact: Decodable {
             index = text.index(after: index)
         }
         return nil
+    }
+
+    /// `text` with the braces it leaves open closed, when it ends between values (not inside a string) and only a few are missing.
+    static func closingUnclosedObject(_ text: Substring) -> String? {
+        guard let open = text.firstIndex(of: "{") else { return nil }
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for char in text[open...] {
+            if inString {
+                if escaped { escaped = false }
+                else if char == "\\" { escaped = true }
+                else if char == "\"" { inString = false }
+            } else if char == "\"" {
+                inString = true
+            } else if char == "{" {
+                depth += 1
+            } else if char == "}" {
+                depth -= 1
+                if depth == 0 { return nil }
+            }
+        }
+        guard !inString, (1...2).contains(depth) else { return nil }
+        return text[open...].trimmingCharacters(in: .whitespacesAndNewlines) + String(repeating: "}", count: depth)
     }
 
     /// The JSON with every backslash inside a string that does not start a valid escape removed (`\ ` becomes ` `).

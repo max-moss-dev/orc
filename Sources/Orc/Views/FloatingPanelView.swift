@@ -69,6 +69,7 @@ struct FloatingPanelView: View {
     @State private var restoredWorkspace = false
     @ObservedObject private var versionControl = AppVersionControl.shared
     @ObservedObject private var notices = AppNotices.shared
+    @ObservedObject private var chatActivity = AppChatStatus.shared
     @ObservedObject private var backgrounds = WebBackgroundTracker.shared
     @State private var searchFocused = true
     /// Index into `filteredApps` of the card Tab has moved to; Return opens it.
@@ -507,10 +508,41 @@ struct FloatingPanelView: View {
                     .frame(width: 32, height: 32)
                     // Open state: a grey plate, not an accent colour.
                     .background(Color.primary.opacity(isActive(action) ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(alignment: .topTrailing) {
+                        if action == .chat, let state = selectedApp.flatMap({ chatActivity.states[$0.id] }) { AppChatStatusBadge(state: state).offset(x: -4, y: 4) }
+                    }
             }
             .disabled(selectedApp == nil)
-            .help(selectedApp.map { action.help(for: $0) } ?? (action == .chat ? "Open an app to start its dedicated chat" : action.title))
+            .help(chatHelp(action) ?? selectedApp.map { action.help(for: $0) } ?? (action == .chat ? "Open an app to start its dedicated chat" : action.title))
             .accessibilityLabel(action.title)
+        }
+    }
+
+    /// Menu rows show the same state as the toolbar buttons: the GitHub mark's colour, the chat's mark.
+    private func menuIconTint(_ action: AppAction, _ app: MiniAppDefinition) -> Color? {
+        guard action == .versions else { return nil }
+        let repo = versionControl.state(for: app)
+        return repo.updateAvailable ? .blue : repo.hasChanges ? .orange : nil
+    }
+
+    private func menuIconMark(_ action: AppAction, _ app: MiniAppDefinition) -> AnyView? {
+        switch action {
+        case .chat:
+            return chatActivity.states[app.id].map { AnyView(AppChatStatusBadge(state: $0)) }
+        case .versions:
+            let repo = versionControl.state(for: app)
+            guard repo.hasChanges || repo.updateAvailable else { return nil }
+            return AnyView(Circle().fill(repo.updateAvailable ? Color.blue : Color.orange).frame(width: 6, height: 6))
+        default: return nil
+        }
+    }
+
+    private func chatHelp(_ action: AppAction) -> String? {
+        guard action == .chat, let state = selectedApp.flatMap({ chatActivity.states[$0.id] }) else { return nil }
+        switch state {
+        case .running: return "Chat is answering"
+        case .replied: return "Chat replied"
+        case .failed: return "Chat reply failed"
         }
     }
 
@@ -526,6 +558,7 @@ struct FloatingPanelView: View {
                     OptionsPinnableRow(
                         title: action.menuTitle, icon: action.icon, pinned: pinnedActions.contains(action),
                         trailing: action == .tools ? (app.runtimeWebManifest?.tools?.count).flatMap { $0 > 0 ? String($0) : nil } : action.shortcut,
+                        iconTint: menuIconTint(action, app), iconMark: menuIconMark(action, app),
                         action: { menuOpen = false; perform(action, app) },
                         togglePin: { togglePin(action) }
                     )
@@ -1091,3 +1124,26 @@ private struct PromptMiniAppFullView: View {
     }
 }
 
+
+/// The app chat button's corner mark: a small spinning ring while it answers, a dot for an unread reply (blue) or failure (red).
+struct AppChatStatusBadge: View {
+    let state: AppChatStatus.State
+    @State private var spin = false
+
+    var body: some View {
+        Group {
+            switch state {
+            case .running:
+                Circle().trim(from: 0, to: 0.7)
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                    .frame(width: 8, height: 8)
+                    .rotationEffect(.degrees(spin ? 360 : 0))
+                    .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: spin)
+                    .onAppear { spin = true }
+            case .replied: Circle().fill(Color.blue).frame(width: 7, height: 7)
+            case .failed: Circle().fill(Color.red).frame(width: 7, height: 7)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}

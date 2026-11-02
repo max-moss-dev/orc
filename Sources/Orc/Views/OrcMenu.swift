@@ -52,15 +52,21 @@ struct OptionsRowLabel: View {
     /// Secondary text at the trailing edge: a shortcut number or the current value of a submenu.
     var trailing: String?
     var disclosure = false
+    /// The icon's colour and corner mark when it shows a state, as its toolbar button does (GitHub changes, a chat answering).
+    var iconTint: Color?
+    var iconMark: AnyView?
     var body: some View {
         HStack(spacing: 10) {
             if let icon {
-                if icon == AppAction.gitHubIcon {
-                    GitHubMark().fill(Color.secondary).frame(width: 14, height: 14).frame(width: 18)
-                } else {
-                    Image(systemName: icon).font(.system(size: 13)).frame(width: 18)
-                        .foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : Color.secondary)
+                Group {
+                    if icon == AppAction.gitHubIcon {
+                        GitHubMark().fill(iconTint ?? Color.secondary).frame(width: 14, height: 14).frame(width: 18)
+                    } else {
+                        Image(systemName: icon).font(.system(size: 13)).frame(width: 18)
+                            .foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : iconTint ?? Color.secondary)
+                    }
                 }
+                .overlay(alignment: .topTrailing) { iconMark?.offset(x: 5, y: -5) }
             }
             Text(title).font(.system(size: 13)).foregroundStyle(destructive ? WorkspaceChrome.destructiveColor : Color.primary)
             Spacer(minLength: 8)
@@ -98,10 +104,13 @@ struct OptionsRow: View {
     var checked = false
     var trailing: String?
     var disclosure = false
+    var iconTint: Color?
+    var iconMark: AnyView?
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            OptionsRowLabel(title: title, icon: icon, destructive: destructive, checked: checked, trailing: trailing, disclosure: disclosure)
+            OptionsRowLabel(title: title, icon: icon, destructive: destructive, checked: checked, trailing: trailing, disclosure: disclosure,
+                            iconTint: iconTint, iconMark: iconMark)
         }
         .buttonStyle(OptionsRowStyle())
     }
@@ -338,13 +347,15 @@ struct OptionsPinnableRow: View {
     var icon: String?
     var pinned: Bool
     var trailing: String?
+    var iconTint: Color?
+    var iconMark: AnyView?
     let action: () -> Void
     let togglePin: () -> Void
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 2) {
-            OptionsRow(title: title, icon: icon, trailing: hovering ? nil : trailing, action: action)
+            OptionsRow(title: title, icon: icon, trailing: hovering ? nil : trailing, iconTint: iconTint, iconMark: iconMark, action: action)
             Button(action: togglePin) {
                 Image(systemName: pinned ? "pin.fill" : "pin")
                     .font(.system(size: 11))

@@ -168,8 +168,9 @@ struct ChatMiniAppView: View {
             }
         }
         .animation(.easeOut(duration: 0.12), value: engineMenuOpen)
-        .onAppear { focused = true; chat.reloadHistory(); Task { await limits.refreshCodex(); await limits.refreshAntigravity(); await health.refresh() } }
-        .onDisappear { dictation.stop() }
+        .onAppear { focused = true; chat.reloadHistory(); Task { await limits.refreshCodex(); await limits.refreshClaude(); await limits.refreshAntigravity(); await health.refresh() } }
+        .onAppear { chat.viewAppeared() }
+        .onDisappear { dictation.stop(); chat.viewDisappeared() }
     }
 
     private var header: some View {
@@ -468,7 +469,7 @@ struct ChatMiniAppView: View {
         let snapshot = limits.snapshot(for: chat.engine)
         let shown = UsageLimits.windows(snapshot, for: chat.engine, model: chat.selectedModel).windows
         let peak = shown.map(\.percent).max() ?? 0
-        return Button { usageOpen.toggle(); Task { await limits.refreshCodex(); await limits.refreshAntigravity() } } label: {
+        return Button { usageOpen.toggle(); Task { await limits.refreshCodex(); await limits.refreshClaude(); await limits.refreshAntigravity() } } label: {
             ZStack {
                 Circle().stroke(Color.primary.opacity(0.18), lineWidth: 2)
                 Circle().trim(from: 0, to: CGFloat(peak / 100))
@@ -909,6 +910,46 @@ private struct ShellRequestCard: View {
     }
 }
 
+/// A file sent with a message: an image shows as a small thumbnail, anything else as a quiet name chip. A click opens it full size.
+private struct SentAttachment: View {
+    let name: String
+    let url: URL
+    @State private var image: NSImage?
+    @State private var hovering = false
+
+    private var exists: Bool { FileManager.default.fileExists(atPath: url.path) }
+    private var shownName: String { name.hasPrefix("Pasted image ") ? "Clipboard image" : name }
+
+    var body: some View {
+        Button { AttachmentPreviewController.shared.show(url) } label: {
+            Group {
+                if let image {
+                    Image(nsImage: image).resizable().scaledToFill()
+                        .frame(width: 88, height: 60).clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                } else {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc").font(.system(size: 11))
+                        Text(shownName).font(.system(size: 12)).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160, alignment: .leading)
+                    }
+                    .foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 6)
+                }
+            }
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(hovering ? 0.22 : 0.1), lineWidth: 0.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(exists ? "\(shownName) · open full size" : "\(shownName) is no longer on disk")
+        .disabled(!exists)
+        .opacity(exists ? 1 : 0.5)
+        .task(id: url) {
+            guard ["png", "jpg", "jpeg", "webp", "gif"].contains(url.pathExtension.lowercased()) else { return }
+            image = await Task.detached { NSImage(contentsOf: url) }.value
+        }
+    }
+}
+
 private struct ChatResponseView: View {
     let message: LocalChatMessage
     let running: Bool
@@ -963,16 +1004,10 @@ private struct ChatResponseView: View {
                         Text(message.text.components(separatedBy: "\n\nAttached file:").first ?? message.text)
                             .textSelection(.enabled).font(.system(size: 15))
                         if let files = message.attachments, !files.isEmpty {
-                            ForEach(Array(files.enumerated()), id: \.offset) { index, name in
-                                let url = attachmentURL(at: index, name: name)
-                                Button { AttachmentPreviewController.shared.show(url) } label: {
-                                    Label(name.hasPrefix("Pasted image ") ? "Clipboard image" : name, systemImage: "photo")
-                                        .font(.caption).lineLimit(1).padding(.horizontal, 8).padding(.vertical, 5)
-                                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                            WrapLayout {
+                                ForEach(Array(files.enumerated()), id: \.offset) { index, name in
+                                    SentAttachment(name: name, url: attachmentURL(at: index, name: name))
                                 }
-                                .buttonStyle(.plain)
-                                .help("Open full-size attachment")
-                                .disabled(!FileManager.default.fileExists(atPath: url.path))
                             }
                         }
                     }.padding(16).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))

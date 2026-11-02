@@ -51,6 +51,14 @@ extension Notification.Name {
     static let orcChatSelectionChanged = Notification.Name("OrcChatSelectionChanged")
 }
 
+/// What each app's chat is doing, keyed by app, so the toolbar can show it without loading the chat.
+@MainActor
+final class AppChatStatus: ObservableObject {
+    static let shared = AppChatStatus()
+    enum State { case running, replied, failed }
+    @Published var states: [UUID: State] = [:]
+}
+
 @MainActor
 final class ChatStore: ObservableObject {
     static let shared = ChatStore()
@@ -102,7 +110,10 @@ final class ChatStore: ObservableObject {
     @Published var selectedID: UUID?
     /// Conversations this store has opened. Only these are written back, so stores sharing a file never clobber each other.
     private var touched: Set<UUID> = []
-    @Published private(set) var runningIDs: Set<UUID> = [] 
+    @Published private(set) var runningIDs: Set<UUID> = [] { didSet { publishActivity() } }
+    /// Replies that ended while no chat view showed this store, by conversation: true when it failed.
+    private var unseen: [UUID: Bool] = [:]
+    private var viewers = 0
     @Published private(set) var queued: [UUID: [String]] = [:]
     @Published private(set) var error: String?
     private final class Run {
@@ -495,6 +506,7 @@ final class ChatStore: ObservableObject {
 
                 let tool = ChatToolCall.extract(from: afterShell, scopedApp: scopedApp) { AppStore.shared.miniApp(with: $0) }
                 let text = tool?.visibleText ?? afterShell
+                var installFailed = false
                 do {
                     if let result = try ChatMiniAppArtifact.extract(from: text) {
                         let app = try AppStore.shared.installChatMiniApp(result.artifact, scopedApp: scopedApp)
@@ -510,6 +522,7 @@ final class ChatStore: ObservableObject {
                     }
                 } catch {
                     // Keep the reply: a big app takes minutes to generate, and the file lets it be fixed or retried.
+                    installFailed = true
                     let saved = Self.saveFailedReply(text)
                     AppLog.error("App install failed: \(error.localizedDescription)" + (saved.map { " (reply saved to \($0.path))" } ?? ""),
                                  source: "chat", app: scopedApp?.logKey)
@@ -547,6 +560,7 @@ final class ChatStore: ObservableObject {
                         self.save()
                     }
                 }
+                self.noteOutcome(chatID, failed: installFailed)
                 self.finish(chatID)
             case .failed(let message):
                 self.conversations[i].messages[j].finishedAt = Date()
@@ -556,6 +570,7 @@ final class ChatStore: ObservableObject {
                 if self.conversations[i].messages[j].text.isEmpty {
                     self.conversations[i].messages.remove(at: j)
                 }
+                self.noteOutcome(chatID, failed: true)
                 self.finish(chatID)
             }
         }
@@ -612,6 +627,28 @@ final class ChatStore: ObservableObject {
         }
         runningIDs.remove(chatID)
         save()
+    }
+
+    /// A chat view showing this store came on screen: its replies count as read.
+    func viewAppeared() {
+        viewers += 1
+        unseen.removeAll()
+        publishActivity()
+    }
+
+    func viewDisappeared() { viewers = max(0, viewers - 1) }
+
+    private func noteOutcome(_ chatID: UUID, failed: Bool) {
+        guard viewers == 0 else { return }
+        unseen[chatID] = failed || unseen[chatID] == true
+    }
+
+    /// An app chat's state for its toolbar button: answering, answered unread, or failed unread.
+    private func publishActivity() {
+        guard let id = miniApp?.id else { return }
+        let state: AppChatStatus.State? = !runningIDs.isEmpty ? .running
+            : unseen.values.contains(true) ? .failed : unseen.isEmpty ? nil : .replied
+        if AppChatStatus.shared.states[id] != state { AppChatStatus.shared.states[id] = state }
     }
 
     private func finish(_ chatID: UUID) {
