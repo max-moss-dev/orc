@@ -779,30 +779,38 @@ private struct OpenAppPill: View {
     }
 }
 
-/// The code of the app being written, as it streams in: the last lines and the size so far.
-private struct BuildPreviewCard: View {
-    let code: String
-    let size: Int
+/// One file of the app being written: a collapsed row with its name, size and state; it opens on the end of its code.
+private struct BuildFileRow: View {
+    let file: ChatBuildFile
+    @State private var open = false
 
     var body: some View {
-        let lines = code.split(separator: "\n", omittingEmptySubsequences: false).suffix(16).joined(separator: "\n")
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                OrcLoader(size: 14)
-                Text("Writing the app").font(.system(size: 13, weight: .semibold))
-                Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)).font(.system(size: 12)).foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 5) {
+            Button { open.toggle() } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: file.done ? "checkmark" : "pencil").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.5, green: 0.72, blue: 0.98)).frame(width: 16)
+                    Text(file.done ? "Wrote" : "Writing").font(.system(size: 13, weight: .medium))
+                    Text(file.name).font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+                        .font(.system(size: 11)).foregroundStyle(.tertiary)
+                    Spacer(minLength: 0)
+                    Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
             }
-            Text(lines).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
-                .lineLimit(16).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10).background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .mask(LinearGradient(colors: [.clear, .black, .black], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.35)))
+            .buttonStyle(.plain).help(open ? "Hide the code" : "Show the end of the code")
+            if open {
+                Text(file.tail.split(separator: "\n", omittingEmptySubsequences: false).suffix(30).joined(separator: "\n"))
+                    .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Color.primary.opacity(0.72))
+                    .lineLimit(30).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .padding(.leading, 24)
+            }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
     }
 }
 
@@ -934,6 +942,12 @@ private struct ChatResponseView: View {
         return ChatConfiguration.directory.appendingPathComponent("Attachments").appendingPathComponent(name)
     }
 
+    /// What the header names while the reply runs: the file being written, else the latest step.
+    private var currentStep: String {
+        if let file = message.buildFiles?.last { return "Writing \(file.name)" }
+        return message.activity?.last(where: { !ChatActivityLog.isBookkeeping($0) })?.title ?? "Thinking…"
+    }
+
     var body: some View {
         content
             .onAppear { if running { details = true } }
@@ -973,7 +987,7 @@ private struct ChatResponseView: View {
                                     if running { OrcLoader(size: 16) }
                                     Text("\(running ? "Working" : "Worked") for \(Self.duration(end.timeIntervalSince(start)))")
                                     if running && !details {
-                                        Text("· \(message.activity?.last(where: { !ChatActivityLog.isBookkeeping($0) })?.title ?? "Thinking…")").lineLimit(1)
+                                        Text("· \(currentStep)").lineLimit(1)
                                     }
                                     if !running, let tokens = ChatActivityLog.totalTokens(message.activity ?? []) {
                                         Text("· \(Self.compact(tokens)) tokens").foregroundStyle(.tertiary)
@@ -989,7 +1003,7 @@ private struct ChatResponseView: View {
                         }
                         if details {
                             ChatActivityLog(steps: message.activity ?? [], running: running, engineName: engineName,
-                                            model: message.model)
+                                            model: message.model, files: running ? message.buildFiles ?? [] : [])
                         }
                     }
                 }
@@ -1001,9 +1015,6 @@ private struct ChatResponseView: View {
                 } else {
                     ChatMarkdown(text: message.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if running, let preview = message.buildPreview {
-                    BuildPreviewCard(code: preview, size: message.buildSize ?? preview.utf8.count)
                 }
                 if let call = message.toolCall {
                     ToolCallCard(call: call)
@@ -1047,6 +1058,8 @@ private struct ChatActivityLog: View {
     let running: Bool
     let engineName: String
     var model: String?
+    /// The app files being written, listed after the steps so all progress sits in one place.
+    var files: [ChatBuildFile] = []
     @State private var expanded: Set<String> = []
 
     /// Session start and turn end are bookkeeping, not work; they feed the footer instead of the list.
@@ -1088,15 +1101,16 @@ private struct ChatActivityLog: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(work) { step in row(step) }
-                        if running {
+                        ForEach(files) { file in BuildFileRow(file: file) }
+                        // The header carries the one loader; this line only says how long the model has been quiet.
+                        if running && files.isEmpty {
                             TimelineView(.periodic(from: .now, by: 1)) { context in
                                 let last = steps.last?.at
-                                HStack(spacing: 8) {
-                                    OrcLoader(size: 14)
-                                    Text(last.map { "Waiting for the model… \(max(0, Int(context.date.timeIntervalSince($0))))s since the last update" } ?? "Starting \(engineName)…")
-                                }.font(.system(size: 12)).foregroundStyle(.secondary)
-                            }.id("live")
+                                Text(last.map { "Waiting for the model… \(max(0, Int(context.date.timeIntervalSince($0))))s since the last update" } ?? "Starting \(engineName)…")
+                                    .font(.system(size: 12)).foregroundStyle(.tertiary).padding(.leading, 24)
+                            }
                         }
+                        Color.clear.frame(height: 0).id("live")
                         footer
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
@@ -1104,33 +1118,40 @@ private struct ChatActivityLog: View {
                 .frame(maxHeight: 300)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-                .onChangeCompat(of: steps.count) { _ in proxy.scrollTo(running ? "live" : work.last?.id, anchor: .bottom) }
+                .onChangeCompat(of: steps.count + files.count) { _ in proxy.scrollTo(running ? "live" : work.last?.id, anchor: .bottom) }
             }
         }
     }
 
+    /// A step is one line: the verb and, after it, the first line of its target or output. Details open on a click.
     private func row(_ step: ChatActivity) -> some View {
         let look = style(step.kind)
         let detail = step.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let open = expanded.contains(step.id)
-        let long = detail.split(separator: "\n", omittingEmptySubsequences: false).count > 3 || detail.count > 240
+        let summary = detail.split(separator: "\n").first.map(String.init) ?? ""
+        let more = detail.contains("\n") || detail.count > 60
         return VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: look.icon).font(.system(size: 11, weight: .semibold)).foregroundStyle(look.color).frame(width: 16)
-                Text(step.title).font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(step.kind == "error" ? WorkspaceChrome.destructiveColor : Color.primary)
-                if step.running && running { OrcLoader(size: 12) }
-                Spacer(minLength: 0)
-                if long {
-                    Button { if open { expanded.remove(step.id) } else { expanded.insert(step.id) } } label: {
-                        Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold))
+            Button { if open { expanded.remove(step.id) } else { expanded.insert(step.id) } } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: look.icon).font(.system(size: 11, weight: .semibold)).foregroundStyle(look.color).frame(width: 16)
+                        .opacity(step.running && running ? 0.55 : 1)
+                    Text(step.title).font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(step.kind == "error" ? WorkspaceChrome.destructiveColor : Color.primary)
+                    if !open, !summary.isEmpty {
+                        Text(summary).font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
                     }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).help(open ? "Collapse" : "Show all")
+                    Spacer(minLength: 0)
+                    if more {
+                        Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    }
                 }
+                .contentShape(Rectangle())
             }
-            if !detail.isEmpty {
+            .buttonStyle(.plain).disabled(!more).help(more ? (open ? "Collapse" : "Show all") : "")
+            if open, !detail.isEmpty {
                 Text(detail).font(.system(size: 12, design: .monospaced)).foregroundStyle(Color.primary.opacity(0.72))
-                    .lineLimit(open ? 60 : 3).textSelection(.enabled)
+                    .lineLimit(60).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10).padding(.vertical, 7)
                     .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 8, style: .continuous))

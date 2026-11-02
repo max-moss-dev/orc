@@ -69,3 +69,12 @@ Rules for apps (also in the chat's app-builder instructions): put `cursor` on th
 
 - App icons: `AppTint.color(for:)`, a stable hue per app from a fixed set without purples. Tiles use the hue at 17%.
 - All chrome colours live in `WorkspaceChrome` (`FloatingPanelController.swift`) with light and dark values.
+
+## Chat reply progress
+
+Code: `ChatResponseView`, `ChatActivityLog` and `BuildFileRow` in `Sources/Orc/Views/ChatMiniAppView.swift`.
+
+- One loader per reply, in the "Working for …" header. Steps, files and the "Waiting for the model…" line never get their own.
+- All progress sits in one panel above the reply text: the steps, then the app files being written. Nothing about progress is shown below the text.
+- A step is one collapsed line: the verb plus the first line of its target or output; a click opens the full detail.
+- App files show as rows (Writing / Wrote, path, size); a click opens the end of that file's code. While a file is being written the header names it.

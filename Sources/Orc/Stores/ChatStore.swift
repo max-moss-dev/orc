@@ -37,9 +37,19 @@ struct LocalChatMessage: Codable, Identifiable {
     var shell: ChatShellRequest?
     /// A tool of an app the chat called, with its result.
     var toolCall: ChatToolCall?
-    /// While an app is being written: the tail of its code and its size, for the live preview. Cleared when the reply ends.
-    var buildPreview: String?
+    /// While an app is being written: the files so far and the total size, for the live progress. Cleared when the reply ends.
+    var buildFiles: [ChatBuildFile]?
     var buildSize: Int?
+}
+
+/// One file of an app while the chat writes it.
+struct ChatBuildFile: Codable, Equatable, Identifiable {
+    var name: String
+    var size: Int
+    /// The end of what is written so far, readable.
+    var tail: String
+    var done: Bool
+    var id: String { name }
 }
 
 struct LocalConversation: Codable, Identifiable {
@@ -288,6 +298,25 @@ final class ChatStore: ObservableObject {
         return (try? text.write(to: url, atomically: true, encoding: .utf8)) == nil ? nil : url
     }
 
+    /// The files of an app being streamed, in the order they are written: index.html from "html", the rest from "files".
+    /// The code sits in JSON strings, where every quote inside is escaped, so a bare `"name.ext": "` is always a key.
+    static func buildFiles(_ raw: String) -> [ChatBuildFile] {
+        guard let regex = try? NSRegularExpression(pattern: #""(html|[^"\\\s]+\.[A-Za-z0-9]{1,5})"\s*:\s*""#) else { return [] }
+        let text = raw as NSString
+        let matches = regex.matches(in: raw, range: NSRange(location: 0, length: text.length))
+        return matches.enumerated().map { index, match in
+            let name = text.substring(with: match.range(at: 1))
+            let start = match.range.location + match.range.length
+            let end = index + 1 < matches.count ? matches[index + 1].range.location : text.length
+            var body = text.substring(with: NSRange(location: start, length: end - start))
+            let done = index + 1 < matches.count
+            // A finished file ends at its closing quote; what follows is the JSON around the next key.
+            if done, let close = body.range(of: #"(?<!\\)"\s*[,}]"#, options: .regularExpression) { body = String(body[..<close.lowerBound]) }
+            return ChatBuildFile(name: name == "html" ? "index.html" : name, size: body.utf8.count,
+                                 tail: readablePreview(body, limit: 1500), done: done)
+        }
+    }
+
     /// The end of the app code being streamed, readable: the code sits inside a JSON string, so its escapes are undone for display.
     static func readablePreview(_ raw: String, limit: Int = 4000) -> String {
         String(raw.suffix(limit))
@@ -457,12 +486,12 @@ final class ChatStore: ObservableObject {
                 self.conversations[i].messages[j].text = visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (hasCode ? "Building the app…" : visible) : visible
                 if hasCode {
                     let code = pieces.dropFirst().joined(separator: ChatMiniAppArtifact.marker)
-                    self.conversations[i].messages[j].buildPreview = Self.readablePreview(code)
+                    self.conversations[i].messages[j].buildFiles = Self.buildFiles(code)
                     self.conversations[i].messages[j].buildSize = code.utf8.count
                 }
             case .completed(let text):
                 self.conversations[i].messages[j].finishedAt = Date()
-                self.conversations[i].messages[j].buildPreview = nil
+                self.conversations[i].messages[j].buildFiles = nil
                 self.conversations[i].messages[j].buildSize = nil
                 let git = ChatGitCommand.extract(from: text)
                 let afterGit = git?.visibleText ?? text
@@ -527,7 +556,7 @@ final class ChatStore: ObservableObject {
                 self.finish(chatID)
             case .failed(let message):
                 self.conversations[i].messages[j].finishedAt = Date()
-                self.conversations[i].messages[j].buildPreview = nil
+                self.conversations[i].messages[j].buildFiles = nil
                 self.conversations[i].messages[j].buildSize = nil
                 self.error = message
                 if self.conversations[i].messages[j].text.isEmpty {
