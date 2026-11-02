@@ -59,6 +59,12 @@ import Testing
         }
     }
 
+    @Test func strayBackslashInCodeIsDropped() throws {
+        let reply = #"```orc-miniapp"# + "\n" + #"{"name":"Notes","html":"<script>function mark() {\ before = 1; } const q = \"a\\b\";\n</script>"}"# + "\n```"
+        let result = try #require(try ChatMiniAppArtifact.extract(from: reply))
+        #expect(result.artifact.html == "<script>function mark() { before = 1; } const q = \"a\\b\";\n</script>")
+    }
+
     @Test func badArtifactSaysWhatIsWrong() {
         do {
             _ = try ChatMiniAppArtifact.extract(from: "```orc-miniapp\n{\"html\":\"<p>hi</p>\"}\n```")

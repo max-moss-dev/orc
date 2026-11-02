@@ -384,9 +384,8 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// The engine cannot change while a chat reply is still being generated.
+    /// The engine for the next replies; one that is already running keeps the engine it started with.
     func setChatWorker(_ worker: WorkerKind) {
-        guard !ChatRunMonitor.shared.busy else { return }
         var updated = settings
         updated.chatWorker = worker
         if updated != settings {

@@ -4,7 +4,6 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var store: AppStore
     @ObservedObject private var health = ChatEngineHealth.shared
-    @ObservedObject private var runs = ChatRunMonitor.shared
     @ObservedObject private var github = GitHubAccountService.shared
     @ObservedObject private var updater = AppUpdater.shared
     @State private var tokenInput = ""
@@ -132,8 +131,7 @@ struct SettingsView: View {
                     }
                 }
                 .labelsHidden().fixedSize()
-                .disabled(runs.busy)
-                .help(runs.busy ? "Wait for the running reply to finish." : "The CLI that answers in Chat.")
+                .help("The CLI that answers in Chat. A reply that is already running keeps its engine.")
             }
             HStack {
                 Text("Default model").font(.system(size: 13)).foregroundStyle(.secondary)

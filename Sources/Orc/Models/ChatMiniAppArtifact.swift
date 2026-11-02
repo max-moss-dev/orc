@@ -39,7 +39,11 @@ struct ChatMiniAppArtifact: Decodable {
         do {
             artifact = try JSONDecoder().decode(Self.self, from: Data(json.utf8))
         } catch {
-            throw ArtifactError.invalid("The app JSON could not be read: " + describe(error))
+            // Models now and then write a stray backslash in the code (`{\ before`); without it the JSON reads and the code still runs.
+            guard let repaired = try? JSONDecoder().decode(Self.self, from: Data(droppingInvalidEscapes(json).utf8)) else {
+                throw ArtifactError.invalid("The app JSON could not be read: " + describe(error))
+            }
+            artifact = repaired
         }
         guard !artifact.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               artifact.name.count <= 80, !artifact.html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -94,6 +98,29 @@ struct ChatMiniAppArtifact: Decodable {
             index = text.index(after: index)
         }
         return nil
+    }
+
+    /// The JSON with every backslash inside a string that does not start a valid escape removed (`\ ` becomes ` `).
+    static func droppingInvalidEscapes(_ json: Substring) -> String {
+        var out = ""
+        out.reserveCapacity(json.utf8.count)
+        var inString = false
+        var index = json.startIndex
+        while index < json.endIndex {
+            let char = json[index]
+            let next = json.index(after: index)
+            if inString, char == "\\" {
+                guard next < json.endIndex else { break }
+                if "\"\\/bfnrtu".contains(json[next]) { out.append(char); out.append(json[next]) }
+                else { out.append(json[next]) }
+                index = json.index(after: next)
+                continue
+            }
+            if char == "\"" { inString.toggle() }
+            out.append(char)
+            index = next
+        }
+        return out
     }
 
     /// A short, readable reason for a decoding failure: what is wrong and where.

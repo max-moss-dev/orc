@@ -7,7 +7,6 @@ struct EngineProblemView: View {
     let problem: ChatEngineProblem
     @ObservedObject private var health = ChatEngineHealth.shared
     @ObservedObject private var store = AppStore.shared
-    @ObservedObject private var runs = ChatRunMonitor.shared
 
     private var alternative: WorkerKind? {
         WorkerKind.allCases.first { $0 != engine && health.isReady($0) }
@@ -38,7 +37,7 @@ struct EngineProblemView: View {
                     .buttonStyle(SecondaryButtonStyle()).disabled(health.checking)
                 if let alternative {
                     Button("Use \(alternative.chatName) instead") { store.setChatWorker(alternative) }
-                        .buttonStyle(PrimaryButtonStyle(compact: true)).disabled(runs.busy)
+                        .buttonStyle(PrimaryButtonStyle(compact: true))
                 }
             }
         }

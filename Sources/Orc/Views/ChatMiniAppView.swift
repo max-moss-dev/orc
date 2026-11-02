@@ -21,7 +21,6 @@ struct ChatMiniAppView: View {
     @State private var engineMenuOpen = false
     @ObservedObject private var health = ChatEngineHealth.shared
     @ObservedObject private var appStore = AppStore.shared
-    @ObservedObject private var runMonitor = ChatRunMonitor.shared
     @ObservedObject private var limits = UsageLimits.shared
     @State private var inputHeight: CGFloat = 23
     @State private var focusRequest = 0
@@ -390,10 +389,11 @@ struct ChatMiniAppView: View {
                     appStore.setChatWorker(engine)
                     engineMenuOpen = false
                 }
-                .disabled(runMonitor.busy && engine != chat.engine)
+                // Only this chat's own reply holds the switch: its queued messages would go to the other engine.
+                .disabled(chat.running && engine != chat.engine)
             }
-            if runMonitor.busy {
-                Text("Wait for the running reply to finish.").font(.system(size: 11)).foregroundStyle(.secondary)
+            if chat.running {
+                Text("This chat is answering. Switch when it finishes.").font(.system(size: 11)).foregroundStyle(.secondary)
                     .padding(.horizontal, 8).padding(.vertical, 4)
             }
         }

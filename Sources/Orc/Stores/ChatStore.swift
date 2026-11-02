@@ -8,19 +8,6 @@ enum ChatConfiguration {
     }
 }
 
-/// Tells Settings whether any conversation, in any chat window, is still generating (the engine cannot change then).
-@MainActor
-final class ChatRunMonitor: ObservableObject {
-    static let shared = ChatRunMonitor()
-    @Published private(set) var busy = false
-    private var counts: [ObjectIdentifier: Int] = [:]
-
-    func update(_ store: ChatStore, running: Int) {
-        counts[ObjectIdentifier(store)] = running
-        busy = counts.values.contains { $0 > 0 }
-    }
-}
-
 struct LocalChatMessage: Codable, Identifiable {
     var id = UUID()
     var isUser: Bool
@@ -93,8 +80,10 @@ final class ChatStore: ObservableObject {
     }
 
     static func releaseTab(_ tabID: UUID) {
-        tabStores[tabID] = nil
+        let store = tabStores.removeValue(forKey: tabID)
         if sharedTab == tabID { sharedTab = nil }
+        // A closed tab's replies have nowhere to go: stop them rather than leave them running unseen.
+        if let store, store !== shared, !tabStores.values.contains(where: { $0 === store }) { store.stopAll() }
     }
 
     static func forMiniApp(_ app: MiniAppDefinition) -> ChatStore {
@@ -113,9 +102,7 @@ final class ChatStore: ObservableObject {
     @Published var selectedID: UUID?
     /// Conversations this store has opened. Only these are written back, so stores sharing a file never clobber each other.
     private var touched: Set<UUID> = []
-    @Published private(set) var runningIDs: Set<UUID> = [] {
-        didSet { ChatRunMonitor.shared.update(self, running: runningIDs.count) }
-    }
+    @Published private(set) var runningIDs: Set<UUID> = [] 
     @Published private(set) var queued: [UUID: [String]] = [:]
     @Published private(set) var error: String?
     private final class Run {
@@ -465,9 +452,16 @@ final class ChatStore: ObservableObject {
         let shellEnabled = AppStore.shared.settings.chatShellEnabled == true
         settings.chatShellEnabled = shellEnabled
         let session = ChatReplySession { [weak self] event in
-            guard let self, self.runs[chatID]?.token == run.token,
-                  let i = self.conversations.firstIndex(where: { $0.id == chatID }),
-                  let j = self.conversations[i].messages.firstIndex(where: { $0.id == reply.id }) else { return }
+            guard let self, self.runs[chatID]?.token == run.token else { return }
+            guard let i = self.conversations.firstIndex(where: { $0.id == chatID }),
+                  let j = self.conversations[i].messages.firstIndex(where: { $0.id == reply.id }) else {
+                // The reply is gone from the list, but the run still has to end, or the chat stays busy.
+                switch event {
+                case .completed, .failed: self.finish(chatID)
+                default: break
+                }
+                return
+            }
             switch event {
             case .started: break
             case .activity(let step):
@@ -601,6 +595,8 @@ final class ChatStore: ObservableObject {
 
     /// Stops the selected conversation's reply and drops its queued messages.
     func stop() { if let id = selectedID { stop(id) } }
+
+    func stopAll() { for id in Array(runs.keys) { stop(id) } }
 
     private func stop(_ chatID: UUID) {
         guard let run = runs[chatID] else { return }
