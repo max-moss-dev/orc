@@ -274,6 +274,9 @@ final class AppVersionControl: ObservableObject {
         }
     }
 
+    /// Hides the undo-discard banner. The discarded changes stay in the stash.
+    func dismissDiscard(_ app: MiniAppDefinition) { update(app.id) { $0.recentDiscard = false } }
+
     /// Brings back the newest discarded changes. A conflict or a changed file keeps the stash and reports why.
     func undoDiscard(_ app: MiniAppDefinition) async {
         guard !state(for: app).busy else { return }

@@ -395,19 +395,29 @@ struct AppVersionBanner: View {
             }
         } else if state.recentDiscard {
             banner(icon: "arrow.uturn.backward.circle.fill", tint: .secondary,
-                   text: "Changes discarded. Orc kept a copy.", action: "Undo discard", disabled: state.busy) {
+                   text: "Changes discarded. Orc kept a copy.", action: "Undo discard", disabled: state.busy,
+                   onClose: { control.dismissDiscard(app) }) {
                 Task { await control.undoDiscard(app) }
             }
         }
     }
 
-    private func banner(icon: String, tint: Color, text: String, action: String, disabled: Bool, perform: @escaping () -> Void) -> some View {
+    private func banner(icon: String, tint: Color, text: String, action: String, disabled: Bool,
+                        onClose: (() -> Void)? = nil, perform: @escaping () -> Void) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon).foregroundStyle(tint)
             Text(text).font(.system(size: 12)).lineLimit(1)
             Spacer(minLength: 8)
             Button("Details") { showDetails = true }.buttonStyle(.plain).foregroundStyle(.secondary).font(.system(size: 12))
             Button(action, action: perform).buttonStyle(PrimaryButtonStyle(compact: true)).disabled(disabled)
+            if let onClose {
+                Button(action: onClose) {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 22, height: 22)
+                }
+                .buttonStyle(ChromeButtonStyle()).foregroundStyle(.secondary)
+                .help("Hide. The discarded changes stay in the stash.")
+                .accessibilityLabel("Hide")
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(fill)
