@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 
@@ -639,6 +640,15 @@ final class ChatStore: ObservableObject {
     func viewDisappeared() { viewers = max(0, viewers - 1) }
 
     private func noteOutcome(_ chatID: UUID, failed: Bool) {
+        // Watching the chat in the front window is notice enough; anything else gets a macOS notification.
+        let watching = viewers > 0 && NSApp.isActive
+        if !watching {
+            let title = conversations.first { $0.id == chatID }?.title ?? "Chat"
+            let name = miniApp?.name ?? title
+            AppNotices.shared.post(title: failed ? "\(name) failed" : "\(name) replied",
+                                   body: failed ? (error ?? "The reply did not finish.") : "The answer is ready.",
+                                   appID: miniApp?.id, appName: miniApp?.name)
+        }
         guard viewers == 0 else { return }
         unseen[chatID] = failed || unseen[chatID] == true
     }

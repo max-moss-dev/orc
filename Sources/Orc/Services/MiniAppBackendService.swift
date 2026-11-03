@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Security
 import Foundation
 
 /// Runs the optional per-app helper process declared in a web app manifest.
@@ -34,10 +35,13 @@ final class MiniAppBackendService {
     private final class Instance {
         let process: Process
         let port: Int
+        /// A random secret for this run; the backend can require it so other local programs cannot call it.
+        let token: String
         let startedAt = Date()
-        init(process: Process, port: Int) {
+        init(process: Process, port: Int, token: String) {
             self.process = process
             self.port = port
+            self.token = token
         }
     }
 
@@ -132,7 +136,9 @@ final class MiniAppBackendService {
         process.arguments = wrapped.arguments
         process.currentDirectoryURL = folder
         var environment = CLIEnvironment.build(forExecutableAtPath: executable)
+        let token = Self.makeToken()
         environment["ORC_APP_PORT"] = String(port)
+        environment["ORC_APP_TOKEN"] = token
         environment["PORT"] = String(port)
         environment["ORC_APP_ID"] = runtimeID
         environment["ORC_APP_DIR"] = folder.path
@@ -159,7 +165,7 @@ final class MiniAppBackendService {
             }
         }
         try process.run()
-        instances[runtimeID] = Instance(process: process, port: port)
+        instances[runtimeID] = Instance(process: process, port: port, token: token)
         LogStore.shared.record(.info, source: "backend", app: runtimeID, "Backend started on port \(port)")
 
         let deadline = Date().addingTimeInterval(20)
@@ -205,6 +211,8 @@ final class MiniAppBackendService {
         for (key, value) in params["headers"] as? [String: String] ?? [:] {
             request.setValue(value, forHTTPHeaderField: key)
         }
+        // Set after the page's headers, so a page cannot replace it.
+        if let token = instances[app.runtimeID ?? ""]?.token { request.setValue(token, forHTTPHeaderField: "X-Orc-Token") }
         if let body = params["body"] as? String { request.httpBody = Data(body.utf8) }
         let (data, response) = try await URLSession.shared.data(for: request)
         guard data.count <= 25_000_000 else { throw BackendError.invalidRequest("Backend response is larger than 25 MB") }
@@ -265,6 +273,12 @@ final class MiniAppBackendService {
     // MARK: Helpers
 
     static func resolveExecutable(_ name: String) -> String? { CLILocator.find(name) }
+
+    private static func makeToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return UUID().uuidString + UUID().uuidString }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
 
     private static func freePort() throws -> Int {
         let fd = socket(AF_INET, SOCK_STREAM, 0)

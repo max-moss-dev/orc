@@ -57,7 +57,10 @@ private struct RuntimeWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        // The Web Inspector can attach to the page and its bridge, so release builds leave it off.
+        #if DEBUG
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        #endif
         configuration.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "orcBridge")
         configuration.userContentController.addUserScript(WKUserScript(
             source: injectedBridgeScript,

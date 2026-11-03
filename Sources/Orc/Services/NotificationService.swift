@@ -65,10 +65,10 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        guard let raw = response.notification.request.content.userInfo["appID"] as? String, let id = UUID(uuidString: raw) else { return }
+        let raw = response.notification.request.content.userInfo["appID"] as? String
         await MainActor.run {
             FloatingPanelController.shared.show(store: AppStore.shared)
-            AppStore.shared.requestedMiniAppID = id
+            if let raw, let id = UUID(uuidString: raw) { AppStore.shared.requestedMiniAppID = id }
         }
     }
 }

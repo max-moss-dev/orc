@@ -1141,7 +1141,8 @@ private struct ChatActivityLog: View {
                         if running && files.isEmpty {
                             TimelineView(.periodic(from: .now, by: 1)) { context in
                                 let last = steps.last?.at
-                                Text(last.map { "Waiting for the model… \(max(0, Int(context.date.timeIntervalSince($0))))s since the last update" } ?? "Starting \(engineName)…")
+                                let quiet = engineName.lowercased().contains("codex") ? "Codex is reasoning and shows its steps only when each one finishes. It is still working" : "Waiting for the model"
+                                Text(last.map { "\(quiet)… \(max(0, Int(context.date.timeIntervalSince($0))))s since the last update" } ?? "Starting \(engineName)…")
                                     .font(.system(size: 12)).foregroundStyle(.tertiary).padding(.leading, 24)
                             }
                         }

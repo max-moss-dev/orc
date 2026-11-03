@@ -90,7 +90,7 @@ MINOS="$(vtool -arch x86_64 -show-build "$APP/Contents/MacOS/$APP_NAME" | awk '/
 echo "minos (x86_64): $MINOS"
 [[ "$MINOS" == "$MIN_SYSTEM_VERSION" ]] || { echo "Expected minos $MIN_SYSTEM_VERSION." >&2; exit 1; }
 codesign --verify --deep --strict "$APP"
-echo "codesign: ok (ad-hoc)"
+echo "codesign: ok (${SIGN_IDENTITY:-ad-hoc})"
 
 echo "==> Creating DMG"
 STAGE="$(mktemp -d)"

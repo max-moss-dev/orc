@@ -118,9 +118,11 @@ assemble_bundle() {
          "$fw/Versions/B/PrivateHeaders" "$fw/PrivateHeaders" \
          "$fw/Versions/B/Modules" "$fw/Modules"
 
-  # Ad-hoc signing, innermost first.
-  local target out
+  # Ad-hoc signing unless SIGN_IDENTITY names a Developer ID; then the hardened runtime and a secure timestamp
+  # are on, which notarization requires. Innermost first.
+  local target out identity="${SIGN_IDENTITY:--}" flags=()
+  [[ "$identity" != "-" ]] && flags=(--options runtime --timestamp)
   for target in "$fw/Versions/B/Autoupdate" "$fw/Versions/B/Updater.app" "$fw" "$bundle"; do
-    out="$(codesign --force --sign - "$target" 2>&1)" || { echo "$out" >&2; return 1; }
+    out="$(codesign --force --sign "$identity" ${flags[@]+"${flags[@]}"} "$target" 2>&1)" || { echo "$out" >&2; return 1; }
   done
 }
