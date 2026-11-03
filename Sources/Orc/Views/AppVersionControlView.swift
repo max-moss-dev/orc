@@ -234,7 +234,7 @@ struct AppVersionControlView: View {
                             .buttonStyle(PrimaryButtonStyle()).disabled(state.busy)
                     }
                 } else {
-                    Button { OrcSettings.open() } label: { OptionsRowLabel(title: "Connect GitHub in Settings…", icon: "person.crop.circle.badge.plus") }
+                    Button { OrcSettings.open(.github) } label: { OptionsRowLabel(title: "Connect GitHub in Settings…", icon: "person.crop.circle.badge.plus") }
                         .buttonStyle(OptionsRowStyle()).padding(.horizontal, -8)
                 }
                 HStack(spacing: 10) {

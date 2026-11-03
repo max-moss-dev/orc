@@ -1,8 +1,41 @@
 import SwiftUI
 
-/// Orc's settings, shown as a tab of the workspace window. Each group is a card, like the versions sidebar.
+/// The pages of Settings, listed as sub-tabs in the popup.
+enum SettingsSection: String, CaseIterable, Identifiable {
+    case chat, design, apps, github, updates, trash
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .chat: "Chat"
+        case .design: "Design"
+        case .apps: "Apps"
+        case .github: "GitHub"
+        case .updates: "Updates"
+        case .trash: "Trash"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .chat: "bubble.left.and.bubble.right"
+        case .design: "paintpalette"
+        case .apps: "square.grid.2x2"
+        case .github: "person.crop.circle"
+        case .updates: "arrow.triangle.2.circlepath"
+        case .trash: "trash"
+        }
+    }
+}
+
+/// Orc's settings, shown in the popup. Each group is a card, like the versions sidebar. Each group is a card, like the versions sidebar.
 struct SettingsView: View {
     @ObservedObject var store: AppStore
+    /// Inside the popup: no background of its own.
+    var embedded = false
+    /// The page to show; nil shows every page one after another.
+    var section: SettingsSection?
     @ObservedObject private var health = ChatEngineHealth.shared
     @ObservedObject private var github = GitHubAccountService.shared
     @ObservedObject private var updater = AppUpdater.shared
@@ -16,18 +49,22 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Settings").font(.system(size: 22, weight: .semibold, design: .rounded))
-                    Text("Ready to use. Choose the Chat engine here and the model directly in the chat composer.")
-                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                    Text(section?.title ?? "Settings").font(.system(size: 22, weight: .semibold, design: .rounded))
+                    if section == nil || section == .chat {
+                        Text("Ready to use. Choose the Chat engine here and the model directly in the chat composer.")
+                            .font(.system(size: 13)).foregroundStyle(.secondary)
+                    }
                 }
-                githubSection
-                updatesSection
-                chatSection
-                designGuideSection
-                designSystemSection
-                agentSkillsSection
-                appsSection
-                trashSection
+                if section == nil || section == .github { githubSection }
+                if section == nil || section == .updates { updatesSection }
+                if section == nil || section == .chat { chatSection }
+                if section == nil || section == .design {
+                    designGuideSection
+                    designSystemSection
+                    agentSkillsSection
+                }
+                if section == nil || section == .apps { appsSection }
+                if section == nil || section == .trash { trashSection }
                 Text("⌘K opens the launcher · Control-Tab switches open apps · ⌘, opens settings")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
@@ -35,7 +72,7 @@ struct SettingsView: View {
             .frame(maxWidth: 720, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .background(WorkspaceChrome.contentColor)
+        .background(embedded ? Color.clear : WorkspaceChrome.contentColor)
         .task(id: engine) { await health.refresh() }
     }
 

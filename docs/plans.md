@@ -62,8 +62,11 @@ Where an app's code can run: its **tab**, its **island page**, or a **hidden bac
       `@island` makes the builder add the island zone (`ComposerMention`).
 - [x] Options menu (settings, shortcuts): "Style system" submenu (the default system) and, for an app with zones besides
       its main page, a "Zones" block listing zone and devices.
-- [x] Keyboard Shortcuts is a full window: sidebar tabs (Orc, then every app that lists shortcuts, the app in front
-      always), search across all tabs. Apps list keys with manifest `shortcuts` (`AppShortcuts.swift`).
+- [x] One popup for Orc's pages (`OrcPopup`): Settings (⌘,; no longer a tab), Shortcuts (⌘/) with a sub-tab for Orc and one
+      per app that lists shortcuts (the app in front always), search across all, and Agent instructions. Apps list keys
+      with manifest `shortcuts` (`AppShortcuts.swift`).
+- [x] Agent instructions live in `AgentInstructions` (builder prompt, island, shortcuts) and Settings shows them with
+      the design guide, style system and skills; the Chat agent is told to save an app's shortcuts and keep them current.
 - [ ] Runtime `orc.shortcuts.set([...])` for shortcuts that change with the app's state.
 - [ ] Add `shortcuts` to Light Music, Notes and the other installed apps.
 - [ ] Per-chat style system (the "@" choice today only applies to that message).

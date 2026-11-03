@@ -48,7 +48,6 @@ struct FloatingPanelView: View {
     @State private var selectedID: UUID?
     @State private var openedTabs: [PanelTab] = []
     @State private var auxTabs: [AuxTab] = []
-    @State private var settingsOpen = false
     @State private var query = ""
     @State private var launcherOpen = true
     @State private var appChatOpenIDs: Set<UUID> = []
@@ -57,7 +56,8 @@ struct FloatingPanelView: View {
     @AppStorage("OrcSidebarWidth") private var sidebarWidth = 400.0
     @State private var isFullScreen = false
     @State private var menuOpen = false
-    @State private var shortcutsOpen = false
+    /// Settings, Keyboard Shortcuts and the agent instructions share one popup.
+    @State private var popupPage: PopupPage?
     @State private var capabilitiesOpen = false
     @State private var dockOpen = false
     @AppStorage("OrcDockTab") private var dockTab = DockTab.logs
@@ -131,10 +131,6 @@ struct FloatingPanelView: View {
                         }
                         ZStack {
                             if selectedID == nil { launcher }
-                            if settingsOpen && selectedID == OrcSettings.tabID {
-                                SettingsView(store: store)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            }
                             ForEach(auxTabs.filter { $0.kind == .diff && $0.id == selectedID }) { tab in
                                 if let diffApp = store.miniApp(with: tab.appID) {
                                     FileDiffView(app: diffApp, path: tab.path, onEdit: { openEditor(diffApp, path: tab.path) })
@@ -229,16 +225,16 @@ struct FloatingPanelView: View {
             }
         }
         .overlay {
-            if shortcutsOpen {
+            if popupPage != nil {
                 GeometryReader { geometry in
                     ZStack {
-                        Color.black.opacity(0.45).onTapGesture { shortcutsOpen = false }
-                        ShortcutsPanel(apps: store.allMiniApps, selected: selectedApp,
-                                       size: CGSize(width: min(1000, geometry.size.width - 64), height: min(680, geometry.size.height - 64))) { shortcutsOpen = false }
+                        Color.black.opacity(0.45).onTapGesture { popupPage = nil }
+                        OrcPopup(store: store, page: Binding(get: { popupPage ?? .settings(.chat) }, set: { popupPage = $0 }), selected: selectedApp,
+                                 size: CGSize(width: min(1000, geometry.size.width - 64), height: min(680, geometry.size.height - 64))) { popupPage = nil }
                             .transition(.opacity.combined(with: .scale(scale: 0.98)))
                     }
                 }
-                .onExitCommand { shortcutsOpen = false }
+                .onExitCommand { popupPage = nil }
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -273,7 +269,7 @@ struct FloatingPanelView: View {
         }
         .animation(.easeOut(duration: 0.18), value: notices.notices)
         .animation(.easeOut(duration: 0.12), value: capabilitiesOpen)
-        .animation(.easeOut(duration: 0.12), value: shortcutsOpen)
+        .animation(.easeOut(duration: 0.12), value: popupPage)
         .animation(.easeOut(duration: 0.12), value: menuOpen)
         .background(WorkspaceChrome.stripColor)
         .ignoresSafeArea(.container, edges: .top)
@@ -302,7 +298,7 @@ struct FloatingPanelView: View {
         .onReceive(NotificationCenter.default.publisher(for: .orcCloseTab)) { _ in
             // On the launcher with nothing else open there is no tab left to close, so ⌘W hides the window.
             if let selectedID { close(selectedID, force: true) }
-            else if openedTabs.isEmpty && auxTabs.isEmpty && !settingsOpen { FloatingPanelController.shared.hide() }
+            else if openedTabs.isEmpty && auxTabs.isEmpty { FloatingPanelController.shared.hide() }
             else { closeLauncher() }
         }
         .onChangeCompat(of: versionsOpen) { open in
@@ -335,7 +331,7 @@ struct FloatingPanelView: View {
                 .keyboardShortcut("`", modifiers: .control).hidden()
             Button("Toggle Logs") { toggleDock(.logs) }
                 .keyboardShortcut("l", modifiers: [.command, .shift]).hidden()
-            Button("Keyboard Shortcuts") { menuOpen = false; shortcutsOpen.toggle() }
+            Button("Keyboard Shortcuts") { menuOpen = false; popupPage = popupPage == .shortcuts ? nil : .shortcuts }
                 .keyboardShortcut("/", modifiers: .command).hidden()
         }
     }
@@ -391,11 +387,6 @@ struct FloatingPanelView: View {
                                          app: nil, symbol: tab.kind == .editor ? "chevron.left.forwardslash.chevron.right" : "plusminus", selected: selectedID == tab.id,
                                          select: { selectedID = tab.id; searchFocused = false }, close: { close(tab.id) })
                                 .id(tab.id)
-                        }
-                        if settingsOpen {
-                            WorkspaceTab(title: "Settings", app: nil, symbol: "gearshape", selected: selectedID == OrcSettings.tabID,
-                                         select: { selectedID = OrcSettings.tabID; searchFocused = false }, close: { close(OrcSettings.tabID) })
-                                .id(OrcSettings.tabID)
                         }
                         if launcherOpen {
                             WorkspaceTab(title: "New tab", app: nil, selected: selectedID == nil,
@@ -572,12 +563,17 @@ struct FloatingPanelView: View {
                 }
                 let zones = app.runtimeWebManifest?.zoneSummary() ?? []
                 if !zones.isEmpty {
-                    OptionsSectionTitle(title: "Zones")
-                    ForEach(Array(zones.enumerated()), id: \.offset) { _, row in
-                        OptionsRowLabel(title: row.zone, icon: row.icon, trailing: row.devices)
-                            .padding(.horizontal, 8).frame(height: 28)
-                            .help("\(app.name) shows in \(row.zone) on \(row.devices)")
+                    HStack(spacing: 6) {
+                        Text("Zones").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        ForEach(Array(zones.enumerated()), id: \.offset) { _, row in
+                            Image(systemName: row.icon).font(.system(size: 11)).foregroundStyle(.secondary)
+                                .frame(width: 24, height: 22)
+                                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                                .help("\(app.name) shows in \(row.zone) on \(row.devices)")
+                        }
                     }
+                    .padding(.horizontal, 8).padding(.vertical, 3)
                 }
                 OptionsRow(title: "Delete App", icon: "trash", destructive: true) { menuOpen = false; store.deleteMiniApp(app) }
                 Divider().padding(.vertical, 6).padding(.horizontal, 8)
@@ -590,20 +586,7 @@ struct FloatingPanelView: View {
                 OptionsRow(title: "Logs", icon: "text.alignleft", trailing: AppAction.logs.shortcut) { menuOpen = false; dockTab = .logs; dockOpen = true }
                 OptionsRow(title: "Terminal", icon: "terminal", trailing: AppAction.terminal.shortcut) { menuOpen = false; dockTab = .terminal; dockOpen = true }
             }
-            OptionsSubmenuRow(title: "Default style", trailing: DesignSystem.find(store.settings.designSystemID)?.name ?? "None", submenuWidth: 220) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        OptionsRow(title: "None", checked: store.settings.designSystemID == nil) { store.setDesignSystem(nil) }
-                        ForEach(DesignSystem.catalog) { system in
-                            OptionsRow(title: system.name, checked: store.settings.designSystemID == system.id) { store.setDesignSystem(system.id) }
-                                .help(system.mood)
-                        }
-                    }
-                }
-                .frame(maxHeight: 320).fixedSize(horizontal: false, vertical: true)
-            }
-            .help("The style the chat builds and restyles apps in when a message names none (also in Settings). Type @ in the chat to pick one for a single message.")
-            OptionsRow(title: "Keyboard Shortcuts", icon: "keyboard", trailing: "⌘/") { menuOpen = false; shortcutsOpen = true }
+            OptionsRow(title: "Keyboard Shortcuts", icon: "keyboard", trailing: "⌘/") { menuOpen = false; popupPage = .shortcuts }
         }
         .modifier(OptionsMenuChrome())
         .frame(width: 240)
@@ -729,7 +712,7 @@ struct FloatingPanelView: View {
     }
 
     private func closeLauncher() {
-        guard let last = openedTabs.last?.id ?? auxTabs.last?.id ?? (settingsOpen ? OrcSettings.tabID : nil) else { return }
+        guard let last = openedTabs.last?.id ?? auxTabs.last?.id else { return }
         launcherOpen = false
         selectedID = last
         searchFocused = false
@@ -757,12 +740,11 @@ struct FloatingPanelView: View {
         if let id = selectedID {
             if let index = openedTabs.firstIndex(where: { $0.id == id }) { selected = "tab:\(index)" }
             else if let index = auxTabs.firstIndex(where: { $0.id == id }) { selected = "aux:\(index)" }
-            else if id == OrcSettings.tabID && settingsOpen { selected = "settings" }
         }
         return SavedWorkspace(
             tabs: openedTabs.map { .init(appID: $0.appID, pinned: $0.pinned, chat: appChatOpenIDs.contains($0.id), versions: versionsOpenIDs.contains($0.id), chatID: ChatStore.selectedConversation(forTab: $0.id)) },
             aux: auxTabs.map { .init(editor: $0.kind == .editor, appID: $0.appID, path: $0.path, chat: appChatOpenIDs.contains($0.id), versions: versionsOpenIDs.contains($0.id)) },
-            settings: settingsOpen, launcher: launcherOpen, selected: selected)
+            settings: false, launcher: launcherOpen, selected: selected)
     }
 
     private func saveWorkspace() {
@@ -812,36 +794,28 @@ struct FloatingPanelView: View {
         }
         openedTabs = tabs
         auxTabs = aux
-        settingsOpen = saved.settings
-        launcherOpen = saved.launcher || (tabs.isEmpty && aux.isEmpty && !saved.settings)
-        if saved.selected == "settings", saved.settings { selectedID = OrcSettings.tabID }
-        else if let id = restoredIDs[saved.selected] { selectedID = id }
+        // Settings used to be a tab; an old saved one is dropped.
+        launcherOpen = saved.launcher || (tabs.isEmpty && aux.isEmpty)
+        if let id = restoredIDs[saved.selected] { selectedID = id }
         else if saved.selected == "launcher", launcherOpen { selectedID = nil }
-        else { selectedID = tabs.last?.id ?? aux.last?.id ?? (settingsOpen ? OrcSettings.tabID : nil) }
+        else { selectedID = tabs.last?.id ?? aux.last?.id }
         if selectedID != nil || !launcherOpen { searchFocused = false }
     }
 
     /// `force` closes a pinned tab too (⌘W); the close button and shift-⌘W keep pinned tabs.
     private func tabExists(_ id: UUID) -> Bool {
-        openedTabs.contains { $0.id == id } || auxTabs.contains { $0.id == id } || (settingsOpen && id == OrcSettings.tabID)
+        openedTabs.contains { $0.id == id } || auxTabs.contains { $0.id == id }
     }
 
-    /// Settings open as a tab of this window, and are reused when already open.
+    /// Settings open in the popup, over whatever tab is showing.
     private func openSettings() {
         OrcSettings.pending = false
-        settingsOpen = true
-        selectedID = OrcSettings.tabID
+        popupPage = .settings(OrcSettings.section ?? { if case .settings(let current)? = popupPage { current } else { .chat } }())
+        OrcSettings.section = nil
         searchFocused = false
     }
 
     private func close(_ id: UUID, force: Bool = false) {
-        if id == OrcSettings.tabID {
-            settingsOpen = false
-            if selectedID == id {
-                if let last = openedTabs.last?.id ?? auxTabs.last?.id { selectedID = last } else { showLauncher() }
-            }
-            return
-        }
         if let index = auxTabs.firstIndex(where: { $0.id == id }) {
             if auxTabs[index].kind == .editor {
                 guard FileEditorModel.model(for: id, folder: URL(fileURLWithPath: store.miniApp(with: auxTabs[index].appID)?.runtimeFolderPath ?? "/", isDirectory: true)).confirmClose() else { return }
@@ -872,9 +846,9 @@ struct FloatingPanelView: View {
         appChatOpenIDs.subtract(orphaned)
         versionsOpenIDs.subtract(orphaned)
         if let current = selectedID, !tabExists(current) {
-            selectedID = openedTabs.last?.id ?? auxTabs.last?.id ?? (settingsOpen ? OrcSettings.tabID : nil)
+            selectedID = openedTabs.last?.id ?? auxTabs.last?.id
         }
-        if openedTabs.isEmpty && auxTabs.isEmpty && !settingsOpen { showLauncher() }
+        if openedTabs.isEmpty && auxTabs.isEmpty { showLauncher() }
     }
 
     /// Shows one unsaved file's changes in a tab of its own, reusing the tab if it is already open.
@@ -913,7 +887,7 @@ struct FloatingPanelView: View {
     }
 
     private func cycleApp() {
-        let tabs: [UUID?] = openedTabs.map { Optional($0.id) } + auxTabs.map { Optional($0.id) } + (settingsOpen ? [OrcSettings.tabID] : []) + (launcherOpen ? [nil] : [])
+        let tabs: [UUID?] = openedTabs.map { Optional($0.id) } + auxTabs.map { Optional($0.id) } + (launcherOpen ? [nil] : [])
         guard !tabs.isEmpty else { showLauncher(); return }
         let index = tabs.firstIndex(of: selectedID).map { ($0 + 1) % tabs.count } ?? 0
         selectedID = tabs[index]
