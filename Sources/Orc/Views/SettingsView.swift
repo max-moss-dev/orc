@@ -286,6 +286,15 @@ struct SettingsView: View {
                 set: { store.setIslandEnabled($0) }
             ))
             note("Apps that declare the island zone show live status around the notch (or at the top centre on screens without one). Hover it to open the app's island view.")
+            HStack(spacing: 8) {
+                Text("Title in the closed island").foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                let current = IslandService.shared.titleMode(in: store)
+                ForEach(IslandTitleMode.allCases) { mode in
+                    choice(mode.title, selected: current == mode, help: mode.help) { store.setIslandTitleMode(mode) }
+                }
+            }
+            .font(.system(size: 13))
             ForEach(store.runtimeMiniAppIssues) { issue in
                 divider
                 HStack(alignment: .top, spacing: 10) {

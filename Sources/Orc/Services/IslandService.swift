@@ -95,6 +95,8 @@ final class IslandService: ObservableObject {
     @Published private(set) var activities: [Activity] = []
     @Published private(set) var isOpen = false
     @Published var selectedAppID: UUID?
+    @Published private(set) var titleFlash = false
+    private var flashTask: Task<Void, Never>?
     @Published private(set) var pageHeights: [UUID: CGFloat] = [:]
     @Published private(set) var geometry = IslandGeometry.current()
     /// +1 after a swipe to the next app, -1 to the previous one; picks the side the new app slides in from.
@@ -131,6 +133,7 @@ final class IslandService: ObservableObject {
     // MARK: Bridge
 
     func update(_ app: MiniAppDefinition, content: IslandContent) {
+        if activity(for: app.id)?.content.title != content.title { flashTitle() }
         var activity = Activity(appID: app.id, content: content, updatedAt: Date())
         if let index = activities.firstIndex(where: { $0.appID == app.id }) {
             // A changed value does not move the app to the front; only a new activity does.
@@ -138,6 +141,17 @@ final class IslandService: ObservableObject {
             activities[index] = activity
         } else {
             activities.insert(activity, at: 0)
+        }
+    }
+
+    /// Shows the title in the closed island for a moment (the "briefly" mode) when it appears or changes.
+    private func flashTitle() {
+        titleFlash = true
+        flashTask?.cancel()
+        flashTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.titleFlash = false
         }
     }
 
@@ -193,11 +207,38 @@ final class IslandService: ObservableObject {
         return 64 + (content?.progress != nil ? 12 : 0) + (content?.actions.isEmpty == false ? 36 : 0)
     }
 
+    func titleMode(in store: AppStore) -> IslandTitleMode {
+        IslandTitleMode(rawValue: store.settings.islandTitleMode ?? "") ?? .short
+    }
+
+    static func textWidth(_ text: String, _ font: NSFont) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: font]).width)
+    }
+
+    /// Width the closed island gives the title: the mode's limit, less when the title is shorter; nil when no title shows.
+    func earTitleWidth(in store: AppStore) -> CGFloat? {
+        guard let title = compactActivity?.content.title, !title.isEmpty else { return nil }
+        let mode = titleMode(in: store)
+        guard let limit = mode.maxWidth, mode != .flash || titleFlash else { return nil }
+        let natural = Self.textWidth(title, .systemFont(ofSize: 12, weight: .semibold))
+        return min(limit, natural)
+    }
+
+    /// Each ear's width when closed: the icon and the title on the left, the value on the right, whichever needs more.
+    func compactEarWidth(in store: AppStore) -> CGFloat {
+        guard let content = compactActivity?.content else { return IslandGeometry.earWidth }
+        func width(_ text: String, _ font: NSFont) -> CGFloat { Self.textWidth(text, font) }
+        let title = earTitleWidth(in: store) ?? 0
+        let left = 12 + 13 + (title > 0 ? 6 + title : 0) + 10
+        let right = 12 + (content.trailing.map { width($0, .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)) } ?? (content.progress != nil ? 14 : 0)) + 10
+        return max(IslandGeometry.earWidth, left, right)
+    }
+
     func size(in store: AppStore) -> CGSize {
         let notch = geometry.notch
         switch phase(in: store) {
         case .idle: return notch
-        case .compact: return CGSize(width: notch.width + IslandGeometry.earWidth * 2, height: notch.height)
+        case .compact: return CGSize(width: notch.width + compactEarWidth(in: store) * 2, height: notch.height)
         case .open:
             return CGSize(width: max(IslandGeometry.openWidth, notch.width + IslandGeometry.earWidth * 2),
                           height: notch.height + bodyHeight(for: displayedApp(in: store)))
@@ -442,6 +483,44 @@ final class IslandController {
             guard rect.contains(NSEvent.mouseLocation) == open else { return }
             withAnimation(IslandMotion.open) { self.service.setOpen(open, store: store) }
             self.panel?.ignoresMouseEvents = !open
+        }
+    }
+}
+
+/// What the closed island shows of an app's title, beside its icon. The user picks one in Settings → Apps.
+enum IslandTitleMode: String, CaseIterable, Identifiable {
+    case off, short, long, scroll, flash
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: "Icon only"
+        case .short: "Short"
+        case .long: "Long"
+        case .scroll: "Scrolling"
+        case .flash: "Briefly"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .off: "No title: just the icon and the value"
+        case .short: "A short title beside the icon"
+        case .long: "As much of the title as fits"
+        case .scroll: "A narrow title that scrolls when it is long"
+        case .flash: "The title for a moment when something starts or changes, then back to the icon"
+        }
+    }
+
+    /// The widest the title gets in the closed island; nil shows none.
+    var maxWidth: CGFloat? {
+        switch self {
+        case .off: nil
+        case .short: 64
+        case .long: 150
+        case .scroll: 96
+        case .flash: 150
         }
     }
 }

@@ -407,6 +407,12 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func setIslandTitleMode(_ mode: IslandTitleMode) {
+        var updated = settings
+        updated.islandTitleMode = mode.rawValue
+        if updated != settings { settings = updated }
+    }
+
     func setIslandEnabled(_ enabled: Bool) {
         var updated = settings
         updated.islandEnabled = enabled

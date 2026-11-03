@@ -683,6 +683,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     var chatShellEnabled: Bool?
     /// Nil means on: apps that declare the island surface show in the notch area at the top of the screen.
     var islandEnabled: Bool?
+    /// `IslandTitleMode` raw value: what the closed island shows of an app's title. Nil means `short`.
+    var islandTitleMode: String?
     var defaultChatModels: [String: String]?
     var defaultChatEfforts: [String: String]?
 

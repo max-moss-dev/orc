@@ -47,6 +47,8 @@ Where an app's code can run: its **tab**, its **island page**, or a **hidden bac
 - [x] The closed island shows the app last viewed in the open island while it has something running.
 - [x] One content animation for every island app: all content sits in one row, a swipe slides it (one leaves, the next
       comes in) and opening lowers it from the top the same way, for pages and native cards alike.
+- [x] The closed island shows the title beside the icon, in a mode picked in Settings → Apps → Island: icon only, short
+      (default), long, scrolling, or briefly (`IslandTitleMode`); both ears widen to fit it.
 - [ ] The same covered-items menu for app menus (File, Edit…) under the left ear, for apps with long menus.
 
 ### 6. More zones and devices

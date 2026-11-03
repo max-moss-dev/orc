@@ -61,9 +61,15 @@ struct IslandView: View {
 
     private func leadingEar(_ activity: IslandService.Activity) -> some View {
         let app = store.allMiniApps.first { $0.id == activity.appID }
-        return Image(systemName: activity.content.icon ?? app?.icon ?? "app.dashed")
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Color(islandHex: activity.content.tint) ?? .white)
+        return HStack(spacing: 6) {
+            Image(systemName: activity.content.icon ?? app?.icon ?? "app.dashed")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color(islandHex: activity.content.tint) ?? .white)
+            if let width = service.earTitleWidth(in: store) {
+                EarTitle(text: activity.content.title, width: width, scrolls: service.titleMode(in: store) == .scroll)
+                    .transition(.opacity)
+            }
+        }
     }
 
     @ViewBuilder private func trailingEar(_ content: IslandContent) -> some View {
@@ -238,6 +244,45 @@ private struct NativeIslandCard: View {
         .onTapGesture {
             FloatingPanelController.shared.show(store: store)
             store.requestedMiniAppID = app.id
+        }
+    }
+}
+
+/// The title beside the closed island's icon. When it is wider than its space it is cut with an ellipsis, or, in the
+/// scrolling mode, slides back and forth.
+private struct EarTitle: View {
+    let text: String
+    let width: CGFloat
+    let scrolls: Bool
+    @State private var shift: CGFloat = 0
+
+    private var natural: CGFloat { IslandService.textWidth(text, .systemFont(ofSize: 12, weight: .semibold)) }
+
+    var body: some View {
+        let label = Text(text).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+        Group {
+            if scrolls && natural > width {
+                label.fixedSize().offset(x: shift)
+                    .frame(width: width, alignment: .leading).clipped()
+                    .task(id: text) { await run() }
+            } else {
+                label.truncationMode(.tail).frame(width: width, alignment: .leading)
+            }
+        }
+        .id(text)
+    }
+
+    /// Rests most of the time: waits, slides to the end, waits, slides back, then rests for a good while before the next pass.
+    private func run() async {
+        let distance = natural - width
+        let travel = Double(distance) / 18 + 0.4
+        shift = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            withAnimation(.easeInOut(duration: travel)) { shift = -distance }
+            try? await Task.sleep(nanoseconds: UInt64((travel + 2) * 1_000_000_000))
+            withAnimation(.easeInOut(duration: travel)) { shift = 0 }
+            try? await Task.sleep(nanoseconds: UInt64((travel + 14) * 1_000_000_000))
         }
     }
 }
