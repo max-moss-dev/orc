@@ -43,6 +43,7 @@ Where an app's code can run: its **tab**, its **island page**, or a **hidden bac
 - [x] Menu bar items under the ears: a menu in the open island lists them; picking one hides the island for 6 s so
       the item can be clicked, and clicks it when Orc has Accessibility access (which also gives real app names).
 - [x] Notes island actions in English ("Stop timer", "Open to-do").
+- [x] The island closes the moment the pointer leaves it (not while its covered-items menu is open).
 - [x] The closed island shows the app last viewed in the open island while it has something running.
 - [ ] The same covered-items menu for app menus (File, Edit…) under the left ear, for apps with long menus.
 

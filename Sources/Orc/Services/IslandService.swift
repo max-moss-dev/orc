@@ -294,6 +294,8 @@ final class IslandController {
     private var observers: [AnyCancellable] = []
     private var pendingToggle: Task<Void, Never>?
     private var storeObserver: AnyCancellable?
+    /// A menu opened from the island (covered menu bar items) is showing; the pointer is on it, outside the island.
+    private var menuOpen = false
     private let service = IslandService.shared
 
     private init() {}
@@ -344,6 +346,10 @@ final class IslandController {
         }) {
             monitors.append(swipes)
         }
+        observers.append(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.menuOpen = true } })
+        observers.append(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.menuOpen = false; self?.pointerMoved(store: store) } })
         observers.append(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -419,8 +425,12 @@ final class IslandController {
         panel.ignoresMouseEvents = !(inside && hasContent)
         if inside && hasContent && !service.isOpen {
             schedule(open: true, after: 0.08, store: store)
-        } else if !inside && service.isOpen {
-            schedule(open: false, after: 0.35, store: store)
+        } else if !inside && service.isOpen && !menuOpen {
+            // Closes the moment the pointer leaves, except while the covered-items menu is open below it.
+            pendingToggle?.cancel()
+            pendingToggle = nil
+            withAnimation(IslandMotion.open) { service.setOpen(false, store: store) }
+            panel.ignoresMouseEvents = true
         } else {
             pendingToggle?.cancel()
             pendingToggle = nil
