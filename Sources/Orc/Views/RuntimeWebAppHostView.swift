@@ -57,6 +57,7 @@ private struct RuntimeWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = Self.dataStore(for: miniApp)
         // The Web Inspector can attach to the page and its bridge, so release builds leave it off.
         #if DEBUG
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
@@ -129,10 +130,17 @@ private struct RuntimeWebView: NSViewRepresentable {
         Coordinator(store: store, miniApp: miniApp)
     }
 
+    /// Each app keeps its own cookies and local storage, so one app cannot read what another saved.
+    /// Per-app stores need macOS 14; on 13 apps share the default store.
+    private static func dataStore(for app: MiniAppDefinition) -> WKWebsiteDataStore {
+        if #available(macOS 14.0, *) { return WKWebsiteDataStore(forIdentifier: app.id) }
+        return .default()
+    }
+
     private func load(entryURL: URL, folderURL: URL, into webView: WKWebView) {
         // The page's own scripts and styles are separate files; drop WebKit's cached copies so a changed one is read again.
         // Local storage and cookies stay.
-        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast) {}
+        webView.configuration.websiteDataStore.removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast) {}
         guard miniApp.runtimeWebManifest?.backend?.servesUI == true else {
             webView.loadFileURL(entryURL, allowingReadAccessTo: folderURL)
             return
