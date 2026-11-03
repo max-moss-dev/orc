@@ -62,6 +62,11 @@ final class ActiveAppsService {
     }
 
     func snapshots() -> [ActiveAppSnapshot] {
+        snapshots(suspended: suspendedRootPIDs)
+    }
+
+    /// Safe off the main thread: the suspended set is passed in instead of read from the service.
+    func snapshots(suspended: Set<Int32>) -> [ActiveAppSnapshot] {
         let windowsByPID = visibleWindowsByPID()
         let metricsByPID = processMetricsByPID()
         let childrenByParent = Dictionary(grouping: metricsByPID.values, by: \.parentPID)
@@ -101,7 +106,7 @@ final class ActiveAppsService {
                     memoryPercent: relatedMetrics.isEmpty ? nil : memoryPercent,
                     state: rootMetrics?.state,
                     elapsedTime: rootMetrics?.elapsedTime,
-                    isSuspended: suspendedProcessGroups[pid] != nil
+                    isSuspended: suspended.contains(pid)
                 )
             }
             .sorted { lhs, rhs in

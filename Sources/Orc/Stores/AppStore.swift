@@ -457,7 +457,7 @@ final class AppStore: ObservableObject {
         refreshActiveApps()
         activeAppsTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.refreshActiveApps()
+                self?.refreshActiveAppsInBackground()
             }
         }
     }
@@ -468,7 +468,7 @@ final class AppStore: ObservableObject {
 
     func resumeAllActiveApps() {
         activeAppsService.resumeAllApplications()
-        refreshActiveApps()
+        refreshActiveAppsInBackground()
     }
 
     func reloadRuntimeMiniApps(announceInChat: Bool = true) {
@@ -479,6 +479,23 @@ final class AppStore: ObservableObject {
         var loadedWebApps: [MiniAppDefinition] = []
         var issues: [RuntimeMiniAppLoadIssue] = []
         var seenIDs = Set<String>()
+
+    private var activeAppsRefreshing = false
+
+    /// The timer's refresh: `ps` and the window list take long enough to freeze the window, so they run in the background.
+    private func refreshActiveAppsInBackground() {
+        guard !activeAppsRefreshing else { return }
+        activeAppsRefreshing = true
+        let service = activeAppsService
+        let suspended = service.suspendedRootPIDs
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let snapshots = service.snapshots(suspended: suspended)
+            DispatchQueue.main.async {
+                self?.activeApps = snapshots
+                self?.activeAppsRefreshing = false
+            }
+        }
+    }
 
         let webAppFolders = (try? FileManager.default.contentsOfDirectory(
             at: appsRootURL,

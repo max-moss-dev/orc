@@ -65,12 +65,19 @@ extension WorkerKind {
         }
     }
 
-    /// Codex's own list of models, kept current by the CLI.
+    private static var codexModelsCacheMemo: (read: Date, data: Data?)?
+    private static let codexModelsCacheLock = NSLock()
+
+    /// Codex's own list of models, kept current by the CLI. Read at most every 30 seconds: views ask for it on every redraw.
     static var codexModelsCache: Data? {
+        codexModelsCacheLock.lock(); defer { codexModelsCacheLock.unlock() }
+        if let memo = codexModelsCacheMemo, Date().timeIntervalSince(memo.read) < 30 { return memo.data }
         let home = ProcessInfo.processInfo.environment["CODEX_HOME"]
             .map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
-        return try? Data(contentsOf: home.appendingPathComponent("models_cache.json"))
+        let data = try? Data(contentsOf: home.appendingPathComponent("models_cache.json"))
+        codexModelsCacheMemo = (Date(), data)
+        return data
     }
 
     var chatModels: [ChatModelOption] {
