@@ -743,11 +743,17 @@ private struct QueuedMessageRow: View {
 private struct OpenAppPill: View {
     let appID: UUID
     @State private var hovering = false
+    // Watched, so the card follows the app list instead of showing what it was when the reply was drawn.
+    @ObservedObject private var store = AppStore.shared
 
     var body: some View {
-        let app = AppStore.shared.miniApp(with: appID)
+        let app = store.miniApp(with: appID)
         let tint = AppTint.color(for: app?.runtimeID ?? app?.name ?? "")
-        Button { AppStore.shared.requestedMiniAppID = appID } label: {
+        Button {
+            // The same app twice in a row is no change for the panel, so clear a stuck request first.
+            if store.requestedMiniAppID == appID { store.requestedMiniAppID = nil }
+            DispatchQueue.main.async { store.requestedMiniAppID = appID }
+        } label: {
             HStack(spacing: 12) {
                 Image(systemName: app?.icon.isEmpty == false ? app!.icon : "square.stack.3d.up")
                     .font(.system(size: 17, weight: .medium)).foregroundStyle(tint)

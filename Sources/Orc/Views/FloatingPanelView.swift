@@ -308,7 +308,11 @@ struct FloatingPanelView: View {
             if open, let selectedID { appChatOpenIDs.remove(selectedID) }
         }
         .onChangeCompat(of: store.requestedMiniAppID) { id in
+            guard let id else { return }
+            // An app a chat just wrote may not be in the list yet: read the Apps folder again before giving up.
+            if store.miniApp(with: id) == nil { store.reloadRuntimeMiniApps(announceInChat: false) }
             if let app = store.miniApp(with: id) { open(app, forceNew: false) }
+            else { AppLog.error("Could not open app \(id.uuidString): it is not in the Apps folder", source: "host") }
             store.requestedMiniAppID = nil
         }
         .background {
