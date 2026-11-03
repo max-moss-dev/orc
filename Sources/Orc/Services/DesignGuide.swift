@@ -32,6 +32,12 @@ enum DesignGuide {
         """
     }
 
+    /// The design system (named in the request, else chosen in settings) and the enabled UI skills, appended after the guide. Both follow the guide's master switch.
+    static func extras(for settings: AppSettings, request: String = "") -> String {
+        guard settings.designGuideEnabled ?? true else { return "" }
+        return DesignSystem.promptSection(id: settings.designSystemID, request: request) + AgentSkill.promptSection(ids: settings.agentSkillIDs)
+    }
+
     static let builtIn = """
     Principles
     - Calm base, colour where it means something. Neutrals tinted slightly toward the accent; one accent for the primary action, selection and the key figure; separate semantic colours for good, warning and critical. Colour should carry state or emphasis, not fill space.

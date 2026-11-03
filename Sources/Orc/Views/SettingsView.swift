@@ -24,6 +24,8 @@ struct SettingsView: View {
                 updatesSection
                 chatSection
                 designGuideSection
+                designSystemSection
+                agentSkillsSection
                 appsSection
                 trashSection
                 Text("⌘K opens the launcher · Control-Tab switches open apps · ⌘, opens settings")
@@ -195,6 +197,42 @@ struct SettingsView: View {
                 }
             }
             note(customGuide ? "Using \(DesignGuide.overrideURL.path)" : "Using the built-in guide.").textSelection(.enabled)
+        }
+    }
+
+    private var designSystemSection: some View {
+        section("Design system") {
+            note("The look the agent builds apps in, whichever engine or model answers. Condensed from awesome-design-md (MIT); it copies the style, never a brand's logo or text.")
+            let current = store.settings.designSystemID
+            WrapLayout {
+                choice("None", selected: current == nil, help: "Use the built-in guide only") { store.setDesignSystem(nil) }
+                ForEach(DesignSystem.catalog) { system in
+                    choice(system.name, selected: current == system.id, help: system.mood) { store.setDesignSystem(system.id) }
+                }
+            }
+            note(DesignSystem.find(current)?.mood ?? "No system chosen: the built-in guide decides.")
+        }
+    }
+
+    @ViewBuilder
+    private func choice(_ title: String, selected: Bool, help: String, action: @escaping () -> Void) -> some View {
+        if selected {
+            Button(title, action: action).buttonStyle(PrimaryButtonStyle(compact: true)).help(help)
+        } else {
+            Button(title, action: action).buttonStyle(SecondaryButtonStyle()).help(help)
+        }
+    }
+
+    private var agentSkillsSection: some View {
+        section("UI skills") {
+            note("Know-how added to the agent's prompt for any engine: motion, modern polish, accessibility and more. Turned off by the design guide switch above.")
+            ForEach(AgentSkill.catalog) { skill in
+                toggle(skill.name, isOn: Binding(
+                    get: { (store.settings.agentSkillIDs ?? AgentSkill.defaultIDs).contains(skill.id) },
+                    set: { store.setAgentSkill(skill.id, enabled: $0) }
+                ))
+                note(skill.summary)
+            }
         }
     }
 

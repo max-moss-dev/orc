@@ -21,6 +21,8 @@ Code: `Sources/Orc/Views/OrcMenu.swift`.
   with the row, for menus that open upward. `SubmenuPlacement.choose` puts it beside the menu: left if the window has room
   (it may hang out of the chat sidebar over the app, so pass the room measured in window coordinates), else right; only with
   room on neither side does it cover the rows above. The sidebar's hairline sits under its content so it never cuts through.
+- `OptionsPinnableRow`: a row whose action can be pinned to the toolbar. The pin shows on hover (always when pinned) at the far
+  right edge, in the slot where other rows keep their shortcut; the shortcut shows there only while there is no pin.
 - Between sections: `Divider()` with 6 pt vertical and 8 pt horizontal padding.
 - Typical widths: 200 (right-click), 220–240 (dropdowns).
 

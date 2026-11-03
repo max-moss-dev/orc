@@ -668,6 +668,10 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// Nil means on: an empty commit message is written by the Chat engine.
     var aiCommitMessages: Bool?
     var designGuideEnabled: Bool?
+    /// `DesignSystem.id` the agent builds apps in; nil means none (the built-in guide decides).
+    var designSystemID: String?
+    /// `AgentSkill.id`s given to the agent; nil means all of them.
+    var agentSkillIDs: [String]?
     /// The model and reasoning effort a chat starts with, per engine (keyed by `WorkerKind.rawValue`). Nil means the engine's own default.
     /// Nil means off: Chat may only propose shell commands when this is on, and each one still needs approval.
     var chatShellEnabled: Bool?

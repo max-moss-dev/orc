@@ -561,7 +561,8 @@ struct FloatingPanelView: View {
                 ForEach(AppAction.allCases.filter { $0.isAvailable(for: app) }) { action in
                     OptionsPinnableRow(
                         title: action.menuTitle, icon: action.icon, pinned: pinnedActions.contains(action),
-                        trailing: action == .tools ? (app.runtimeWebManifest?.tools?.count).flatMap { $0 > 0 ? String($0) : nil } : action.shortcut,
+                        // The app's section shows no shortcuts (they are in Keyboard Shortcuts); only how many tools the app offers.
+                        trailing: action == .tools ? (app.runtimeWebManifest?.tools?.count).flatMap { $0 > 0 ? String($0) : nil } : nil,
                         iconTint: menuIconTint(action, app), iconMark: menuIconMark(action, app),
                         action: { menuOpen = false; perform(action, app) },
                         togglePin: { togglePin(action) }

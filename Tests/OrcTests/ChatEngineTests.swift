@@ -382,4 +382,47 @@ struct ClaudeSandboxTests {
         #expect(UsageLimits.windows(snapshot, for: .claude, model: "opus").windows.count == 5)
         #expect(UsageLimits.windows(nil, for: .antigravity, model: "x").windows.isEmpty)
     }
+
+    private func line(_ step: String) -> String { #"{"event":"step_update","step_update":{"conversation_id":"c1",\#(step)}}"# }
+
+    @Test func thinkingShowsUntilTheModelAnswers() {
+        var parser = AntigravityStreamParser()
+        let started = parser.parse(line(#""step_index":0,"state":"DONE","step_type":"user_input""#))
+        #expect(started.activities.map(\.title) == ["Thinking"])
+        #expect(started.activities.first?.running == true)
+        let silent = parser.parse(line(#""step_index":1,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":10,"thinking_tokens":420}"#))
+        #expect(silent.activities.isEmpty)
+        let answered = parser.parse(line(#""step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hi""#))
+        #expect(answered.activities.map(\.title) == ["Thought", "Writing"])
+        #expect(answered.activities.first?.id == started.activities.first?.id)
+        #expect(answered.activities.first?.running == false)
+        #expect(answered.activities.first?.detail == "420 thinking tokens")
+    }
+
+    @Test func aCutOffReplyAndItsContinuationAreOneAnswer() throws {
+        var parser = AntigravityStreamParser()
+        _ = parser.parse(line(#""step_index":0,"state":"DONE","step_type":"user_input""#))
+        _ = parser.parse(line(#""step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Plan.\n\n```orc-miniapp\n{\"name\":\"A\",\"html\":\"<p>hel""#))
+        _ = parser.parse(line(#""step_index":1,"state":"DONE","step_type":"agent_response","text_delta":""#))
+        let notice = parser.parse(#"{"event":"step_update","step_update":{"step_index":2,"step_type":"error_message","text":"Your previous response was cut off because it exceeded the output token limit. Please continue from where you left off, keeping your response shorter"}}"#)
+        #expect(notice.activities.first?.title == "Reply was long")
+        #expect(notice.activities.first?.kind == "log")
+        _ = parser.parse(line(#""step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"lo</p>\"}\n```\nDone.""#))
+        let done = parser.parse(line(#""step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"""#))
+        #expect(done.partialText == nil || done.text != nil)
+        let result = parser.parse(#"{"event":"result","result":{"status":"SUCCESS","response":"lo</p>\"}\n```\nDone.","usage":{"input_tokens":5,"output_tokens":9}}}"#)
+        let answer = try #require(result.answer)
+        #expect(answer.hasPrefix("Plan."))
+        let extracted = try #require(try ChatMiniAppArtifact.extract(from: answer))
+        #expect(extracted.artifact.html == "<p>hello</p>")
+        #expect(extracted.visibleText.contains("Plan."))
+    }
+
+    @Test func aRestartedAppBlockUsesTheWholeOne() throws {
+        let reply = "Plan.\n```orc-miniapp\n{\"name\":\"A\",\"html\":\"<p>cut\n\nNext try:\n```orc-miniapp\n{\"name\":\"B\",\"html\":\"<p>whole</p>\"}\n```"
+        let extracted = try #require(try ChatMiniAppArtifact.extract(from: reply))
+        #expect(extracted.artifact.name == "B")
+        #expect(extracted.artifact.html == "<p>whole</p>")
+    }
 }
+

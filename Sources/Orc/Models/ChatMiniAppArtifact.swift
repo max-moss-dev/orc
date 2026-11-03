@@ -26,7 +26,10 @@ struct ChatMiniAppArtifact: Decodable {
 
     static func extract(from response: String) throws -> (artifact: Self, visibleText: String)? {
         guard let start = response.range(of: marker) else { return nil }
-        let remaining = response[start.upperBound...]
+        // A reply that was cut off at the model's output limit can start the app block again when it continues; the last start is the
+        // whole app, and the half-written one before it is dropped.
+        let last = response.range(of: marker, options: .backwards) ?? start
+        let remaining = response[last.upperBound...]
         // The JSON ends where its top-level object closes, not at the next fence: app code often contains ``` itself
         // (markdown editors, code blocks), which would cut the JSON in the middle of a string.
         let json: Substring

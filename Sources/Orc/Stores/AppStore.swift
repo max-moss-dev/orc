@@ -453,6 +453,20 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func setDesignSystem(_ id: String?) {
+        var updated = settings
+        updated.designSystemID = id
+        if updated != settings { settings = updated }
+    }
+
+    func setAgentSkill(_ id: String, enabled: Bool) {
+        var ids = Set(settings.agentSkillIDs ?? AgentSkill.defaultIDs)
+        if enabled { ids.insert(id) } else { ids.remove(id) }
+        var updated = settings
+        updated.agentSkillIDs = AgentSkill.catalog.map(\.id).filter(ids.contains)
+        if updated != settings { settings = updated }
+    }
+
     func clearChat() {
         chatReplySessions.values.forEach { $0.terminate() }
         chatReplySessions.removeAll()
@@ -467,7 +481,7 @@ final class AppStore: ObservableObject {
 
     func startActiveAppsMonitoring() {
         activeAppsTimer?.invalidate()
-        refreshActiveApps()
+        refreshActiveAppsInBackground()
         activeAppsTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshActiveAppsInBackground()
@@ -478,20 +492,6 @@ final class AppStore: ObservableObject {
     func refreshActiveApps() {
         activeApps = activeAppsService.snapshots()
     }
-
-    func resumeAllActiveApps() {
-        activeAppsService.resumeAllApplications()
-        refreshActiveAppsInBackground()
-    }
-
-    func reloadRuntimeMiniApps(announceInChat: Bool = true) {
-        ensureMiniAppDirectories()
-
-        let reservedIDs = Self.reservedRuntimeIDs
-
-        var loadedWebApps: [MiniAppDefinition] = []
-        var issues: [RuntimeMiniAppLoadIssue] = []
-        var seenIDs = Set<String>()
 
     private var activeAppsRefreshing = false
 
@@ -509,6 +509,20 @@ final class AppStore: ObservableObject {
             }
         }
     }
+
+    func resumeAllActiveApps() {
+        activeAppsService.resumeAllApplications()
+        refreshActiveApps()
+    }
+
+    func reloadRuntimeMiniApps(announceInChat: Bool = true) {
+        ensureMiniAppDirectories()
+
+        let reservedIDs = Self.reservedRuntimeIDs
+
+        var loadedWebApps: [MiniAppDefinition] = []
+        var issues: [RuntimeMiniAppLoadIssue] = []
+        var seenIDs = Set<String>()
 
         let webAppFolders = (try? FileManager.default.contentsOfDirectory(
             at: appsRootURL,

@@ -342,6 +342,8 @@ enum AppAction: String, CaseIterable, Identifiable {
 }
 
 /// A menu row with a pin button that shows on hover (always when pinned): pinned actions get a button in the toolbar.
+/// The pin and the row's shortcut share the far right edge, where every other row keeps its shortcut: the shortcut shows only
+/// while there is no pin to show.
 struct OptionsPinnableRow: View {
     let title: String
     var icon: String?
@@ -353,21 +355,28 @@ struct OptionsPinnableRow: View {
     let togglePin: () -> Void
     @State private var hovering = false
 
+    private var showsPin: Bool { hovering || pinned }
+
     var body: some View {
-        HStack(spacing: 2) {
-            OptionsRow(title: title, icon: icon, trailing: hovering ? nil : trailing, iconTint: iconTint, iconMark: iconMark, action: action)
-            Button(action: togglePin) {
-                Image(systemName: pinned ? "pin.fill" : "pin")
-                    .font(.system(size: 11))
-                    .foregroundStyle(pinned ? Color.primary : Color.secondary)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+        OptionsRow(title: title, icon: icon, iconTint: iconTint, iconMark: iconMark, action: action)
+            .overlay(alignment: .trailing) {
+                if showsPin {
+                    Button(action: togglePin) {
+                        Image(systemName: pinned ? "pin.fill" : "pin")
+                            .font(.system(size: 11))
+                            .foregroundStyle(pinned ? Color.primary : Color.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
+                    .help(pinned ? "Unpin from the toolbar" : "Pin to the toolbar")
+                    .accessibilityLabel(pinned ? "Unpin \(title)" : "Pin \(title)")
+                } else if let trailing {
+                    Text(trailing).font(.system(size: 13)).foregroundStyle(.secondary)
+                        .padding(.trailing, 8).allowsHitTesting(false)
+                }
             }
-            .buttonStyle(.plain)
-            .opacity(hovering || pinned ? 1 : 0)
-            .help(pinned ? "Unpin from the toolbar" : "Pin to the toolbar")
-            .accessibilityLabel(pinned ? "Unpin \(title)" : "Pin \(title)")
-        }
-        .onHover { hovering = $0 }
+            .onHover { hovering = $0 }
     }
 }
