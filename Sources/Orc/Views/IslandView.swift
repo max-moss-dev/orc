@@ -22,14 +22,7 @@ struct IslandView: View {
             }
             VStack(spacing: 0) {
                 topStrip.frame(width: size.width, height: geometry.notch.height)
-                ZStack(alignment: .top) {
-                    pages
-                    if phase == .open, let app = displayed, app.runtimeWebManifest?.entry(for: .island) == nil {
-                        NativeIslandCard(app: app, content: service.activity(for: app.id)?.content, service: service, store: store)
-                            .id(app.id)
-                            .transition(slide)
-                    }
-                }
+                carousel
                 .frame(width: size.width, height: max(0, size.height - geometry.notch.height), alignment: .top)
                 .clipped()
             }
@@ -103,13 +96,6 @@ struct IslandView: View {
         }
     }
 
-    /// A swiped-to app comes in from the side the fingers moved away from.
-    private var slide: AnyTransition {
-        let edge: Edge = service.swipeDirection >= 0 ? .trailing : .leading
-        return .asymmetric(insertion: .move(edge: edge).combined(with: .opacity),
-                           removal: .move(edge: edge == .trailing ? .leading : .trailing).combined(with: .opacity))
-    }
-
     /// Which island app is showing, when there are several to swipe between.
     @ViewBuilder private var pageDots: some View {
         let apps = service.islandApps(in: store)
@@ -158,28 +144,36 @@ struct IslandView: View {
         }
     }
 
-    /// Where a page sits when it is not the one showing: apps before the shown one wait on the left, the rest on the
-    /// right, so a swipe slides the new page in from the side it is on.
-    private func pageOffset(for app: MiniAppDefinition, width: CGFloat) -> CGFloat {
-        guard let shown = displayed, app.id != shown.id else { return 0 }
+    /// Every island app's content (its page, or the native card) sits in one row; a swipe slides the row so the shown app
+    /// leaves one way while the next comes in from the other. Opening the island lowers all of it the same short way.
+    /// Pages stay loaded while the island is on, so they can keep the closed island up to date.
+    private var carousel: some View {
         let apps = service.islandApps(in: store)
-        let index = apps.firstIndex { $0.id == app.id } ?? 0
-        let shownIndex = apps.firstIndex { $0.id == shown.id } ?? 0
-        return (index < shownIndex ? -1 : 1) * width * 0.35
-    }
-
-    /// Island pages stay loaded while the island is on, so they can keep the closed island up to date.
-    private var pages: some View {
-        ZStack(alignment: .top) {
-            ForEach(service.pageApps(in: store), id: \.id) { app in
-                let visible = phase == .open && app.id == displayed?.id
-                let width = max(IslandGeometry.openWidth, geometry.notch.width + IslandGeometry.earWidth * 2)
-                RuntimeWebAppHostView(store: store, miniApp: app, isActive: visible, surface: .island)
-                    .frame(width: width, height: service.pageHeights[app.id] ?? IslandGeometry.defaultPageHeight)
-                    .offset(x: pageOffset(for: app, width: width))
+        let shownIndex = apps.firstIndex { $0.id == displayed?.id } ?? 0
+        let width = max(IslandGeometry.openWidth, geometry.notch.width + IslandGeometry.earWidth * 2)
+        let open = phase == .open
+        return ZStack(alignment: .top) {
+            ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
+                let visible = open && index == shownIndex
+                slot(for: app, visible: visible, width: width)
+                    .frame(width: width)
+                    .offset(x: CGFloat(index - shownIndex) * width, y: open ? 0 : -IslandMotion.appearOffset)
                     .opacity(visible ? 1 : 0)
                     .allowsHitTesting(visible)
             }
+        }
+        .frame(width: width, alignment: .top)
+        .animation(IslandMotion.swipe, value: shownIndex)
+        .frame(width: size.width, height: max(0, size.height - geometry.notch.height), alignment: .top)
+        .clipped()
+    }
+
+    @ViewBuilder private func slot(for app: MiniAppDefinition, visible: Bool, width: CGFloat) -> some View {
+        if app.runtimeWebManifest?.entry(for: .island) != nil {
+            RuntimeWebAppHostView(store: store, miniApp: app, isActive: visible, surface: .island)
+                .frame(width: width, height: service.pageHeights[app.id] ?? IslandGeometry.defaultPageHeight)
+        } else {
+            NativeIslandCard(app: app, content: service.activity(for: app.id)?.content, service: service, store: store)
         }
     }
 }

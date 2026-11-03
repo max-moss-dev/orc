@@ -21,6 +21,8 @@ struct ChatMiniAppArtifact: Decodable {
     let webHosts: [String]?
     /// Zones besides the main page, such as the Mac island; omitted on updates keeps the current ones.
     let surfaces: [AppSurface]?
+    /// Keyboard shortcuts the app handles, listed in Orc's shortcuts window; omitted on updates keeps the current ones.
+    let shortcuts: [AppShortcut]?
 
     static let marker = "```orc-miniapp"
 

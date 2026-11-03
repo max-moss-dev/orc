@@ -20,6 +20,7 @@ struct DesignSystem: Equatable, Identifiable, Sendable {
     /// The system a request asks for by name ("rebuild this in the Notion design system", "like Linear", "Stripe style").
     /// Needs a design word or a "like / in / as" cue next to the name so a stray mention (the Claude engine) does not match.
     static func named(in request: String) -> DesignSystem? {
+        if let mentioned = ComposerMention.style(in: request) { return mentioned }
         let words = "design system|design language|design|style|look|theme|aesthetic|ui"
         let cues = "in|like|as|style of|inspired by|based on|using|with|to"
         for system in catalog {

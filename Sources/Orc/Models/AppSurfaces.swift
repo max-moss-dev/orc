@@ -77,6 +77,22 @@ extension RuntimeWebAppManifest {
         }
     }
 
+    /// Where the app is presented, for menus: one row per zone with the devices it is on. Empty when the app has no zone
+    /// besides its main page, since there is nothing to tell then.
+    func zoneSummary() -> [(zone: String, icon: String, devices: String)] {
+        let extra = (surfaces ?? []).filter { $0.knownZone != .main }
+        guard !extra.isEmpty else { return [] }
+        func devices(_ surface: AppSurface?) -> String {
+            targets.filter { surface?.applies(to: $0) ?? true }.map(\.title).joined(separator: ", ")
+        }
+        var rows = [(zone: SurfaceZone.main.title, icon: SurfaceZone.main.icon, devices: devices((surfaces ?? []).last { $0.knownZone == .main }))]
+        for surface in extra {
+            let zone = surface.knownZone
+            rows.append((zone?.title ?? surface.zone.capitalized, zone?.icon ?? "square.dashed", devices(surface)))
+        }
+        return rows
+    }
+
     /// Lenient: unknown devices are dropped from a surface, surfaces with an unsafe entry are dropped.
     static func normalizedSurfaces(_ surfaces: [AppSurface]?) -> [AppSurface]? {
         guard let surfaces else { return nil }

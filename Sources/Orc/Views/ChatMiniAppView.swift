@@ -25,6 +25,10 @@ struct ChatMiniAppView: View {
     @State private var inputHeight: CGFloat = 23
     @State private var focusRequest = 0
     @State private var pasteError: String?
+    @State private var mentionQuery: String?
+    @State private var mentionKind: ComposerMention.Kind?
+    @State private var mentionIndex = 0
+    @State private var insertion: MentionInsertion?
     @Environment(\.colorScheme) private var colorScheme
 
     init(chat: ChatStore? = nil, miniApp: MiniAppDefinition? = nil, onClose: (() -> Void)? = nil) {
@@ -169,6 +173,12 @@ struct ChatMiniAppView: View {
         }
         .animation(.easeOut(duration: 0.12), value: engineMenuOpen)
         .onAppear { focused = true; chat.reloadHistory(); Task { await limits.refreshCodex(); await limits.refreshClaude(); await limits.refreshAntigravity(); await health.refresh() } }
+        .animation(.easeOut(duration: 0.1), value: mentionItems.isEmpty)
+        .onChangeCompat(of: focused) { isFocused in
+            // Leaving the input closes the "@" list, after a beat so a click on one of its rows still lands.
+            guard !isFocused else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if !focused { mentionQuery = nil; mentionKind = nil } }
+        }
         .onAppear { chat.viewAppeared() }
         .onDisappear { dictation.stop(); chat.viewDisappeared() }
     }
@@ -267,6 +277,10 @@ struct ChatMiniAppView: View {
             if let problem = health.problem(for: chat.engine) {
                 EngineProblemView(engine: chat.engine, problem: problem)
             }
+            // In the layout (not floating) so it can never run off the window; the transcript gives way while it is open.
+            if !mentionItems.isEmpty {
+                mentionPanel.transition(.opacity)
+            }
             if !files.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -320,7 +334,13 @@ struct ChatMiniAppView: View {
                             .padding(.top, 2).allowsHitTesting(false)
                     }
                     ChatComposerInput(text: $draft, height: $inputHeight, focused: $focused, focusRequest: focusRequest,
-                                      onPasteImage: pasteImage, onSubmit: send)
+                                      onPasteImage: pasteImage, onSubmit: send,
+                                      onMention: { query in
+                                          if query != mentionQuery { mentionIndex = 0 }
+                                          mentionQuery = query
+                                          if query == nil { mentionKind = nil }
+                                      },
+                                      onMentionKey: handleMentionKey, insertion: insertion)
                         .frame(height: inputHeight)
                 }
                 .padding(.vertical, max(0, (32 - inputHeight) / 2))
@@ -582,8 +602,82 @@ struct ChatMiniAppView: View {
         OptionsMenuSurface {
             OptionsRow(title: "Add file", icon: "paperclip") { addMenuOpen = false; attachFiles() }
             OptionsRow(title: "Grab a screenshot", icon: "camera.viewfinder", trailing: "⌘⇧S") { addMenuOpen = false; grabScreenshot() }
+            OptionsRow(title: "Style system", icon: "paintpalette", trailing: "@") { addMenuOpen = false; startMention(.style) }
+            OptionsRow(title: "Zone or device", icon: "capsule.fill", trailing: "@") { addMenuOpen = false; startMention(.zone) }
         }
         .frame(width: 230)
+    }
+
+    // MARK: "@" list: style systems and zones
+
+    private var mentionItems: [ComposerMention] {
+        guard let mentionQuery else { return [] }
+        return ComposerMention.matches(mentionQuery, kind: mentionKind)
+    }
+
+    private var mentionPanel: some View {
+        let items = mentionItems
+        let selected = min(mentionIndex, max(0, items.count - 1))
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        if index == 0 || items[index - 1].kind != item.kind {
+                            OptionsSectionTitle(title: item.kind == .style ? "Style systems" : "Zones and devices")
+                        }
+                        Button { chooseMention(item) } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: item.icon).font(.system(size: 13)).frame(width: 18).foregroundStyle(.secondary)
+                                Text(item.title).font(.system(size: 13)).foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Text(item.detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .padding(.horizontal, 8).frame(height: 30)
+                            .background(Color.primary.opacity(index == selected ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(item.id)
+                    }
+                }
+            }
+            .frame(maxHeight: 240)
+            .fixedSize(horizontal: false, vertical: true)
+            .onChange(of: selected) { _ in
+                if items.indices.contains(selected) { proxy.scrollTo(items[selected].id) }
+            }
+        }
+        .modifier(OptionsMenuChrome())
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func handleMentionKey(_ key: MentionKey) -> Bool {
+        let items = mentionItems
+        guard !items.isEmpty else { return false }
+        switch key {
+        case .up: mentionIndex = (min(mentionIndex, items.count - 1) + items.count - 1) % items.count
+        case .down: mentionIndex = (min(mentionIndex, items.count - 1) + 1) % items.count
+        case .accept: chooseMention(items[min(mentionIndex, items.count - 1)])
+        case .cancel: mentionQuery = nil; mentionKind = nil
+        }
+        return true
+    }
+
+    private func chooseMention(_ item: ComposerMention) {
+        insertion = MentionInsertion(text: "@\(item.token) ")
+        mentionQuery = nil
+        mentionKind = nil
+        focused = true
+        focusRequest += 1
+    }
+
+    /// The plus menu's route into the "@" list: types the "@" and shows one group.
+    private func startMention(_ kind: ComposerMention.Kind) {
+        if !draft.isEmpty, let last = draft.last, !last.isWhitespace { draft += " " }
+        draft += "@"
+        mentionKind = kind
+        focused = true
+        focusRequest += 1
     }
 
     private func grabScreenshot() {

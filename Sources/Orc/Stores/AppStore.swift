@@ -204,7 +204,8 @@ final class AppStore: ObservableObject {
             targets: DeliveryTarget.normalized(artifact.targets ?? target?.runtimeWebManifest?.targets.map(\.rawValue)),
             tools: artifact.tools ?? target?.runtimeWebManifest?.tools, skills: artifact.skills ?? target?.runtimeWebManifest?.skills,
             webHosts: artifact.webHosts?.map { $0.lowercased() } ?? target?.runtimeWebManifest?.webHosts,
-            surfaces: artifact.surfaces ?? target?.runtimeWebManifest?.surfaces)
+            surfaces: artifact.surfaces ?? target?.runtimeWebManifest?.surfaces,
+            shortcuts: artifact.shortcuts ?? target?.runtimeWebManifest?.shortcuts)
         let manager = FileManager.default
         try manager.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
         let staging = folder.deletingLastPathComponent().appendingPathComponent(".staging-" + UUID().uuidString, isDirectory: true)

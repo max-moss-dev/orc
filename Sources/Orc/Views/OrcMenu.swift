@@ -233,11 +233,145 @@ enum OrcShortcuts {
     ]
 }
 
-/// The shortcuts list, in the same menu style as the rest of Orc.
+/// One tab of the shortcuts window: Orc's own keys, or the keys an app listed in its manifest.
+struct ShortcutTab: Identifiable {
+    let id: String
+    let title: String
+    let icon: String
+    let groups: [OrcShortcuts.Group]
+    /// Shown when the tab has no rows.
+    var emptyHint: String?
+
+    static let orcID = "orc"
+
+    var count: Int { groups.reduce(0) { $0 + $1.items.count } }
+
+    static func orc() -> ShortcutTab {
+        ShortcutTab(id: orcID, title: "Orc", icon: "keyboard", groups: OrcShortcuts.groups)
+    }
+
+    /// An app's tab; nil when it lists none and is not `keepEmpty` (the app in front keeps its tab so the way to add shortcuts shows).
+    static func app(_ app: MiniAppDefinition, keepEmpty: Bool) -> ShortcutTab? {
+        let shortcuts = app.runtimeWebManifest?.shortcuts ?? []
+        guard !shortcuts.isEmpty || keepEmpty else { return nil }
+        var titles: [String] = []
+        var items: [String: [OrcShortcuts.Item]] = [:]
+        for shortcut in shortcuts {
+            let group = shortcut.group ?? "Shortcuts"
+            if items[group] == nil { titles.append(group) }
+            items[group, default: []].append(OrcShortcuts.Item(title: shortcut.title, keys: shortcut.keys))
+        }
+        return ShortcutTab(id: app.id.uuidString, title: app.name, icon: app.icon.isEmpty ? "app.dashed" : app.icon,
+                           groups: titles.map { OrcShortcuts.Group(title: $0, items: items[$0] ?? []) },
+                           emptyHint: shortcuts.isEmpty ? "\(app.name) has not listed any shortcuts. Ask its chat to add them to the app's \u{201C}shortcuts\u{201D}." : nil)
+    }
+
+    /// Orc first, then the apps that list shortcuts (the app in front too, even with none).
+    static func all(apps: [MiniAppDefinition], selected: MiniAppDefinition?) -> [ShortcutTab] {
+        [orc()] + apps.compactMap { candidate in
+            Self.app(candidate, keepEmpty: candidate.id == selected?.id && candidate.kind != "chat")
+        }
+    }
+
+    /// The groups with a row matching `query` (title, or the keys as typed or spelled out), tagged with this tab's name.
+    func matching(_ query: String) -> [OrcShortcuts.Group] {
+        let words = query.lowercased().split(separator: " ").map(String.init)
+        return groups.compactMap { group in
+            let items = group.items.filter { item in
+                let text = (item.title + " " + item.keys.joined(separator: " ") + " " + group.title).lowercased()
+                return words.allSatisfy { text.contains($0) }
+            }
+            return items.isEmpty ? nil : OrcShortcuts.Group(title: title + " · " + group.title, items: items)
+        }
+    }
+}
+
+/// The Keyboard Shortcuts window: a tab for Orc and one per app that lists shortcuts, with a search across all of them.
 struct ShortcutsPanel: View {
+    let tabs: [ShortcutTab]
+    let size: CGSize
+    let onClose: () -> Void
+    @State private var selection: String
+    @State private var query = ""
+    @FocusState private var searching: Bool
+
+    init(apps: [MiniAppDefinition], selected: MiniAppDefinition?, size: CGSize, onClose: @escaping () -> Void) {
+        self.size = size
+        let tabs = ShortcutTab.all(apps: apps, selected: selected)
+        self.tabs = tabs
+        self.onClose = onClose
+        // The app in front opens on its own tab when it lists shortcuts; otherwise Orc's.
+        let front = tabs.first { $0.id == selected?.id.uuidString && $0.count > 0 }
+        _selection = State(initialValue: front?.id ?? ShortcutTab.orcID)
+    }
+
+    private var current: ShortcutTab { tabs.first { $0.id == selection } ?? tabs[0] }
+    private var searchingAll: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
     var body: some View {
-        OptionsMenuSurface {
-            ForEach(Array(OrcShortcuts.groups.enumerated()), id: \.element.id) { index, group in
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            VStack(spacing: 0) {
+                searchField
+                Divider()
+                ScrollView { rows.padding(.horizontal, 10).padding(.vertical, 8) }
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .background(Color(white: 0.085), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.4), radius: 24, y: 8)
+        .onAppear { searching = true }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            OptionsSectionTitle(title: "Keyboard Shortcuts")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(tabs) { tab in
+                        Button { selection = tab.id; query = "" } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: tab.icon).font(.system(size: 13)).frame(width: 18).foregroundStyle(.secondary)
+                                Text(tab.title).font(.system(size: 13)).lineLimit(1)
+                                Spacer(minLength: 4)
+                                if tab.count > 0 { Text("\(tab.count)").font(.system(size: 11)).foregroundStyle(.secondary) }
+                            }
+                            .padding(.horizontal, 8).frame(height: 30)
+                            .background(Color.primary.opacity(tab.id == selection && !searchingAll ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(6)
+        .frame(width: 190)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search shortcuts in all tabs", text: $query)
+                .textFieldStyle(.plain).font(.system(size: 13)).focused($searching)
+            if searchingAll {
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain).help("Clear search")
+            }
+        }
+        .padding(.horizontal, 14).frame(height: 40)
+    }
+
+    @ViewBuilder private var rows: some View {
+        let groups = searchingAll ? tabs.flatMap { $0.matching(query) } : current.groups
+        VStack(alignment: .leading, spacing: 2) {
+            if groups.isEmpty {
+                Text(searchingAll ? "No shortcut matches \u{201C}\(query)\u{201D}." : current.emptyHint ?? "No shortcuts.")
+                    .font(.system(size: 13)).foregroundStyle(.secondary).padding(8)
+            }
+            ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
                 if index > 0 { Divider().padding(.vertical, 6).padding(.horizontal, 8) }
                 OptionsSectionTitle(title: group.title)
                 ForEach(group.items) { item in
@@ -257,7 +391,6 @@ struct ShortcutsPanel: View {
                 }
             }
         }
-        .frame(width: 300)
     }
 }
 

@@ -45,6 +45,8 @@ Where an app's code can run: its **tab**, its **island page**, or a **hidden bac
 - [x] Notes island actions in English ("Stop timer", "Open to-do").
 - [x] The island closes the moment the pointer leaves it (not while its covered-items menu is open).
 - [x] The closed island shows the app last viewed in the open island while it has something running.
+- [x] One content animation for every island app: all content sits in one row, a swipe slides it (one leaves, the next
+      comes in) and opening lowers it from the top the same way, for pages and native cards alike.
 - [ ] The same covered-items menu for app menus (File, Edit…) under the left ear, for apps with long menus.
 
 ### 6. More zones and devices
@@ -52,6 +54,19 @@ Where an app's code can run: its **tab**, its **island page**, or a **hidden bac
 - [ ] iPhone: island as a Live Activity in the Orc Player (Delivery 3).
 - [ ] Mac `menuBar` zone (status item with a menu or a small page), then `widget`.
 - [ ] Windows player.
+
+## Chat, menus and shortcuts
+
+- [x] "@" in the chat input lists style systems and zones (devices), filter as you type, arrows / return to pick; the
+      plus menu has "Style system" and "Zone or device" rows that open the same list. `@linear` styles the app,
+      `@island` makes the builder add the island zone (`ComposerMention`).
+- [x] Options menu (settings, shortcuts): "Style system" submenu (the default system) and, for an app with zones besides
+      its main page, a "Zones" block listing zone and devices.
+- [x] Keyboard Shortcuts is a full window: sidebar tabs (Orc, then every app that lists shortcuts, the app in front
+      always), search across all tabs. Apps list keys with manifest `shortcuts` (`AppShortcuts.swift`).
+- [ ] Runtime `orc.shortcuts.set([...])` for shortcuts that change with the app's state.
+- [ ] Add `shortcuts` to Light Music, Notes and the other installed apps.
+- [ ] Per-chat style system (the "@" choice today only applies to that message).
 
 ## Review notes
 

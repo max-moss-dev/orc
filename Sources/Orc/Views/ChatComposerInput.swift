@@ -85,6 +85,25 @@ enum ComposerListFormat {
     }
 }
 
+enum MentionKey {
+    case up, down, accept, cancel
+
+    init?(keyCode: UInt16) {
+        switch keyCode {
+        case 126: self = .up
+        case 125: self = .down
+        case 36, 76, 48: self = .accept
+        case 53: self = .cancel
+        default: return nil
+        }
+    }
+}
+
+struct MentionInsertion: Equatable {
+    let id = UUID()
+    let text: String
+}
+
 struct ChatComposerInput: NSViewRepresentable {
     @Binding var text: String
     @Binding var height: CGFloat
@@ -93,6 +112,12 @@ struct ChatComposerInput: NSViewRepresentable {
     var focusRequest = 0
     var onPasteImage: (NSPasteboard) -> Bool
     var onSubmit: () -> Void
+    /// The "@word" at the caret (nil when there is none), so the host can show its list.
+    var onMention: (String?) -> Void = { _ in }
+    /// While the host's "@" list is showing: gets arrow keys, return, tab and escape first; true when it used the key.
+    var onMentionKey: (MentionKey) -> Bool = { _ in false }
+    /// Replaces the "@word" at the caret; a new `id` applies once.
+    var insertion: MentionInsertion?
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -123,6 +148,7 @@ struct ChatComposerInput: NSViewRepresentable {
         input.string = text
         input.onPasteImage = onPasteImage
         input.onSubmit = onSubmit
+        input.onMentionKey = { [weak coordinator = context.coordinator] key in coordinator?.parent.onMentionKey(key) ?? false }
         input.onResize = { [weak coordinator = context.coordinator] in coordinator?.measure() }
         input.onFocus = { [weak coordinator = context.coordinator] value in
             DispatchQueue.main.async {
@@ -141,7 +167,15 @@ struct ChatComposerInput: NSViewRepresentable {
         guard let input = coordinator.input else { return }
         input.onPasteImage = onPasteImage
         input.onSubmit = onSubmit
-        if input.string != text { input.string = text; coordinator.measure() }
+        if input.string != text {
+            input.string = text
+            input.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+            coordinator.measure()
+        }
+        if let insertion, insertion.id != coordinator.lastInsertion {
+            coordinator.lastInsertion = insertion.id
+            coordinator.apply(insertion)
+        }
         if focused && !coordinator.lastFocus {
             DispatchQueue.main.async { [weak input] in
                 guard let input, !input.isHiddenOrHasHiddenAncestor else { return }
@@ -163,6 +197,7 @@ struct ChatComposerInput: NSViewRepresentable {
         weak var input: ComposerTextView?
         var lastFocus = false
         var lastFocusRequest = 0
+        var lastInsertion: UUID?
         private var pendingMeasure: DispatchWorkItem?
         init(parent: ChatComposerInput) { self.parent = parent }
 
@@ -170,6 +205,20 @@ struct ChatComposerInput: NSViewRepresentable {
             guard let input else { return }
             parent.text = input.string
             measure()
+            reportMention()
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) { reportMention() }
+
+        private func reportMention() {
+            guard let input else { return }
+            let found = ComposerMention.query(in: input.string, caret: input.selectedRange().location)
+            DispatchQueue.main.async { [weak self] in self?.parent.onMention(found?.query) }
+        }
+
+        func apply(_ insertion: MentionInsertion) {
+            guard let input, let found = ComposerMention.query(in: input.string, caret: input.selectedRange().location) else { return }
+            input.insertText(insertion.text, replacementRange: found.range)
         }
 
         func measure() {
@@ -193,6 +242,7 @@ final class ComposerTextView: NSTextView {
     var onSubmit: (() -> Void)?
     var onResize: (() -> Void)?
     var onFocus: ((Bool) -> Void)?
+    var onMentionKey: ((MentionKey) -> Bool)?
 
     // Injectable for regression checks without changing the user's clipboard.
     var pasteboardProvider: () -> NSPasteboard = { .general }
@@ -232,7 +282,13 @@ final class ComposerTextView: NSTextView {
         return super.performKeyEquivalent(with: event)
     }
 
+    override func cancelOperation(_ sender: Any?) {
+        if onMentionKey?(.cancel) == true { return }
+        super.cancelOperation(sender)
+    }
+
     override func keyDown(with event: NSEvent) {
+        if !hasMarkedText(), let key = MentionKey(keyCode: event.keyCode), onMentionKey?(key) == true { return }
         let isReturn = event.keyCode == 36 || event.keyCode == 76
         if isReturn, !event.modifierFlags.contains(.shift), !hasMarkedText() {
             onSubmit?()

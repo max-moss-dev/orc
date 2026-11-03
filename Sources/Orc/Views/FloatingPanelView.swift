@@ -228,13 +228,15 @@ struct FloatingPanelView: View {
                 .onExitCommand { contextMenu = nil }
             }
         }
-        .overlay(alignment: .topTrailing) {
+        .overlay {
             if shortcutsOpen {
-                ZStack(alignment: .topTrailing) {
-                    Color.black.opacity(0.001).onTapGesture { shortcutsOpen = false }
-                    ShortcutsPanel()
-                        .padding(.top, WorkspaceChrome.toolbarHeight - 2).padding(.trailing, 8)
-                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topTrailing)))
+                GeometryReader { geometry in
+                    ZStack {
+                        Color.black.opacity(0.45).onTapGesture { shortcutsOpen = false }
+                        ShortcutsPanel(apps: store.allMiniApps, selected: selectedApp,
+                                       size: CGSize(width: min(1000, geometry.size.width - 64), height: min(680, geometry.size.height - 64))) { shortcutsOpen = false }
+                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    }
                 }
                 .onExitCommand { shortcutsOpen = false }
             }
@@ -568,6 +570,15 @@ struct FloatingPanelView: View {
                         togglePin: { togglePin(action) }
                     )
                 }
+                let zones = app.runtimeWebManifest?.zoneSummary() ?? []
+                if !zones.isEmpty {
+                    OptionsSectionTitle(title: "Zones")
+                    ForEach(Array(zones.enumerated()), id: \.offset) { _, row in
+                        OptionsRowLabel(title: row.zone, icon: row.icon, trailing: row.devices)
+                            .padding(.horizontal, 8).frame(height: 28)
+                            .help("\(app.name) shows in \(row.zone) on \(row.devices)")
+                    }
+                }
                 OptionsRow(title: "Delete App", icon: "trash", destructive: true) { menuOpen = false; store.deleteMiniApp(app) }
                 Divider().padding(.vertical, 6).padding(.horizontal, 8)
             }
@@ -579,6 +590,19 @@ struct FloatingPanelView: View {
                 OptionsRow(title: "Logs", icon: "text.alignleft", trailing: AppAction.logs.shortcut) { menuOpen = false; dockTab = .logs; dockOpen = true }
                 OptionsRow(title: "Terminal", icon: "terminal", trailing: AppAction.terminal.shortcut) { menuOpen = false; dockTab = .terminal; dockOpen = true }
             }
+            OptionsSubmenuRow(title: "Default style", trailing: DesignSystem.find(store.settings.designSystemID)?.name ?? "None", submenuWidth: 220) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        OptionsRow(title: "None", checked: store.settings.designSystemID == nil) { store.setDesignSystem(nil) }
+                        ForEach(DesignSystem.catalog) { system in
+                            OptionsRow(title: system.name, checked: store.settings.designSystemID == system.id) { store.setDesignSystem(system.id) }
+                                .help(system.mood)
+                        }
+                    }
+                }
+                .frame(maxHeight: 320).fixedSize(horizontal: false, vertical: true)
+            }
+            .help("The style the chat builds and restyles apps in when a message names none (also in Settings). Type @ in the chat to pick one for a single message.")
             OptionsRow(title: "Keyboard Shortcuts", icon: "keyboard", trailing: "⌘/") { menuOpen = false; shortcutsOpen = true }
         }
         .modifier(OptionsMenuChrome())

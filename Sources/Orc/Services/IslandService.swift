@@ -73,6 +73,8 @@ struct IslandGeometry: Equatable {
 enum IslandMotion {
     static let open = Animation.spring(response: 0.26, dampingFraction: 0.9)
     static let swipe = Animation.spring(response: 0.2, dampingFraction: 0.92)
+    /// How far content sits above its place while the island is closed, so it lowers into view on open.
+    static let appearOffset: CGFloat = 10
 }
 
 /// Live state of the Mac island: what each app shows, which app is open, and the page heights apps asked for.
@@ -96,7 +98,6 @@ final class IslandService: ObservableObject {
     @Published private(set) var pageHeights: [UUID: CGFloat] = [:]
     @Published private(set) var geometry = IslandGeometry.current()
     /// +1 after a swipe to the next app, -1 to the previous one; picks the side the new app slides in from.
-    @Published private(set) var swipeDirection = 1
     /// Other apps' menu bar items under the island's ears, found when it opens.
     @Published private(set) var coveredItems: [CoveredMenuBarItem] = []
     /// While set, the island draws nothing so the menu bar under it can be clicked.
@@ -109,11 +110,6 @@ final class IslandService: ObservableObject {
     /// Apps that declare the island zone on the Mac.
     func islandApps(in store: AppStore) -> [MiniAppDefinition] {
         store.allMiniApps.filter { $0.runtimeFolderPath != nil && $0.runtimeWebManifest?.surface(.island) != nil }
-    }
-
-    /// Island apps that have a page of their own there; their pages keep running while the island is on.
-    func pageApps(in store: AppStore) -> [MiniAppDefinition] {
-        islandApps(in: store).filter { $0.runtimeWebManifest?.entry(for: .island) != nil }
     }
 
     /// The app shown when the island opens: the one picked, else the newest activity, else the first island app.
@@ -221,9 +217,7 @@ final class IslandService: ObservableObject {
     func select(_ appID: UUID, store: AppStore) {
         let apps = islandApps(in: store)
         guard let current = displayedApp(in: store), current.id != appID,
-              let from = apps.firstIndex(where: { $0.id == current.id }),
-              let to = apps.firstIndex(where: { $0.id == appID }) else { return }
-        swipeDirection = to > from ? 1 : -1
+              apps.contains(where: { $0.id == appID }) else { return }
         selectedAppID = appID
         SurfacePages.emit(appID: current.id, type: "close", data: ["zone": SurfaceZone.island.rawValue])
         SurfacePages.emit(appID: appID, type: "open", data: ["zone": SurfaceZone.island.rawValue])

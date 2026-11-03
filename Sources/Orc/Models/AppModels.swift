@@ -168,6 +168,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
     var webHosts: [String]?
     /// Zones the app uses on each device besides its main screen, such as the Mac island (see AppSurfaces.swift).
     var surfaces: [AppSurface]?
+    /// Keyboard shortcuts the app lists in Orc's Keyboard Shortcuts window (see AppShortcuts.swift).
+    var shortcuts: [AppShortcut]?
 
     init(
         schemaVersion: Int = 1,
@@ -189,7 +191,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         tools: [AppToolSpec]? = nil,
         skills: [AppSkillSpec]? = nil,
         webHosts: [String]? = nil,
-        surfaces: [AppSurface]? = nil
+        surfaces: [AppSurface]? = nil,
+        shortcuts: [AppShortcut]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -211,6 +214,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         self.skills = skills
         self.webHosts = webHosts
         self.surfaces = Self.normalizedSurfaces(surfaces)
+        self.shortcuts = AppShortcut.normalized(shortcuts)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -234,6 +238,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         case skills
         case webHosts
         case surfaces
+        case shortcuts
     }
 
     init(from decoder: Decoder) throws {
@@ -258,6 +263,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         backend = try container.decodeIfPresent(RuntimeWebAppBackend.self, forKey: .backend)
         targets = DeliveryTarget.normalized(try container.decodeIfPresent([String].self, forKey: .targets))
         surfaces = Self.normalizedSurfaces(try? container.decodeIfPresent([AppSurface].self, forKey: .surfaces))
+        shortcuts = AppShortcut.normalized(try? container.decodeIfPresent([AppShortcut].self, forKey: .shortcuts))
     }
 }
 
