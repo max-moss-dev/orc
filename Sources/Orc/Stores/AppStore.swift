@@ -203,7 +203,8 @@ final class AppStore: ObservableObject {
             backend: artifact.backend ?? target?.runtimeWebManifest?.backend,
             targets: DeliveryTarget.normalized(artifact.targets ?? target?.runtimeWebManifest?.targets.map(\.rawValue)),
             tools: artifact.tools ?? target?.runtimeWebManifest?.tools, skills: artifact.skills ?? target?.runtimeWebManifest?.skills,
-            webHosts: artifact.webHosts?.map { $0.lowercased() } ?? target?.runtimeWebManifest?.webHosts)
+            webHosts: artifact.webHosts?.map { $0.lowercased() } ?? target?.runtimeWebManifest?.webHosts,
+            surfaces: artifact.surfaces ?? target?.runtimeWebManifest?.surfaces)
         let manager = FileManager.default
         try manager.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
         let staging = folder.deletingLastPathComponent().appendingPathComponent(".staging-" + UUID().uuidString, isDirectory: true)
@@ -225,6 +226,10 @@ final class AppStore: ObservableObject {
             let library = staging.appendingPathComponent(MiniAppUILibrary.path)
             try manager.createDirectory(at: library.deletingLastPathComponent(), withIntermediateDirectories: true)
             try MiniAppUILibrary.source.write(to: library, atomically: true, encoding: .utf8)
+        }
+        for entry in (manifest.surfaces ?? []).compactMap(\.entry)
+        where !manager.fileExists(atPath: staging.appendingPathComponent(entry).path) {
+            throw ChatMiniAppArtifact.ArtifactError.invalid("The surface page \(entry) is missing. Include it in files.")
         }
         if let backend = manifest.backend,
            !manager.fileExists(atPath: staging.appendingPathComponent(backend.entry).path) {
@@ -396,6 +401,14 @@ final class AppStore: ObservableObject {
     func setAppendToLatestTask(_ enabled: Bool) {
         var updated = settings
         updated.appendToLatestTaskByDefault = enabled
+        if updated != settings {
+            settings = updated
+        }
+    }
+
+    func setIslandEnabled(_ enabled: Bool) {
+        var updated = settings
+        updated.islandEnabled = enabled
         if updated != settings {
             settings = updated
         }

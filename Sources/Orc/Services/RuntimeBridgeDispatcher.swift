@@ -50,6 +50,9 @@ enum RuntimeBridgeDispatcher {
             default: return try web.close(app: miniApp, params: params)
             }
         }
+        if surfaceMethods.contains(method) {
+            return try surfaceCall(method: method, params: params, miniApp: miniApp)
+        }
         if method == "performActiveAppAction", ["quit", "pause"].contains(params["action"] as? String ?? "") {
             guard miniApp.runtimeWebManifest?.permissions.contains(.activeAppsControl) == true,
                   let pid = params["pid"] as? Int,
@@ -95,6 +98,45 @@ enum RuntimeBridgeDispatcher {
             result["incomplete"] = scan.incomplete
         }
         return result
+    }
+
+    static let surfaceMethods: Set<String> = ["getSurfaces", "surfaceUpdate", "surfaceEnd", "surfaceResize", "surfacePost"]
+
+    /// `orc.surfaces` and `orc.surface(zone)`: zones of the app on this Mac besides its main page. Using a zone needs
+    /// the app to declare it in the manifest's `surfaces`.
+    private static func surfaceCall(method: String, params: [String: Any], miniApp: MiniAppDefinition) throws -> Any {
+        guard let manifest = miniApp.runtimeWebManifest else { throw BridgeError(code: "app_unavailable", message: "App unavailable") }
+        switch method {
+        case "getSurfaces":
+            return ["device": DeliveryTarget.mac.rawValue, "surfaces": manifest.surfaceList(on: .mac)]
+        case "surfacePost":
+            let from = SurfaceZone(rawValue: params["from"] as? String ?? "") ?? .main
+            let to = (params["zone"] as? String).flatMap(SurfaceZone.init(rawValue:))
+            SurfacePages.emit(appID: miniApp.id, zone: to, exceptZone: to == nil ? from : nil, type: "message",
+                              data: ["zone": from.rawValue, "data": params["data"] ?? NSNull()])
+            return ["ok": true]
+        default:
+            break
+        }
+        guard let zone = SurfaceZone(rawValue: params["zone"] as? String ?? ""), zone != .main else {
+            throw BridgeError(code: "invalid_parameters", message: "Unknown surface zone")
+        }
+        guard manifest.surface(zone) != nil else {
+            throw BridgeError(code: "permission_denied",
+                              message: "\(miniApp.name) does not declare the \(zone.rawValue) surface; add {\"zone\": \"\(zone.rawValue)\"} to surfaces in its manifest")
+        }
+        guard zone.support(on: .mac) == .supported else {
+            throw BridgeError(code: "unavailable_on_target", message: "The \(zone.rawValue) surface is not available on the Mac yet")
+        }
+        let island = IslandService.shared
+        switch method {
+        case "surfaceUpdate": island.update(miniApp, content: try IslandContent(params: params))
+        case "surfaceEnd": island.end(miniApp)
+        default:
+            guard let height = params["height"] as? NSNumber else { throw BridgeError(code: "invalid_parameters", message: "Missing height") }
+            island.resize(miniApp, height: CGFloat(height.doubleValue))
+        }
+        return ["ok": true]
     }
 
     /// A call relayed from a paired device. Adds the target checks on top of the app's own permissions.

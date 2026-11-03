@@ -7,6 +7,8 @@ struct RuntimeWebAppHostView: View {
     var miniApp: MiniAppDefinition
     /// False for a background tab: its page keeps running but does not track the mouse (see `OrcWebView.tracksMouse`).
     var isActive = true
+    /// The zone this page fills; each zone of an app may have its own entry file (see AppSurfaces.swift).
+    var surface: SurfaceZone = .main
 
     private var folderURL: URL? {
         guard let path = miniApp.runtimeFolderPath, !path.isEmpty else { return nil }
@@ -15,10 +17,10 @@ struct RuntimeWebAppHostView: View {
 
     private var entryURL: URL? {
         guard let folderURL,
-              let entry = miniApp.runtimeWebManifest?.entry,
+              let entry = miniApp.runtimeWebManifest?.entry(for: surface),
               !entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
-            return folderURL?.appendingPathComponent("index.html")
+            return surface == .main ? folderURL?.appendingPathComponent("index.html") : nil
         }
         return folderURL.appendingPathComponent(entry)
     }
@@ -32,7 +34,8 @@ struct RuntimeWebAppHostView: View {
                 entryURL: entryURL,
                 versionToken: miniApp.runtimeVersionToken ?? "",
                 reloadCount: store.reloadCounts[miniApp.id] ?? 0,
-                isActive: isActive
+                isActive: isActive,
+                surface: surface
             )
         } else {
             CompatEmptyState(
@@ -54,6 +57,7 @@ private struct RuntimeWebView: NSViewRepresentable {
     /// Changes when the page should be loaded again.
     var reloadCount: Int
     var isActive = true
+    var surface: SurfaceZone = .main
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -77,12 +81,15 @@ private struct RuntimeWebView: NSViewRepresentable {
             forMainFrameOnly: true
         ))
 
-        configuration.userContentController.add(WebBackgroundMessageHandler(appID: miniApp.id), name: WebBackgroundTracker.handlerName)
-        configuration.userContentController.addUserScript(WKUserScript(
-            source: WebBackgroundTracker.script,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        ))
+        // Only the main page sets the colour of the app's tab.
+        if surface == .main {
+            configuration.userContentController.add(WebBackgroundMessageHandler(appID: miniApp.id), name: WebBackgroundTracker.handlerName)
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: WebBackgroundTracker.script,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
+        }
 
         configuration.userContentController.add(PageLogCapture(appKey: miniApp.logKey), name: PageLogCapture.handlerName)
         configuration.userContentController.addUserScript(WKUserScript(
@@ -92,7 +99,9 @@ private struct RuntimeWebView: NSViewRepresentable {
         let webView = OrcWebView(frame: .zero, configuration: configuration)
         webView.tracksMouse = isActive
         pointerHandler.webView = webView
-        AppToolRunner.register(webView, for: miniApp.id)
+        // Chat tools run in the main page; other zones are glanceable views of the same app.
+        if surface == .main { AppToolRunner.register(webView, for: miniApp.id) }
+        SurfacePages.register(webView, appID: miniApp.id, zone: surface)
         webView.uiDelegate = context.coordinator
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
@@ -122,12 +131,15 @@ private struct RuntimeWebView: NSViewRepresentable {
     static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "orcBridge", contentWorld: .page)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: WebPointerStabilizer.handlerName)
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: WebBackgroundTracker.handlerName)
+        if coordinator.surface == .main {
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: WebBackgroundTracker.handlerName)
+        }
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageLogCapture.handlerName)
+        MainActor.assumeIsolated { SurfacePages.unregister(webView) }
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(store: store, miniApp: miniApp)
+        Coordinator(store: store, miniApp: miniApp, surface: surface)
     }
 
     /// Each app keeps its own cookies and local storage, so one app cannot read what another saved.
@@ -152,7 +164,8 @@ private struct RuntimeWebView: NSViewRepresentable {
         Task { @MainActor in
             do {
                 let port = try await MiniAppBackendService.shared.ensureRunning(app, dataDirectory: dataDirectory)
-                webView.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!))
+                let path = surface == .main ? "" : (app.runtimeWebManifest?.entry(for: surface) ?? "")
+                webView.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/" + path)!))
             } catch {
                 webView.loadHTMLString(Self.statusPage(error.localizedDescription), baseURL: nil)
             }
@@ -170,7 +183,9 @@ private struct RuntimeWebView: NSViewRepresentable {
           environment: {
             kind: 'runtimeWeb',
                         version: 1,
-                        permissions: \(permissionsJSONString)
+                        permissions: \(permissionsJSONString),
+                        device: 'mac',
+                        surface: '\(surface.rawValue)'
                     },
                     invoke(method, params = {}) {
                         return window.webkit.messageHandlers.orcBridge.postMessage({ method, params });
@@ -261,6 +276,27 @@ private struct RuntimeWebView: NSViewRepresentable {
                         },
                         _emit(message) { for (const callback of this.listeners[message.id] || []) { try { callback(message.data); } catch (e) { console.error(e); } } }
                     },
+                    surfaces: {
+                        listeners: new Set(),
+                        list() { return window.orc.invoke('getSurfaces'); },
+                        post(data, zone) { return window.orc.invoke('surfacePost', { data, zone, from: window.orc.environment.surface }); },
+                        on(callback) { this.listeners.add(callback); return () => this.listeners.delete(callback); }
+                    },
+                    surface(zone) {
+                        const orc = window.orc;
+                        return {
+                            zone,
+                            update(content) { return orc.invoke('surfaceUpdate', Object.assign({}, content || {}, { zone })); },
+                            end() { return orc.invoke('surfaceEnd', { zone }); },
+                            resize(size) { return orc.invoke('surfaceResize', Object.assign({}, typeof size === 'number' ? { height: size } : (size || {}), { zone })); },
+                            post(data) { return orc.surfaces.post(data, zone); },
+                            on(type, callback) {
+                                return orc.surfaces.on(event => { if (event.type === type && (event.data || {}).zone === zone) callback(event.data || {}); });
+                            }
+                        };
+                    },
+                    get island() { return this.surface('island'); },
+                    _surfaceEvent(event) { for (const callback of this.surfaces.listeners) { try { callback(event); } catch (e) { console.error(e); } } },
                     tools: {
                         handlers: {},
                         register(name, handler) { this.handlers[name] = handler; },
@@ -296,12 +332,14 @@ private struct RuntimeWebView: NSViewRepresentable {
         final class Coordinator: NSObject, WKScriptMessageHandlerWithReply, WKUIDelegate, WKNavigationDelegate {
                 var store: AppStore
                 var miniApp: MiniAppDefinition
+                let surface: SurfaceZone
         var lastSignature = ""
         var loadedVersionToken: String?
 
-                init(store: AppStore, miniApp: MiniAppDefinition) {
+                init(store: AppStore, miniApp: MiniAppDefinition, surface: SurfaceZone) {
                         self.store = store
                         self.miniApp = miniApp
+                        self.surface = surface
                 }
 
                 // MARK: Camera / microphone requests from the page

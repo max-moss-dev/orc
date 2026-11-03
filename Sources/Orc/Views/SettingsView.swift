@@ -205,6 +205,12 @@ struct SettingsView: View {
                 Button("Open Apps Folder") { store.openRuntimeMiniAppsFolder() }.buttonStyle(PrimaryButtonStyle(compact: true))
                 Button("Reload Apps") { store.reloadRuntimeMiniApps(announceInChat: false) }.buttonStyle(SecondaryButtonStyle())
             }
+            divider
+            toggle("Show apps in the island at the top of the screen", isOn: Binding(
+                get: { store.settings.islandEnabled ?? true },
+                set: { store.setIslandEnabled($0) }
+            ))
+            note("Apps that declare the island zone show live status around the notch (or at the top centre on screens without one). Hover it to open the app's island view.")
             ForEach(store.runtimeMiniAppIssues) { issue in
                 divider
                 HStack(alignment: .top, spacing: 10) {

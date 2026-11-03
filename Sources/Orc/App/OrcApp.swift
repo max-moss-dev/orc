@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationService.shared.requestAuthorization()
         AppStore.shared.startActiveAppsMonitoring()
         DeliveryServer.shared.startIfEnabled()
+        Task { @MainActor in IslandController.shared.install(store: .shared) }
 
         HotKeyService.shared.onHotKey = {
             Task { @MainActor in

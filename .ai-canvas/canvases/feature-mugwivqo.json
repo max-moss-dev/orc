@@ -8,7 +8,7 @@
   "updatedAt": "2026-10-27T13:00:00.000Z",
   "data": {
     "summary": "",
-    "context": "Оркестратор (LLM-класифікатор намірів answer/task/orcDevelopment/nativeMiniApp/musicAdd/musicPlay) видалено. Sources/Orc/Services/Orchestrator.swift видалений. submitUserInput тепер завжди йде напряму в ChatReplySession (claude/codex/gemini CLI) як звичайний чат, без прихованого створення тасків. Explicit шляхи створення тасків (@ mention -> createDirectTask, mini app submitTask action) лишились без змін. Deterministic /music команди (handleMiniAppCommand) підключені напряму в submitUserInput замість LLM-роутингу. Прибрані orchestratorWorker/Model/Provider з AppSettings і SettingsView, команда /manager видалена. swift build проходить чисто. Кастомні апки тепер можуть мати власний backend-процес (manifest.backend, MiniAppBackendService), який чат-білдер генерує через files{} + backend в orc-miniapp артефакті; запуск лише після апруву користувача. Клік по іконці в доці після закриття вікна хрестиком знову показує головне вікно (applicationShouldHandleReopen). Білд тільки через script/build_and_run.sh (SDK 26.5). Delivery (план, ще не реалізовано): мініапки (web-бандли) доставляються на пристрої в 7 фаз tdeliv0–tdeliv6: протокол і targets, LAN-сервер + QR + панель Devices, PWA, Orc Player iOS, Android/Android TV, Apple TV, експорт через Capacitor. Ризики і питання — в секціях risks / open-questions. Пріоритет: спершу телефон (iPhone, потім Android); телевізори, PWA і експорт пізніше. Вся робота над Delivery в окремій вітці feature/device-delivery. Delivery 1 зроблено: targets у маніфесті, спек docs/delivery.md. Delivery 2 зроблено: LAN-сервер, парування, панель Devices, browser target. Для телефону треба дозволити Orc у фаєрволі macOS. Відео на телефон: Варта вже має backend з ffmpeg (MJPEG + PCM). План tdelivrtc: 1) виправити проксі (стрімінг, Origin, Referer), 2) WebRTC у backend через ffmpeg RTP + werift, 3) екран, 4) тест.",
+    "context": "Оркестратор (LLM-класифікатор намірів answer/task/orcDevelopment/nativeMiniApp/musicAdd/musicPlay) видалено. Sources/Orc/Services/Orchestrator.swift видалений. submitUserInput тепер завжди йде напряму в ChatReplySession (claude/codex/gemini CLI) як звичайний чат, без прихованого створення тасків. Explicit шляхи створення тасків (@ mention -> createDirectTask, mini app submitTask action) лишились без змін. Deterministic /music команди (handleMiniAppCommand) підключені напряму в submitUserInput замість LLM-роутингу. Прибрані orchestratorWorker/Model/Provider з AppSettings і SettingsView, команда /manager видалена. swift build проходить чисто. Кастомні апки тепер можуть мати власний backend-процес (manifest.backend, MiniAppBackendService), який чат-білдер генерує через files{} + backend в orc-miniapp артефакті; запуск лише після апруву користувача. Клік по іконці в доці після закриття вікна хрестиком знову показує головне вікно (applicationShouldHandleReopen). Білд тільки через script/build_and_run.sh (SDK 26.5). Delivery (план, ще не реалізовано): мініапки (web-бандли) доставляються на пристрої в 7 фаз tdeliv0–tdeliv6: протокол і targets, LAN-сервер + QR + панель Devices, PWA, Orc Player iOS, Android/Android TV, Apple TV, експорт через Capacitor. Ризики і питання — в секціях risks / open-questions. Пріоритет: спершу телефон (iPhone, потім Android); телевізори, PWA і експорт пізніше. Вся робота над Delivery в окремій вітці feature/device-delivery. Delivery 1 зроблено: targets у маніфесті, спек docs/delivery.md. Delivery 2 зроблено: LAN-сервер, парування, панель Devices, browser target. Для телефону треба дозволити Orc у фаєрволі macOS. Відео на телефон: Варта вже має backend з ffmpeg (MJPEG + PCM). План tdelivrtc: 1) виправити проксі (стрімінг, Origin, Referer), 2) WebRTC у backend через ffmpeg RTP + werift, 3) екран, 4) тест. Зони апок: маніфест `surfaces` (zone main/island, entry, devices) поряд з `targets` (девайси, + windows). Перша зона — Mac island над нотчем (IslandService/IslandController/IslandView), JS orc.island.update/end/resize/on, orc.surfaces. Спек docs/surfaces.md.",
     "tasks": [
       {
         "id": "tmugwivqo9k",
@@ -146,9 +146,43 @@
       },
       {
         "id": "tmacareas",
-        "title": "Plan: more Mac areas for mini apps (sidebar, dynamic island) and apps built for them",
-        "done": false,
-        "note": "Idea only, nothing built. Today a mini app lives in a tab of the workspace window. Wanted later: extra surfaces on the Mac, such as an edge sidebar (always-available panel) and a dynamic-island style bar at the top of the screen (glanceable status, quick actions), plus the ability to build mini apps for those surfaces. Starting questions: manifest `targets`/`surfaces` field (tab, sidebar, island) next to the existing delivery targets; one runtime page per surface with a size class and a small bridge API (resize, expand, notify); window kinds as NSPanel (non-activating, floating, all Spaces) per surface; how Chat creates and previews apps for a surface; which mini apps in the current set would benefit first (Clipboard History, Running Apps, Light Music)."
+        "title": "Зони апок (surfaces) і девайси; перша зона: Mac island над нотчем",
+        "done": true,
+        "note": "Ask: апки для dynamic island на Маку; звичайні апки можуть виводити щось у ту зону; кожна апка має API зон і девайсів (Mac, island, iPhone, далі Windows/Android), продумане під розширення; перша зона — island на Маку.\n\n**Зроблено (робоче дерево feature/delivery-stream-proxy, не закомічено)**\n- Модель: `targets` = девайси (додано `windows`, planned), нове поле маніфесту `surfaces` = зони на девайсі: `[{zone, entry?, devices?}]`. Зони: `main` (власний екран, є всюди, може мати окремий entry на девайс, напр. phone.html для ios) і `island`. Матриця `SurfaceZone.support(on:)`: island = supported на mac, planned на ios/android. Невідомі зони зберігаються при round-trip. Код: `Sources/Orc/Models/AppSurfaces.swift`.\n- Mac island: `IslandService` + `IslandController` (borderless NSPanel над меню-баром, всі Spaces, fullscreen) + `IslandView`. Idle: нічого; compact: вушка біля камери (іконка зліва, текст/прогрес справа); open по hover: island-сторінка апки або нативна картка (title, subtitle, progress, до 3 кнопок). Кілька апок = перемикач. Клік по картці відкриває апку. Без нотча — пігулка вгорі по центру.\n- JS API: `orc.island.update/end/resize/on('action'|'open'|'close'|'message')`, `orc.surface(zone)`, `orc.surfaces.list/post/on`, `orc.environment.device/surface`. Звичайна апка без island-сторінки теж може слати статус (треба лише задекларувати `{zone:\"island\"}`).\n- Чат-білдер знає про `surfaces` і island API; інсталяція перевіряє, що entry-файли зон є.\n- Settings → Apps: перемикач острова.\n- Спек: `docs/surfaces.md`. Тести: `Tests/OrcTests/SurfaceTests.swift`.\n\n**Крок 2: Light Music в острові**\n- `js/features/island.js` у апці (її власний git, не закомічено): трек, артист, прогрес, кнопки Previous / Play-Pause / Next; оновлює раз на секунду лише при зміні; `end()` коли черга порожня.\n- Маніфест апки: `surfaces: [{zone: island, devices: [mac]}]`.\n- Хост: коли закривається остання сторінка апки (вкладка закрита, island-сторінки нема), її статус в острові прибирається (`SurfacePages.unregister`).\n\n**Крок 3: інструкції агентам**\n- `AGENTS.local.md` (git-ignored; `CLAUDE.local.md` імпортує його): як додати мініапку в острів: два варіанти (лише статус з index.html або island.html), кроки маніфесту, правила коду, перевірка, як додати нову зону.\n- Промпт чат-агента Orc (`ChatReplySession`): ті ж правила коротко (окремий скрипт, guard, оновлення лише при зміні, end на pagehide, дії через наявні функції, статус живе лише з відкритою вкладкою).\n\n**Крок 4: свайп між апками в острові**\n- Відкритий острів: горизонтальний свайп двома пальцями (або боковий скрол миші) перемикає на наступну/попередню island-апку, одна апка на жест, по колу. Вертикальний скрол лишається сторінці (вісь жесту фіксується з першого руху). Інерція після свайпу не протікає в сторінку.\n- Слайд-анімація з того боку, куди рухались пальці; крапки-індикатор справа від нотча; сторінкам приходять події close/open.\n- Код: `IslandController.handleScroll`, `IslandService.step`, `IslandView.pageDots/slide/pageOffset`. Спек і AGENTS.local.md оновлено.",
+        "sections": [
+          {
+            "id": "how-to-verify",
+            "title": "Як перевірити",
+            "type": "markdown",
+            "data": {
+              "source": "- `./script/build_and_run.sh`\n- Демо-апка `Island Demo` (~/Library/Application Support/OrcPM/Apps/island-demo, можна видалити): відкрити, Start focus.\n- Біля нотча: помаранчевий таймер зліва, час справа. Навести на нотч: відкривається сторінка з таймером і Stop.\n- Settings → Apps: вимкнути острів, він зникає.\n- Light Music: увімкнути пісню. Біля нотча фіолетова нота і кільце прогресу; hover: назва, артист, прогрес, кнопки. Пауза з острова міняє кнопку на Play. Закрити вкладку Light Music: острів зникає.\n- Свайп: треба 2+ island-апки (Island Demo + Light Music). Навести на нотч, свайпнути двома пальцями вліво/вправо: апка змінюється, крапки зсуваються."
+            }
+          },
+          {
+            "id": "tests",
+            "title": "Тести",
+            "type": "markdown",
+            "data": {
+              "source": "- `./script/test.sh`: 181 тест пройшов, з них 6 нових у SurfaceTests.\n- Ручна перевірка: compact і open знято скріншотами на MBP 16 з нотчем. Hover і кнопки дій руками не перевіряв (нема доступу до миші).\n- Light Music island.js: `node --check` і симуляція з фейковим player/state (оновлення, дедуплікація, toggle, end). Наживо з реальним треком перевірив користувач: працює.\n- Свайп: зібрано, тести проходять; жест наживо перевірив користувач: працює."
+            }
+          },
+          {
+            "id": "risks",
+            "title": "Ризики",
+            "type": "markdown",
+            "data": {
+              "source": "- Вушка compact перекривають ~76 pt меню-бару з кожного боку нотча.\n- Island-сторінки всіх апок працюють постійно, поки острів увімкнено.\n- Глобальний монітор mouseMoved: без Accessibility, але залежить від того, що macOS шле події."
+            }
+          },
+          {
+            "id": "open-questions",
+            "title": "Відкриті питання",
+            "type": "markdown",
+            "data": {
+              "source": "- Додати island у наявні апки (Light Music: трек і play/pause; таймери)?\n- Наступна зона: menuBar чи widget?\n- DeliveryServer ще не віддає per-device `main` entry (phone.html) на телефони."
+            }
+          }
+        ]
       }
     ],
     "links": [
@@ -175,6 +209,11 @@
       {
         "label": "Chat: аналіз і launch plan",
         "url": "vscode://anthropic.claude-code/open?session=91688169-9e66-42de-b0ed-bd620ac90937",
+        "kind": "chat"
+      },
+      {
+        "label": "Chat: зони і девайси, Mac island",
+        "url": "vscode://anthropic.claude-code/open?session=66a669e7-dd9f-4b65-a635-e4658f8b24f1",
         "kind": "chat"
       }
     ],

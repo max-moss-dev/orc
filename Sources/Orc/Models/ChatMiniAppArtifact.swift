@@ -19,6 +19,8 @@ struct ChatMiniAppArtifact: Decodable {
     let skills: [AppSkillSpec]?
     /// Sites the app's web surface may open (needs the webSurface permission).
     let webHosts: [String]?
+    /// Zones besides the main page, such as the Mac island; omitted on updates keeps the current ones.
+    let surfaces: [AppSurface]?
 
     static let marker = "```orc-miniapp"
 
@@ -73,6 +75,9 @@ struct ChatMiniAppArtifact: Decodable {
         }
         for host in artifact.webHosts ?? [] where !WebSurfaceService.isValidHost(host.lowercased()) {
             throw ArtifactError.invalid("Invalid web host (use a bare host like music.youtube.com): " + host)
+        }
+        for surface in artifact.surfaces ?? [] {
+            if let entry = surface.entry, !isSafeRelativePath(entry) { throw ArtifactError.invalid("Invalid surface entry path: " + entry) }
         }
         for path in (artifact.files ?? [:]).keys where !isSafeRelativePath(path) || ["manifest.json", "index.html"].contains(path) {
             throw ArtifactError.invalid("Invalid app file path: " + path)

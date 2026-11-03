@@ -62,6 +62,8 @@ enum DeliveryTarget: String, Codable, Equatable, CaseIterable, Sendable {
     case ios
     case android
     case tv
+    /// Planned: no Orc player for Windows yet. Kept in the model so apps can already declare it.
+    case windows
 
     var isRemote: Bool { self != .mac }
 
@@ -164,6 +166,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
     var skills: [AppSkillSpec]?
     /// Sites a web surface may open, such as `music.youtube.com`. Subdomains are included.
     var webHosts: [String]?
+    /// Zones the app uses on each device besides its main screen, such as the Mac island (see AppSurfaces.swift).
+    var surfaces: [AppSurface]?
 
     init(
         schemaVersion: Int = 1,
@@ -184,7 +188,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         feedback: String? = nil,
         tools: [AppToolSpec]? = nil,
         skills: [AppSkillSpec]? = nil,
-        webHosts: [String]? = nil
+        webHosts: [String]? = nil,
+        surfaces: [AppSurface]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -205,6 +210,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         self.tools = tools
         self.skills = skills
         self.webHosts = webHosts
+        self.surfaces = Self.normalizedSurfaces(surfaces)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -227,6 +233,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         case tools
         case skills
         case webHosts
+        case surfaces
     }
 
     init(from decoder: Decoder) throws {
@@ -250,6 +257,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         permissions = try container.decodeIfPresent([RuntimeWebAppPermission].self, forKey: .permissions) ?? []
         backend = try container.decodeIfPresent(RuntimeWebAppBackend.self, forKey: .backend)
         targets = DeliveryTarget.normalized(try container.decodeIfPresent([String].self, forKey: .targets))
+        surfaces = Self.normalizedSurfaces(try? container.decodeIfPresent([AppSurface].self, forKey: .surfaces))
     }
 }
 
@@ -663,6 +671,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// The model and reasoning effort a chat starts with, per engine (keyed by `WorkerKind.rawValue`). Nil means the engine's own default.
     /// Nil means off: Chat may only propose shell commands when this is on, and each one still needs approval.
     var chatShellEnabled: Bool?
+    /// Nil means on: apps that declare the island surface show in the notch area at the top of the screen.
+    var islandEnabled: Bool?
     var defaultChatModels: [String: String]?
     var defaultChatEfforts: [String: String]?
 

@@ -1,0 +1,367 @@
+import AppKit
+import Combine
+import SwiftUI
+import WebKit
+
+/// The pages of every app that are running now, per zone, so the host can send them surface events
+/// (an island action was clicked, the island opened, another zone of the same app posted a message).
+@MainActor
+enum SurfacePages {
+    private struct Entry { weak var webView: WKWebView?; let appID: UUID; let zone: SurfaceZone }
+    private static var entries: [Entry] = []
+
+    static func register(_ webView: WKWebView, appID: UUID, zone: SurfaceZone) {
+        entries.removeAll { $0.webView == nil || $0.webView === webView }
+        entries.append(Entry(webView: webView, appID: appID, zone: zone))
+    }
+
+    /// When the app's last page closes (its tab was closed and it has no island page), its island status goes too:
+    /// nothing is left to keep it current.
+    static func unregister(_ webView: WKWebView) {
+        let appID = entries.first { $0.webView === webView }?.appID
+        entries.removeAll { $0.webView == nil || $0.webView === webView }
+        if let appID, !entries.contains(where: { $0.appID == appID }) { IslandService.shared.end(appID: appID) }
+    }
+
+    /// Calls `window.orc._surfaceEvent(event)` in the app's pages: all zones or one, skipping the pages of `exceptZone`.
+    static func emit(appID: UUID, zone: SurfaceZone? = nil, exceptZone: SurfaceZone? = nil, type: String, data: [String: Any] = [:]) {
+        let event: [String: Any] = ["type": type, "data": data]
+        guard let json = try? JSONSerialization.data(withJSONObject: event), let text = String(data: json, encoding: .utf8) else { return }
+        for entry in entries where entry.appID == appID && (zone == nil || entry.zone == zone) && entry.zone != exceptZone {
+            guard let webView = entry.webView else { continue }
+            webView.evaluateJavaScript("window.orc && window.orc._surfaceEvent && window.orc._surfaceEvent(\(text))", completionHandler: nil)
+        }
+    }
+}
+
+/// Where the island sits: the notch of the built-in display, or a pill at the top centre of a screen without one.
+struct IslandGeometry: Equatable {
+    var screenFrame: NSRect
+    var notch: CGSize
+    var hasNotch: Bool
+
+    static let earWidth: CGFloat = 76
+    static let openWidth: CGFloat = 480
+    static let windowWidth: CGFloat = 640
+    static let maxBodyHeight: CGFloat = 360
+    static let defaultPageHeight: CGFloat = 150
+
+    @MainActor static func current() -> IslandGeometry {
+        let notched = NSScreen.screens.first { $0.safeAreaInsets.top > 0 }
+        if let screen = notched, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            let width = screen.frame.width - left.width - right.width
+            return IslandGeometry(screenFrame: screen.frame, notch: CGSize(width: width, height: screen.safeAreaInsets.top), hasNotch: true)
+        }
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        let frame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let menuBar = max(24, frame.maxY - (screen?.visibleFrame.maxY ?? frame.maxY - 24))
+        return IslandGeometry(screenFrame: frame, notch: CGSize(width: 190, height: menuBar), hasNotch: false)
+    }
+
+    var windowFrame: NSRect {
+        let height = notch.height + Self.maxBodyHeight + 24
+        return NSRect(x: (screenFrame.midX - Self.windowWidth / 2).rounded(), y: screenFrame.maxY - height, width: Self.windowWidth, height: height)
+    }
+
+    /// The island's frame on screen for a size, hanging from the top centre.
+    func screenRect(for size: CGSize) -> NSRect {
+        NSRect(x: screenFrame.midX - size.width / 2, y: screenFrame.maxY - size.height, width: size.width, height: size.height)
+    }
+}
+
+/// Live state of the Mac island: what each app shows, which app is open, and the page heights apps asked for.
+@MainActor
+final class IslandService: ObservableObject {
+    static let shared = IslandService()
+
+    struct Activity: Identifiable, Equatable {
+        let appID: UUID
+        var content: IslandContent
+        var updatedAt: Date
+        var id: UUID { appID }
+    }
+
+    enum Phase: Equatable { case idle, compact, open }
+
+    /// Newest first; the first one shows in the closed island.
+    @Published private(set) var activities: [Activity] = []
+    @Published private(set) var isOpen = false
+    @Published var selectedAppID: UUID?
+    @Published private(set) var pageHeights: [UUID: CGFloat] = [:]
+    @Published private(set) var geometry = IslandGeometry.current()
+    /// +1 after a swipe to the next app, -1 to the previous one; picks the side the new app slides in from.
+    @Published private(set) var swipeDirection = 1
+
+    private init() {}
+
+    // MARK: Apps
+
+    /// Apps that declare the island zone on the Mac.
+    func islandApps(in store: AppStore) -> [MiniAppDefinition] {
+        store.allMiniApps.filter { $0.runtimeFolderPath != nil && $0.runtimeWebManifest?.surface(.island) != nil }
+    }
+
+    /// Island apps that have a page of their own there; their pages keep running while the island is on.
+    func pageApps(in store: AppStore) -> [MiniAppDefinition] {
+        islandApps(in: store).filter { $0.runtimeWebManifest?.entry(for: .island) != nil }
+    }
+
+    /// The app shown when the island opens: the one picked, else the newest activity, else the first island app.
+    func displayedApp(in store: AppStore) -> MiniAppDefinition? {
+        let apps = islandApps(in: store)
+        if let id = selectedAppID, let app = apps.first(where: { $0.id == id }) { return app }
+        if let id = activities.first?.appID, let app = apps.first(where: { $0.id == id }) { return app }
+        return apps.first
+    }
+
+    func activity(for appID: UUID) -> Activity? { activities.first { $0.appID == appID } }
+
+    // MARK: Bridge
+
+    func update(_ app: MiniAppDefinition, content: IslandContent) {
+        var activity = Activity(appID: app.id, content: content, updatedAt: Date())
+        if let index = activities.firstIndex(where: { $0.appID == app.id }) {
+            // A changed value does not move the app to the front; only a new activity does.
+            activity.updatedAt = activities[index].updatedAt
+            activities[index] = activity
+        } else {
+            activities.insert(activity, at: 0)
+        }
+    }
+
+    func end(_ app: MiniAppDefinition) { end(appID: app.id) }
+
+    func end(appID: UUID) {
+        if activities.contains(where: { $0.appID == appID }) { activities.removeAll { $0.appID == appID } }
+    }
+
+    func resize(_ app: MiniAppDefinition, height: CGFloat) {
+        pageHeights[app.id] = min(max(height.rounded(), 60), IslandGeometry.maxBodyHeight)
+    }
+
+    /// Drops activities of apps that were deleted or no longer declare the island.
+    func prune(in store: AppStore) {
+        let ids = Set(islandApps(in: store).map(\.id))
+        if activities.contains(where: { !ids.contains($0.appID) }) { activities.removeAll { !ids.contains($0.appID) } }
+        if let id = selectedAppID, !ids.contains(id) { selectedAppID = nil }
+    }
+
+    func sendAction(_ actionID: String, to appID: UUID) {
+        SurfacePages.emit(appID: appID, type: "action", data: ["zone": SurfaceZone.island.rawValue, "id": actionID])
+    }
+
+    // MARK: Layout
+
+    func phase(in store: AppStore) -> Phase {
+        if isOpen && displayedApp(in: store) != nil { return .open }
+        return activities.isEmpty ? .idle : .compact
+    }
+
+    func bodyHeight(for app: MiniAppDefinition?) -> CGFloat {
+        guard let app else { return 0 }
+        if app.runtimeWebManifest?.entry(for: .island) != nil { return pageHeights[app.id] ?? IslandGeometry.defaultPageHeight }
+        let content = activity(for: app.id)?.content
+        return 64 + (content?.progress != nil ? 12 : 0) + (content?.actions.isEmpty == false ? 36 : 0)
+    }
+
+    func size(in store: AppStore) -> CGSize {
+        let notch = geometry.notch
+        switch phase(in: store) {
+        case .idle: return notch
+        case .compact: return CGSize(width: notch.width + IslandGeometry.earWidth * 2, height: notch.height)
+        case .open:
+            return CGSize(width: max(IslandGeometry.openWidth, notch.width + IslandGeometry.earWidth * 2),
+                          height: notch.height + bodyHeight(for: displayedApp(in: store)))
+        }
+    }
+
+    /// Moves the open island to the next (+1) or previous (-1) island app, wrapping around.
+    func step(_ delta: Int, store: AppStore) {
+        let apps = islandApps(in: store)
+        guard apps.count > 1, let current = displayedApp(in: store),
+              let index = apps.firstIndex(where: { $0.id == current.id }) else { return }
+        let next = apps[(index + delta % apps.count + apps.count) % apps.count]
+        swipeDirection = delta >= 0 ? 1 : -1
+        selectedAppID = next.id
+        SurfacePages.emit(appID: current.id, type: "close", data: ["zone": SurfaceZone.island.rawValue])
+        SurfacePages.emit(appID: next.id, type: "open", data: ["zone": SurfaceZone.island.rawValue])
+    }
+
+    func setOpen(_ open: Bool, store: AppStore) {
+        guard open != isOpen else { return }
+        if open && displayedApp(in: store) == nil { return }
+        isOpen = open
+        if let app = displayedApp(in: store) {
+            SurfacePages.emit(appID: app.id, type: open ? "open" : "close", data: ["zone": SurfaceZone.island.rawValue])
+        }
+    }
+
+    func refreshGeometry() {
+        let current = IslandGeometry.current()
+        if current != geometry { geometry = current }
+    }
+}
+
+/// The borderless panel that holds the island. It covers the area the island can grow into and lets clicks through
+/// everywhere except the island itself, which it finds by watching the pointer.
+final class IslandPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+@MainActor
+final class IslandController {
+    static let shared = IslandController()
+
+    private var panel: IslandPanel?
+    private var monitors: [Any] = []
+    private var observers: [AnyCancellable] = []
+    private var pendingToggle: Task<Void, Never>?
+    private var storeObserver: AnyCancellable?
+    private let service = IslandService.shared
+
+    private init() {}
+
+    /// Starts the island and keeps it in step with the setting and the installed apps.
+    func install(store: AppStore) {
+        sync(store: store)
+        storeObserver = store.$settings.combineLatest(store.$runtimeWebApps)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.sync(store: store) } }
+    }
+
+    /// Shows or hides the island to match the setting. Safe to call again whenever settings or apps change.
+    func sync(store: AppStore) {
+        service.prune(in: store)
+        let enabled = store.settings.islandEnabled ?? true
+        if enabled, panel == nil { start(store: store) }
+        if !enabled, panel != nil { stop() }
+    }
+
+    private func start(store: AppStore) {
+        service.refreshGeometry()
+        let panel = IslandPanel(contentRect: service.geometry.windowFrame,
+                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isFloatingPanel = true
+        // Above the menu bar, which the island overlaps.
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.isMovable = false
+        panel.ignoresMouseEvents = true
+        panel.acceptsMouseMovedEvents = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.contentView = NSHostingView(rootView: IslandView(store: store, service: service))
+        panel.orderFrontRegardless()
+        self.panel = panel
+
+        let handler: (NSEvent) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.pointerMoved(store: store) } }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: handler) { monitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: { event in handler(event); return event }) {
+            monitors.append(local)
+        }
+        if let swipes = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.handleScroll(event, store: store) == true ? nil : event }
+        }) {
+            monitors.append(swipes)
+        }
+        observers.append(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.service.refreshGeometry()
+                    self.panel?.setFrame(self.service.geometry.windowFrame, display: true)
+                }
+            })
+    }
+
+    private func stop() {
+        monitors.forEach(NSEvent.removeMonitor)
+        monitors = []
+        observers = []
+        pendingToggle?.cancel()
+        service.setOpen(false, store: .shared)
+        panel?.orderOut(nil)
+        panel?.contentView = nil
+        panel = nil
+    }
+
+    private var swipeTravel: CGFloat = 0
+    private var swipeFired = false
+    private enum SwipeAxis { case horizontal, vertical }
+    private var swipeAxis: SwipeAxis?
+    private var lastWheelSwitch = Date.distantPast
+
+    /// A sideways two-finger swipe over the open island switches apps, one app per gesture. Mostly vertical scrolls
+    /// pass through to the island page. Returns true when the event was used.
+    private func handleScroll(_ event: NSEvent, store: AppStore) -> Bool {
+        guard let panel, event.window === panel, service.isOpen, service.islandApps(in: store).count > 1 else { return false }
+        let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
+        guard event.hasPreciseScrollingDeltas else {
+            // A mouse wheel turned sideways (or with Shift): one app per notch, with a short pause between switches.
+            guard abs(dx) > abs(dy), abs(dx) > 0, Date().timeIntervalSince(lastWheelSwitch) > 0.35 else { return false }
+            lastWheelSwitch = Date()
+            switchApp(dx < 0 ? 1 : -1, store: store)
+            return true
+        }
+        if event.phase == .began || event.phase == .mayBegin {
+            swipeTravel = 0
+            swipeFired = false
+            swipeAxis = nil
+        }
+        // The momentum after a swipe belongs to that swipe: used if it was sideways, left to the page if not.
+        if !event.momentumPhase.isEmpty { return swipeAxis == .horizontal }
+        guard event.phase == .began || event.phase == .changed else { return swipeAxis == .horizontal }
+        // The first clear movement decides: a mostly vertical gesture scrolls the page to its end.
+        if swipeAxis == nil, max(abs(dx), abs(dy)) > 2 { swipeAxis = abs(dx) > abs(dy) * 1.2 ? .horizontal : .vertical }
+        guard swipeAxis == .horizontal else { return false }
+        // Finger direction, whatever the natural scrolling setting is.
+        swipeTravel += event.isDirectionInvertedFromDevice ? dx : -dx
+        if !swipeFired, abs(swipeTravel) > 48 {
+            swipeFired = true
+            // Fingers moving left bring the next app in from the right, like pages.
+            switchApp(swipeTravel < 0 ? 1 : -1, store: store)
+        }
+        return true
+    }
+
+    private func switchApp(_ delta: Int, store: AppStore) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { service.step(delta, store: store) }
+    }
+
+    /// The island takes the pointer only over its own shape (or the notch, where hovering opens it).
+    private func pointerMoved(store: AppStore) {
+        guard let panel else { return }
+        let size = service.size(in: store)
+        let rect = service.geometry.screenRect(for: size).insetBy(dx: -4, dy: -4)
+        let inside = rect.contains(NSEvent.mouseLocation)
+        let hasContent = service.displayedApp(in: store) != nil
+        panel.ignoresMouseEvents = !(inside && hasContent)
+        if inside && hasContent && !service.isOpen {
+            schedule(open: true, after: 0.18, store: store)
+        } else if !inside && service.isOpen {
+            schedule(open: false, after: 0.45, store: store)
+        } else {
+            pendingToggle?.cancel()
+            pendingToggle = nil
+        }
+    }
+
+    private func schedule(open: Bool, after delay: Double, store: AppStore) {
+        guard pendingToggle == nil else { return }
+        pendingToggle = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.pendingToggle = nil
+            // Still where it was when the timer started?
+            let rect = self.service.geometry.screenRect(for: self.service.size(in: store)).insetBy(dx: -4, dy: -4)
+            guard rect.contains(NSEvent.mouseLocation) == open else { return }
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { self.service.setOpen(open, store: store) }
+            self.panel?.ignoresMouseEvents = !open
+        }
+    }
+}
