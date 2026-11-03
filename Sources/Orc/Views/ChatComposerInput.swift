@@ -106,6 +106,8 @@ struct ChatComposerInput: NSViewRepresentable {
         input.delegate = context.coordinator
         input.font = .systemFont(ofSize: 15)
         input.textColor = .labelColor
+        // White in dark mode (black in light), not the thin system accent line.
+        input.insertionPointColor = .labelColor
         input.drawsBackground = false
         input.isRichText = false
         input.importsGraphics = false
@@ -254,15 +256,64 @@ final class ComposerTextView: NSTextView {
         super.insertText(string, replacementRange: replacementRange)
     }
 
+    /// macOS draws the caret as its own thin, blinking view (NSTextInsertionIndicator). It is hidden and a steady
+    /// two-point caret is drawn here instead: white in dark mode, black in light mode.
+    private func hideSystemCaret() {
+        for view in subviews where String(describing: type(of: view)).contains("InsertionIndicator") { view.alphaValue = 0 }
+    }
+
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        hideSystemCaret()
+    }
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        hideSystemCaret()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        hideSystemCaret()
+        guard isEditable, window?.isKeyWindow == true, window?.firstResponder === self,
+              selectedRange().length == 0, let window else { return }
+        let screen = firstRect(forCharacterRange: selectedRange(), actualRange: nil)
+        guard !screen.isNull, !screen.isInfinite else { return }
+        let local = convert(window.convertFromScreen(screen), from: nil)
+        NSColor.labelColor.setFill()
+        NSRect(x: local.minX, y: local.minY, width: 2, height: local.height).fill()
+    }
+
+    private var clickMonitor: Any?
+
+    /// A click anywhere else in the window ends the typing: SwiftUI content around the input does not take focus
+    /// by itself, so the caret would stay and keys would still land here. Clicks that land on another field or
+    /// control still give it focus right after.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let clickMonitor { NSEvent.removeMonitor(clickMonitor); self.clickMonitor = nil }
+        guard window != nil else { return }
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, let window = self.window, event.window === window, window.firstResponder === self,
+                  !self.hasMarkedText() else { return event }
+            let point = self.convert(event.locationInWindow, from: nil)
+            if !self.bounds.contains(point) { window.makeFirstResponder(nil) }
+            return event
+        }
+    }
+
+    deinit { if let clickMonitor { NSEvent.removeMonitor(clickMonitor) } }
+
     override func layout() { super.layout(); onResize?() }
     override func becomeFirstResponder() -> Bool {
         let result = super.becomeFirstResponder()
-        if result { onFocus?(true) }
+        if result { onFocus?(true); needsDisplay = true }
         return result
     }
     override func resignFirstResponder() -> Bool {
         let result = super.resignFirstResponder()
-        if result { onFocus?(false) }
+        if result { onFocus?(false); needsDisplay = true }
         return result
     }
 }
