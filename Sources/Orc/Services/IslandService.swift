@@ -126,6 +126,12 @@ final class IslandService: ObservableObject {
 
     func activity(for appID: UUID) -> Activity? { activities.first { $0.appID == appID } }
 
+    /// What the closed island shows: the app last looked at in the open island while it has something running,
+    /// else the newest activity.
+    var compactActivity: Activity? {
+        selectedAppID.flatMap(activity(for:)) ?? activities.first
+    }
+
     // MARK: Bridge
 
     func update(_ app: MiniAppDefinition, content: IslandContent) {
@@ -260,6 +266,8 @@ final class IslandService: ObservableObject {
         }
         isOpen = open
         if let app = displayedApp(in: store) {
+            // The app seen last stays in the closed island (see `compactActivity`) and opens first next time.
+            if !open { selectedAppID = app.id }
             SurfacePages.emit(appID: app.id, type: open ? "open" : "close", data: ["zone": SurfaceZone.island.rawValue])
         }
     }

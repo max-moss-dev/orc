@@ -46,12 +46,12 @@ struct IslandView: View {
     @ViewBuilder private var topStrip: some View {
         HStack(spacing: 0) {
             Group {
-                if phase == .open { switcher } else if phase == .compact, let first = service.activities.first { leadingEar(first) }
+                if phase == .open { switcher } else if phase == .compact, let shown = service.compactActivity { leadingEar(shown) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Color.clear.frame(width: geometry.notch.width)
             Group {
-                if phase == .compact, let first = service.activities.first { trailingEar(first.content) }
+                if phase == .compact, let shown = service.compactActivity { trailingEar(shown.content) }
                 else if phase == .open {
                     HStack(spacing: 10) {
                         pageDots

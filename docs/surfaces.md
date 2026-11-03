@@ -41,7 +41,8 @@ on every Space and over full-screen apps. Settings → Apps turns it off.
 
 - **Idle**: nothing drawn; hovering the notch opens the island when at least one app declares it.
 - **Compact**: an app called `update()`. The shape widens into two ears: icon left of the camera, trailing text or a
-  progress ring right of it. The newest activity wins.
+  progress ring right of it. It shows the app last viewed in the open island while that app has something
+  running, else the newest activity.
 - **Open**: on hover. Shows the app's island page if it has one, else a native card (title, subtitle, progress,
   up to 3 action buttons). Several island apps get a switcher in the top-left ear and page dots in the top-right
   one; a sideways two-finger swipe over the open island (or a sideways mouse wheel) moves to the next or previous
