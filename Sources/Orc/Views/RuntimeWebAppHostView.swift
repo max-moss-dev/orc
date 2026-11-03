@@ -296,6 +296,7 @@ private struct RuntimeWebView: NSViewRepresentable {
                         };
                     },
                     get island() { return this.surface('island'); },
+                    app: { open() { return window.orc.invoke('openSelf'); } },
                     _surfaceEvent(event) { for (const callback of this.surfaces.listeners) { try { callback(event); } catch (e) { console.error(e); } } },
                     tools: {
                         handlers: {},

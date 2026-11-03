@@ -100,6 +100,8 @@ struct IslandContent: Equatable, Sendable {
         var id: String
         var title: String
         var icon: String?
+        /// Opens the app in Orc before the page gets the action, for actions such as "Open to-do".
+        var opens = false
     }
 
     /// SF Symbol shown in the left ear; nil shows the app's own icon.
@@ -140,7 +142,8 @@ struct IslandContent: Equatable, Sendable {
         tint = text("tint", 9).flatMap { $0.range(of: "^#[0-9A-Fa-f]{6}$", options: .regularExpression) != nil ? $0 : nil }
         actions = ((params["actions"] as? [[String: Any]]) ?? []).prefix(3).compactMap { item in
             guard let id = item["id"] as? String, !id.isEmpty, let title = item["title"] as? String, !title.isEmpty else { return nil }
-            return Action(id: String(id.prefix(40)), title: String(title.prefix(24)), icon: (item["icon"] as? String).map { String($0.prefix(60)) })
+            return Action(id: String(id.prefix(40)), title: String(title.prefix(24)), icon: (item["icon"] as? String).map { String($0.prefix(60)) },
+                          opens: item["open"] as? Bool ?? false)
         }
         guard !title.isEmpty || trailing != nil || progress != nil || icon != nil else {
             throw RuntimeBridgeDispatcher.BridgeError(code: "invalid_parameters", message: "Island content needs a title, trailing text, progress or icon")

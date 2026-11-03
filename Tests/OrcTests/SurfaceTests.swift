@@ -66,4 +66,9 @@ import Testing
         #expect(throws: (any Error).self) { try IslandContent(params: ["subtitle": "only"]) }
         #expect(try IslandContent(params: ["title": "x", "tint": "red"]).tint == nil)
     }
+
+    @Test func islandActionCanOpenTheApp() throws {
+        let content = try IslandContent(params: ["title": "x", "actions": [["id": "show", "title": "Open", "open": true], ["id": "stop", "title": "Stop"]]])
+        #expect(content.actions.map(\.opens) == [true, false])
+    }
 }

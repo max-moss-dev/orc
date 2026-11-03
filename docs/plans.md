@@ -1,0 +1,57 @@
+# Plans
+
+Living list of what is planned and what is left. Tick a box when it ships and add the commit; add new items at the
+end of their group. Bigger, older plans: `docs/roadmap.md` (devices), `docs/delivery.md` (phone delivery).
+
+Status: `[ ]` planned · `[~]` started · `[x]` done.
+
+## Surfaces and the Mac island
+
+Spec: `docs/surfaces.md`. Shipped in `f75698d`: surfaces model, Mac island, `orc.island` API, swipe between apps.
+
+### 1. Open the app from the island
+- [~] Clicking the native card (an app without an island page, e.g. with nothing running) already opens the app in Orc.
+- [x] Action option `{ id, title, icon, open: true }`: the host brings the Orc window forward and opens the app's tab,
+      then sends the action to the page (so the page can also jump to the right item).
+- [x] `orc.app.open()` from any page (an island page's own "Open" button).
+- [ ] Light Music: "Open" action next to Previous / Play / Next.
+- [x] Notes: the "Open to-do" action uses `open: true`.
+
+### 2. Do items from the island
+- [ ] Notes: island page with the current page's open to-dos: tick one, start / stop its timer. Notes has a backend,
+      so the island page reads and writes through `orc.backend.fetch` and the main page picks the change up.
+- [ ] Tasks: same for the task board (data now in the page's localStorage, shared by both pages of the app).
+- [ ] A compact list component in the mini app UI kit for island pages (rows, checkbox, timer chip), so apps look alike.
+
+### 3. Run without the tab open (stage 1: the process lives in a page)
+Where an app's code can run: its **tab**, its **island page**, or a **hidden background page**.
+- [ ] Manifest `"background": "keepAlive"` (asked once, like the backend): Orc keeps the app's main page running in a
+      hidden web view when its tab is closed, so status, timers and playback go on. Light Music needs this for music
+      to keep playing with the tab closed.
+- [ ] Do not end island status on tab close for keep-alive apps (`SurfacePages.unregister` today ends it).
+- [ ] Settings → Apps: list of apps running in the background, with a stop button and memory use.
+- [ ] Notes: either keep-alive or move the timer status into an island page, so the status stays when the tab closes.
+
+### 4. True background processes (later)
+- [ ] Backend keeps running while Orc is closed: a launchd agent per app, opt-in, with logs and a stop switch.
+- [ ] Scheduled jobs (`"schedule"` in the manifest: every N minutes, at a time) that run the backend without a page.
+- [ ] Jobs can update the island and send notifications through a small local API, not only through a page.
+
+### 5. Island polish
+- [x] Faster, smoother open and swipe (`IslandMotion`); hover opens after 80 ms.
+- [x] Swipe stops at the first and the last app (no loop).
+- [x] Menu bar items under the ears: a menu in the open island lists them; picking one hides the island for 6 s so
+      the item can be clicked, and clicks it when Orc has Accessibility access (which also gives real app names).
+- [x] Notes island actions in English ("Stop timer", "Open to-do").
+- [ ] The same covered-items menu for app menus (File, Edit…) under the left ear, for apps with long menus.
+
+### 6. More zones and devices
+- [ ] DeliveryServer serves the per-device `main` entry (`phone.html` for `ios`) to phones.
+- [ ] iPhone: island as a Live Activity in the Orc Player (Delivery 3).
+- [ ] Mac `menuBar` zone (status item with a menu or a small page), then `widget`.
+- [ ] Windows player.
+
+## Review notes
+
+- 2026-11-03, Notes `js/island.js` (written by the Chat agent from the island instructions): correct use of the API,
+  updates only on change, ends on `pagehide`. Gaps are items 1 and 3 above.

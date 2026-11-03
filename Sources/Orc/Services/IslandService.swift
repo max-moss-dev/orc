@@ -69,6 +69,12 @@ struct IslandGeometry: Equatable {
     }
 }
 
+/// Island motion: quick and without overshoot, so opening feels like the notch growing rather than bouncing.
+enum IslandMotion {
+    static let open = Animation.spring(response: 0.26, dampingFraction: 0.9)
+    static let swipe = Animation.spring(response: 0.2, dampingFraction: 0.92)
+}
+
 /// Live state of the Mac island: what each app shows, which app is open, and the page heights apps asked for.
 @MainActor
 final class IslandService: ObservableObject {
@@ -91,6 +97,10 @@ final class IslandService: ObservableObject {
     @Published private(set) var geometry = IslandGeometry.current()
     /// +1 after a swipe to the next app, -1 to the previous one; picks the side the new app slides in from.
     @Published private(set) var swipeDirection = 1
+    /// Other apps' menu bar items under the island's ears, found when it opens.
+    @Published private(set) var coveredItems: [CoveredMenuBarItem] = []
+    /// While set, the island draws nothing so the menu bar under it can be clicked.
+    @Published private(set) var revealUntil: Date?
 
     private init() {}
 
@@ -146,13 +156,30 @@ final class IslandService: ObservableObject {
         if let id = selectedAppID, !ids.contains(id) { selectedAppID = nil }
     }
 
-    func sendAction(_ actionID: String, to appID: UUID) {
-        SurfacePages.emit(appID: appID, type: "action", data: ["zone": SurfaceZone.island.rawValue, "id": actionID])
+    func sendAction(_ action: IslandContent.Action, to appID: UUID, store: AppStore) {
+        guard action.opens else {
+            SurfacePages.emit(appID: appID, type: "action", data: ["zone": SurfaceZone.island.rawValue, "id": action.id])
+            return
+        }
+        withAnimation(IslandMotion.open) { setOpen(false, store: store) }
+        openApp(appID, store: store)
+        // The tab is in front by now, so the page can move focus to the item the action is about.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            SurfacePages.emit(appID: appID, type: "action", data: ["zone": SurfaceZone.island.rawValue, "id": action.id])
+        }
+    }
+
+    /// Brings the Orc window forward with the app's tab selected (`orc.app.open()` and actions with `open: true`).
+    func openApp(_ appID: UUID, store: AppStore) {
+        FloatingPanelController.shared.show(store: store)
+        store.requestedMiniAppID = appID
     }
 
     // MARK: Layout
 
     func phase(in store: AppStore) -> Phase {
+        if isRevealing { return .idle }
         if isOpen && displayedApp(in: store) != nil { return .open }
         return activities.isEmpty ? .idle : .compact
     }
@@ -175,21 +202,62 @@ final class IslandService: ObservableObject {
         }
     }
 
-    /// Moves the open island to the next (+1) or previous (-1) island app, wrapping around.
+    /// Moves the open island to the next (+1) or previous (-1) island app. Stops at the first and the last app.
     func step(_ delta: Int, store: AppStore) {
         let apps = islandApps(in: store)
         guard apps.count > 1, let current = displayedApp(in: store),
-              let index = apps.firstIndex(where: { $0.id == current.id }) else { return }
-        let next = apps[(index + delta % apps.count + apps.count) % apps.count]
-        swipeDirection = delta >= 0 ? 1 : -1
-        selectedAppID = next.id
+              let index = apps.firstIndex(where: { $0.id == current.id }),
+              apps.indices.contains(index + delta) else { return }
+        select(apps[index + delta].id, store: store)
+    }
+
+    /// Shows another island app; it slides in from the side it sits on in the list.
+    func select(_ appID: UUID, store: AppStore) {
+        let apps = islandApps(in: store)
+        guard let current = displayedApp(in: store), current.id != appID,
+              let from = apps.firstIndex(where: { $0.id == current.id }),
+              let to = apps.firstIndex(where: { $0.id == appID }) else { return }
+        swipeDirection = to > from ? 1 : -1
+        selectedAppID = appID
         SurfacePages.emit(appID: current.id, type: "close", data: ["zone": SurfaceZone.island.rawValue])
-        SurfacePages.emit(appID: next.id, type: "open", data: ["zone": SurfaceZone.island.rawValue])
+        SurfacePages.emit(appID: appID, type: "open", data: ["zone": SurfaceZone.island.rawValue])
+    }
+
+    var isRevealing: Bool { revealUntil.map { $0 > Date() } ?? false }
+
+    /// The widest the ears get (open), so items covered by either shape are listed.
+    private var earsRect: NSRect {
+        let notch = geometry.notch
+        let width = max(IslandGeometry.openWidth, notch.width + IslandGeometry.earWidth * 2)
+        return geometry.screenRect(for: CGSize(width: width, height: notch.height))
+    }
+
+    /// Hides the island for a few seconds so `item` can be clicked, and clicks it when Orc has Accessibility access.
+    func reveal(_ item: CoveredMenuBarItem, store: AppStore) {
+        let until = Date().addingTimeInterval(6)
+        withAnimation(IslandMotion.open) {
+            setOpen(false, store: store)
+            revealUntil = until
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            _ = CoveredMenuBarItems.press(item)
+            try? await Task.sleep(nanoseconds: 5_750_000_000)
+            if revealUntil == until { withAnimation(IslandMotion.open) { revealUntil = nil } }
+        }
     }
 
     func setOpen(_ open: Bool, store: AppStore) {
         guard open != isOpen else { return }
-        if open && displayedApp(in: store) == nil { return }
+        if open && (displayedApp(in: store) == nil || isRevealing) { return }
+        if open {
+            let items = CoveredMenuBarItems.items(overlapping: earsRect)
+            coveredItems = items
+            Task { @MainActor in
+                let named = await CoveredMenuBarItems.identify(items)
+                if isOpen, coveredItems == items { coveredItems = named }
+            }
+        }
         isOpen = open
         if let app = displayedApp(in: store) {
             SurfacePages.emit(appID: app.id, type: open ? "open" : "close", data: ["zone": SurfaceZone.island.rawValue])
@@ -321,7 +389,7 @@ final class IslandController {
         guard swipeAxis == .horizontal else { return false }
         // Finger direction, whatever the natural scrolling setting is.
         swipeTravel += event.isDirectionInvertedFromDevice ? dx : -dx
-        if !swipeFired, abs(swipeTravel) > 48 {
+        if !swipeFired, abs(swipeTravel) > 30 {
             swipeFired = true
             // Fingers moving left bring the next app in from the right, like pages.
             switchApp(swipeTravel < 0 ? 1 : -1, store: store)
@@ -330,7 +398,7 @@ final class IslandController {
     }
 
     private func switchApp(_ delta: Int, store: AppStore) {
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { service.step(delta, store: store) }
+        withAnimation(IslandMotion.swipe) { service.step(delta, store: store) }
     }
 
     /// The island takes the pointer only over its own shape (or the notch, where hovering opens it).
@@ -339,12 +407,12 @@ final class IslandController {
         let size = service.size(in: store)
         let rect = service.geometry.screenRect(for: size).insetBy(dx: -4, dy: -4)
         let inside = rect.contains(NSEvent.mouseLocation)
-        let hasContent = service.displayedApp(in: store) != nil
+        let hasContent = service.displayedApp(in: store) != nil && !service.isRevealing
         panel.ignoresMouseEvents = !(inside && hasContent)
         if inside && hasContent && !service.isOpen {
-            schedule(open: true, after: 0.18, store: store)
+            schedule(open: true, after: 0.08, store: store)
         } else if !inside && service.isOpen {
-            schedule(open: false, after: 0.45, store: store)
+            schedule(open: false, after: 0.35, store: store)
         } else {
             pendingToggle?.cancel()
             pendingToggle = nil
@@ -360,7 +428,7 @@ final class IslandController {
             // Still where it was when the timer started?
             let rect = self.service.geometry.screenRect(for: self.service.size(in: store)).insetBy(dx: -4, dy: -4)
             guard rect.contains(NSEvent.mouseLocation) == open else { return }
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { self.service.setOpen(open, store: store) }
+            withAnimation(IslandMotion.open) { self.service.setOpen(open, store: store) }
             self.panel?.ignoresMouseEvents = !open
         }
     }

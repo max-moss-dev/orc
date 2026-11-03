@@ -1,3 +1,4 @@
+import ApplicationServices
 import SwiftUI
 
 /// The black shape around the notch. Closed with an activity, it widens into two ears beside the camera (icon left,
@@ -37,8 +38,8 @@ struct IslandView: View {
         }
         .frame(width: IslandGeometry.windowWidth, height: geometry.windowFrame.height, alignment: .top)
         .environment(\.colorScheme, .dark)
-        .animation(.spring(response: 0.38, dampingFraction: 0.82), value: phase)
-        .animation(.spring(response: 0.38, dampingFraction: 0.82), value: size)
+        .animation(IslandMotion.open, value: phase)
+        .animation(IslandMotion.open, value: size)
     }
 
     /// The row level with the notch: ears when closed, the app switcher when open. The middle is the camera.
@@ -51,13 +52,18 @@ struct IslandView: View {
             Color.clear.frame(width: geometry.notch.width)
             Group {
                 if phase == .compact, let first = service.activities.first { trailingEar(first.content) }
-                else if phase == .open { pageDots }
+                else if phase == .open {
+                    HStack(spacing: 10) {
+                        pageDots
+                        coveredMenu
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.horizontal, phase == .open ? 18 : 12)
         .contentShape(Rectangle())
-        .onTapGesture { withAnimation { service.setOpen(true, store: store) } }
+        .onTapGesture { withAnimation(IslandMotion.open) { service.setOpen(true, store: store) } }
     }
 
     private func leadingEar(_ activity: IslandService.Activity) -> some View {
@@ -81,7 +87,7 @@ struct IslandView: View {
         if apps.count > 1 {
             HStack(spacing: 6) {
                 ForEach(apps.prefix(5), id: \.id) { app in
-                    Button { withAnimation { service.selectedAppID = app.id } } label: {
+                    Button { withAnimation(IslandMotion.swipe) { service.select(app.id, store: store) } } label: {
                         Image(systemName: app.icon.isEmpty ? "app.dashed" : app.icon)
                             .font(.system(size: 11, weight: .semibold))
                             .frame(width: 22, height: 22)
@@ -114,6 +120,41 @@ struct IslandView: View {
                 }
             }
             .help("Swipe sideways with two fingers to switch apps")
+        }
+    }
+
+    /// Other apps' menu bar items hidden under the ears; picking one uncovers it for a few seconds (and clicks it when
+    /// Orc has Accessibility access).
+    @ViewBuilder private var coveredMenu: some View {
+        if !service.coveredItems.isEmpty {
+            Menu {
+                Section("Under the island") {
+                    ForEach(service.coveredItems) { item in
+                        Button { service.reveal(item, store: store) } label: {
+                            if let icon = item.icon { Label { Text(item.name) } icon: { Image(nsImage: icon) } } else { Text(item.name) }
+                        }
+                    }
+                }
+                if !AXIsProcessTrusted() {
+                    Divider()
+                    Text("The island steps aside for 6 seconds so you can click the item")
+                    Button("Allow Accessibility to name and click items…") {
+                        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "menubar.rectangle").font(.system(size: 11, weight: .semibold))
+                    Text("\(service.coveredItems.count)").font(.system(size: 10, weight: .semibold).monospacedDigit())
+                }
+                .foregroundStyle(.white.opacity(0.75))
+                .padding(.horizontal, 7).frame(height: 20)
+                .background(Capsule().fill(Color.white.opacity(0.1)))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Menu bar items covered by the island")
         }
     }
 
@@ -184,7 +225,7 @@ private struct NativeIslandCard: View {
             if let actions = content?.actions, !actions.isEmpty {
                 HStack(spacing: 8) {
                     ForEach(actions, id: \.id) { action in
-                        Button { service.sendAction(action.id, to: app.id) } label: {
+                        Button { service.sendAction(action, to: app.id, store: store) } label: {
                             Label(action.title, systemImage: action.icon ?? "")
                                 .labelStyle(IslandActionLabelStyle(hasIcon: action.icon != nil))
                                 .font(.system(size: 12, weight: .medium))

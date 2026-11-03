@@ -50,6 +50,10 @@ enum RuntimeBridgeDispatcher {
             default: return try web.close(app: miniApp, params: params)
             }
         }
+        if method == "openSelf" {
+            IslandService.shared.openApp(miniApp.id, store: store)
+            return ["ok": true]
+        }
         if surfaceMethods.contains(method) {
             return try surfaceCall(method: method, params: params, miniApp: miniApp)
         }
