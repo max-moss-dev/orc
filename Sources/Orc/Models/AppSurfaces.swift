@@ -9,6 +9,14 @@ enum SurfaceZone: String, Codable, CaseIterable, Sendable {
     /// Glanceable live status around the camera: the notch on the Mac now, the Dynamic Island on iPhone later.
     case island
 
+    /// One line for Settings.
+    var blurb: String {
+        switch self {
+        case .main: "The app's own screen: a tab in Orc, the full screen on a phone."
+        case .island: "Live status around the camera: the notch on a Mac, the Dynamic Island on an iPhone."
+        }
+    }
+
     /// What Orc offers for this zone on a device today.
     func support(on device: DeliveryTarget) -> SurfaceSupport {
         switch (self, device) {

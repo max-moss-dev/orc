@@ -66,12 +66,24 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         panel?.orderOut(nil)
     }
 
+    /// The workspace window is on screen and Orc is the active app. Not "is the key window": the island panel can take
+    /// key status when clicked, which made every other double-click open the app instead of minimising it.
+    var isFrontmost: Bool {
+        guard let panel else { return false }
+        return panel.isVisible && !panel.isMiniaturized && NSApp.isActive && panel.occlusionState.contains(.visible)
+    }
+
+    func minimize() {
+        panel?.miniaturize(nil)
+    }
+
     func show(store: AppStore) {
         if panel == nil {
             panel = makePanel(store: store)
         }
 
         guard let panel else { return }
+        if panel.isMiniaturized { panel.deminiaturize(nil) }
         // Centre only the first time; after that the saved frame stays.
         if UserDefaults.standard.string(forKey: "NSWindow Frame \(Self.frameName)") == nil { panel.center() }
         panel.makeKeyAndOrderFront(nil)

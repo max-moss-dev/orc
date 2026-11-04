@@ -56,7 +56,17 @@ struct IslandView: View {
         }
         .padding(.horizontal, phase == .open ? 18 : 12)
         .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            guard let app = service.displayedApp(in: store) else { return }
+            service.toggleApp(app.id, store: store)
+        }
         .onTapGesture { withAnimation(IslandMotion.open) { service.setOpen(true, store: store) } }
+        .contextMenu {
+            if let app = service.displayedApp(in: store) {
+                Button("Open \(app.name)") { service.openApp(app.id, store: store) }
+            }
+            Button("Island settings…") { OrcSettings.open(.island) }
+        }
     }
 
     private func leadingEar(_ activity: IslandService.Activity) -> some View {

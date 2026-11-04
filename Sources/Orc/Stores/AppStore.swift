@@ -205,7 +205,8 @@ final class AppStore: ObservableObject {
             tools: artifact.tools ?? target?.runtimeWebManifest?.tools, skills: artifact.skills ?? target?.runtimeWebManifest?.skills,
             webHosts: artifact.webHosts?.map { $0.lowercased() } ?? target?.runtimeWebManifest?.webHosts,
             surfaces: artifact.surfaces ?? target?.runtimeWebManifest?.surfaces,
-            shortcuts: artifact.shortcuts ?? target?.runtimeWebManifest?.shortcuts)
+            shortcuts: artifact.shortcuts ?? target?.runtimeWebManifest?.shortcuts,
+            settings: artifact.settings ?? target?.runtimeWebManifest?.settings)
         let manager = FileManager.default
         try manager.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
         let staging = folder.deletingLastPathComponent().appendingPathComponent(".staging-" + UUID().uuidString, isDirectory: true)
@@ -411,6 +412,47 @@ final class AppStore: ObservableObject {
         var updated = settings
         updated.islandTitleMode = mode.rawValue
         if updated != settings { settings = updated }
+    }
+
+    func setIslandDisplay(_ display: String?) {
+        var updated = settings
+        updated.islandDisplay = display
+        if updated != settings { settings = updated }
+    }
+
+    func setIslandOffsetX(_ offset: Double) {
+        var updated = settings
+        updated.islandOffsetX = offset == 0 ? nil : offset
+        if updated != settings { settings = updated }
+    }
+
+    // MARK: App settings
+
+    private func settingsKey(_ app: MiniAppDefinition) -> String { app.runtimeID ?? app.id.uuidString }
+
+    /// Every declared setting of the app with its saved value, else its default.
+    func appSettingValues(_ app: MiniAppDefinition) -> [String: AppSettingValue] {
+        let saved = settings.appSettingValues?[settingsKey(app)] ?? [:]
+        var values: [String: AppSettingValue] = [:]
+        for spec in app.runtimeWebManifest?.settings ?? [] {
+            values[spec.id] = saved[spec.id].flatMap(spec.coerced) ?? spec.defaultValue
+        }
+        return values
+    }
+
+    /// Saves one setting (made valid for its type) and tells the app's pages. Returns false for an unknown id or a bad value.
+    @discardableResult
+    func setAppSetting(_ app: MiniAppDefinition, id: String, value: AppSettingValue) -> Bool {
+        guard let spec = app.runtimeWebManifest?.settings?.first(where: { $0.id == id }), let valid = spec.coerced(value) else { return false }
+        var updated = settings
+        var all = updated.appSettingValues ?? [:]
+        var mine = all[settingsKey(app)] ?? [:]
+        if valid == spec.defaultValue { mine[id] = nil } else { mine[id] = valid }
+        all[settingsKey(app)] = mine.isEmpty ? nil : mine
+        updated.appSettingValues = all.isEmpty ? nil : all
+        if updated != settings { settings = updated }
+        SurfacePages.emit(appID: app.id, type: "settings", data: ["id": id, "value": valid.json])
+        return true
     }
 
     func setIslandEnabled(_ enabled: Bool) {

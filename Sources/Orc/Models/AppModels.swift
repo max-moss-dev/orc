@@ -170,6 +170,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
     var surfaces: [AppSurface]?
     /// Keyboard shortcuts the app lists in Orc's Keyboard Shortcuts window (see AppShortcuts.swift).
     var shortcuts: [AppShortcut]?
+    /// Settings the app lists in Orc's Settings, one page per app (see AppSettingsSpec.swift).
+    var settings: [AppSettingSpec]?
 
     init(
         schemaVersion: Int = 1,
@@ -192,7 +194,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         skills: [AppSkillSpec]? = nil,
         webHosts: [String]? = nil,
         surfaces: [AppSurface]? = nil,
-        shortcuts: [AppShortcut]? = nil
+        shortcuts: [AppShortcut]? = nil,
+        settings: [AppSettingSpec]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -215,6 +218,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         self.webHosts = webHosts
         self.surfaces = Self.normalizedSurfaces(surfaces)
         self.shortcuts = AppShortcut.normalized(shortcuts)
+        self.settings = AppSettingSpec.normalized(settings)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -239,6 +243,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         case webHosts
         case surfaces
         case shortcuts
+        case settings
     }
 
     init(from decoder: Decoder) throws {
@@ -264,6 +269,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         targets = DeliveryTarget.normalized(try container.decodeIfPresent([String].self, forKey: .targets))
         surfaces = Self.normalizedSurfaces(try? container.decodeIfPresent([AppSurface].self, forKey: .surfaces))
         shortcuts = AppShortcut.normalized(try? container.decodeIfPresent([AppShortcut].self, forKey: .shortcuts))
+        settings = AppSettingSpec.normalized(try? container.decodeIfPresent([AppSettingSpec].self, forKey: .settings))
     }
 }
 
@@ -685,6 +691,13 @@ struct AppSettings: Codable, Equatable, Sendable {
     var islandEnabled: Bool?
     /// `IslandTitleMode` raw value: what the closed island shows of an app's title. Nil means `short`.
     var islandTitleMode: String?
+    /// Which display carries the island: nil picks the one with a notch, else the main one; "main" the main display;
+    /// anything else the display with that name.
+    var islandDisplay: String?
+    /// Sideways shift in points of the island pill on a display without a notch (the notch itself cannot move). Nil is 0.
+    var islandOffsetX: Double?
+    /// What the user set for each app's declared settings, by the app's runtime id, then the setting id.
+    var appSettingValues: [String: [String: AppSettingValue]]?
     var defaultChatModels: [String: String]?
     var defaultChatEfforts: [String: String]?
 

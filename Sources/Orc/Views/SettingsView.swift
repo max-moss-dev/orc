@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The pages of Settings, listed as sub-tabs in the popup.
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case chat, design, apps, github, updates, trash
+    case chat, design, apps, zones, island, github, updates, trash
 
     var id: String { rawValue }
 
@@ -11,6 +11,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .chat: "Chat"
         case .design: "Design"
         case .apps: "Apps"
+        case .zones: "Zones"
+        case .island: "Island"
         case .github: "GitHub"
         case .updates: "Updates"
         case .trash: "Trash"
@@ -22,6 +24,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .chat: "bubble.left.and.bubble.right"
         case .design: "paintpalette"
         case .apps: "square.grid.2x2"
+        case .zones: "rectangle.3.group"
+        case .island: "capsule.tophalf.filled"
         case .github: "person.crop.circle"
         case .updates: "arrow.triangle.2.circlepath"
         case .trash: "trash"
@@ -64,6 +68,8 @@ struct SettingsView: View {
                     agentSkillsSection
                 }
                 if section == nil || section == .apps { appsSection }
+                if section == nil || section == .zones { zonesSection }
+                if section == nil || section == .island { islandSection }
                 if section == nil || section == .trash { trashSection }
                 Text("⌘K opens the launcher · Control-Tab switches open apps · ⌘, opens settings")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
@@ -273,6 +279,89 @@ struct SettingsView: View {
         }
     }
 
+    private var zonesSection: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            ForEach(SurfaceZone.allCases, id: \.self) { zone in
+                let apps = store.allMiniApps.filter { $0.runtimeFolderPath != nil && $0.runtimeWebManifest?.surface(zone) != nil }
+                section(zone.title) {
+                    HStack(spacing: 8) {
+                        Image(systemName: zone.icon).foregroundStyle(.secondary)
+                        Text(zone.blurb).font(.system(size: 13))
+                    }
+                    WrapLayout {
+                        ForEach(DeliveryTarget.allCases, id: \.self) { device in
+                            let support = zone.support(on: device)
+                            if support != .none {
+                                Text(device.title + (support == .planned ? " (planned)" : ""))
+                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                            }
+                        }
+                    }
+                    divider
+                    if apps.isEmpty {
+                        note("No installed app uses this zone yet.")
+                    } else {
+                        ForEach(apps) { app in
+                            HStack(spacing: 8) {
+                                Image(systemName: app.icon).frame(width: 18).foregroundStyle(.secondary)
+                                Text(app.name).font(.system(size: 13))
+                            }
+                        }
+                    }
+                    if zone == .island {
+                        Button("Island settings…") { OrcSettings.open(.island) }.buttonStyle(SecondaryButtonStyle())
+                    }
+                }
+            }
+        }
+    }
+
+    private var islandSection: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            section("Island") {
+                toggle("Show apps in the island at the top of the screen", isOn: Binding(
+                    get: { store.settings.islandEnabled ?? true },
+                    set: { store.setIslandEnabled($0) }
+                ))
+                note("Apps that declare the island zone show live status around the notch (or at the top centre on screens without one). Hover it to open the app's island view, double-click it to open the app, right-click it for these settings.")
+            }
+            section("Title in the closed island") {
+                WrapLayout {
+                    let current = IslandService.shared.titleMode(in: store)
+                    ForEach(IslandTitleMode.allCases) { mode in
+                        choice(mode.title, selected: current == mode, help: mode.help) { store.setIslandTitleMode(mode) }
+                    }
+                }
+            }
+            section("Position") {
+                let current = store.settings.islandDisplay
+                WrapLayout {
+                    choice("Automatic", selected: current == nil, help: "The display with a notch, else the main display.") { store.setIslandDisplay(nil) }
+                    choice("Main display", selected: current == "main", help: "The display with the menu bar.") { store.setIslandDisplay("main") }
+                    ForEach(IslandGeometry.displayNames, id: \.self) { name in
+                        choice(name, selected: current == name, help: "Show the island on this display.") { store.setIslandDisplay(name) }
+                    }
+                }
+                if IslandService.shared.geometry.hasNotch {
+                    note("The island sits on the notch of this display and cannot move sideways.")
+                } else {
+                    divider
+                    let offset = store.settings.islandOffsetX ?? 0
+                    HStack(spacing: 10) {
+                        Text("Sideways").foregroundStyle(.secondary)
+                        Slider(value: Binding(get: { offset }, set: { store.setIslandOffsetX($0.rounded()) }), in: -400...400, step: 10)
+                        Text(offset == 0 ? "Centre" : "\(Int(offset)) pt").frame(width: 60, alignment: .trailing).monospacedDigit()
+                        Button("Reset") { store.setIslandOffsetX(0) }.buttonStyle(SecondaryButtonStyle()).disabled(offset == 0)
+                    }
+                    .font(.system(size: 13))
+                    note("This display has no notch, so the island is a pill at the top; move it sideways here.")
+                }
+            }
+        }
+    }
+
     private var appsSection: some View {
         section("Apps") {
             Text(store.runtimeMiniAppsPath).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
@@ -280,21 +369,6 @@ struct SettingsView: View {
                 Button("Open Apps Folder") { store.openRuntimeMiniAppsFolder() }.buttonStyle(PrimaryButtonStyle(compact: true))
                 Button("Reload Apps") { store.reloadRuntimeMiniApps(announceInChat: false) }.buttonStyle(SecondaryButtonStyle())
             }
-            divider
-            toggle("Show apps in the island at the top of the screen", isOn: Binding(
-                get: { store.settings.islandEnabled ?? true },
-                set: { store.setIslandEnabled($0) }
-            ))
-            note("Apps that declare the island zone show live status around the notch (or at the top centre on screens without one). Hover it to open the app's island view.")
-            HStack(spacing: 8) {
-                Text("Title in the closed island").foregroundStyle(.secondary)
-                Spacer(minLength: 8)
-                let current = IslandService.shared.titleMode(in: store)
-                ForEach(IslandTitleMode.allCases) { mode in
-                    choice(mode.title, selected: current == mode, help: mode.help) { store.setIslandTitleMode(mode) }
-                }
-            }
-            .font(.system(size: 13))
             ForEach(store.runtimeMiniAppIssues) { issue in
                 divider
                 HStack(alignment: .top, spacing: 10) {

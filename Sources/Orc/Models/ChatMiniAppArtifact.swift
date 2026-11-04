@@ -23,6 +23,8 @@ struct ChatMiniAppArtifact: Decodable {
     let surfaces: [AppSurface]?
     /// Keyboard shortcuts the app handles, listed in Orc's shortcuts window; omitted on updates keeps the current ones.
     let shortcuts: [AppShortcut]?
+    /// Settings the app lists in Orc's Settings; omitted on updates keeps the current ones.
+    let settings: [AppSettingSpec]?
 
     static let marker = "```orc-miniapp"
 

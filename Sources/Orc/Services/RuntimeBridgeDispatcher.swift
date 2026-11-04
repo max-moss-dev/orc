@@ -50,6 +50,16 @@ enum RuntimeBridgeDispatcher {
             default: return try web.close(app: miniApp, params: params)
             }
         }
+        if method == "getSettings" {
+            return ["values": store.appSettingValues(miniApp).mapValues(\.json)]
+        }
+        if method == "setSetting" {
+            guard let id = params["id"] as? String, let value = params["value"].flatMap(AppSettingValue.init(json:)),
+                  store.setAppSetting(miniApp, id: id, value: value) else {
+                throw BridgeError(code: "invalid_parameters", message: "Unknown setting or a value of the wrong type; declare it in the manifest's settings")
+            }
+            return ["ok": true]
+        }
         if method == "openSelf" {
             IslandService.shared.openApp(miniApp.id, store: store)
             return ["ok": true]

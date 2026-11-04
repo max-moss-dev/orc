@@ -5,6 +5,7 @@ import SwiftUI
 enum PopupPage: Equatable {
     case settings(SettingsSection)
     case shortcuts
+    case appSettings
     case instructions
 }
 
@@ -17,6 +18,9 @@ struct OrcPopup: View {
     let size: CGSize
     let onClose: () -> Void
     @State private var shortcutTab: String
+    /// The app whose settings show (an app id), when the App settings page is open.
+    @State private var settingsApp: String
+    let settingApps: [MiniAppDefinition]
     @State private var query = ""
     @FocusState private var searching: Bool
     @State private var expanded: Set<String> = ["island", "shortcuts"]
@@ -31,6 +35,10 @@ struct OrcPopup: View {
         // The app in front opens on its own sub-tab when it lists shortcuts; otherwise Orc's.
         let front = tabs.first { $0.id == selected?.id.uuidString && $0.count > 0 }
         _shortcutTab = State(initialValue: front?.id ?? ShortcutTab.orcID)
+        // Apps that declare settings, and the app in front even with none (so the way to add them shows).
+        let withSettings = store.allMiniApps.filter { $0.runtimeWebManifest?.settings?.isEmpty == false || ($0.id == selected?.id && $0.runtimeWebManifest != nil) }
+        settingApps = withSettings
+        _settingsApp = State(initialValue: (withSettings.first { $0.id == selected?.id } ?? withSettings.first)?.id.uuidString ?? "")
     }
 
     private var isSettings: Bool { if case .settings = page { true } else { false } }
@@ -48,6 +56,7 @@ struct OrcPopup: View {
                     searchField
                     Divider()
                     ScrollView { shortcutRows.padding(.horizontal, 10).padding(.vertical, 8) }
+                case .appSettings: appSettingsPage
                 case .instructions: instructions
                 }
             }
@@ -88,6 +97,13 @@ struct OrcPopup: View {
             ForEach(tabs) { tab in
                 navRow(tab.title, icon: tab.icon, selected: page == .shortcuts && tab.id == shortcutTab && !searchingAll, indent: 16, count: tab.count) {
                     shortcutTab = tab.id; page = .shortcuts; query = ""
+                }
+            }
+            navRow("App settings", icon: "slider.horizontal.3", selected: page == .appSettings && settingApps.isEmpty) { page = .appSettings }
+            ForEach(settingApps) { app in
+                navRow(app.name, icon: app.icon.isEmpty ? "app.dashed" : app.icon, selected: page == .appSettings && app.id.uuidString == settingsApp,
+                       indent: 16, count: app.runtimeWebManifest?.settings?.count ?? 0) {
+                    settingsApp = app.id.uuidString; page = .appSettings
                 }
             }
             navRow("Agent instructions", icon: "text.book.closed", selected: page == .instructions) { page = .instructions }
@@ -138,6 +154,27 @@ struct OrcPopup: View {
                     .padding(.horizontal, 8).frame(height: 28)
                 }
             }
+        }
+    }
+
+    // MARK: App settings
+
+    private var appSettingsPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if let app = settingApps.first(where: { $0.id.uuidString == settingsApp }) {
+                    AppSettingsPage(store: store, app: app)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("App settings").font(.system(size: 22, weight: .semibold, design: .rounded))
+                        Text("No app has settings yet. Ask an app's chat to add settings, and they appear here with a page for the app.")
+                            .font(.system(size: 13)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 28).padding(.vertical, 28)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -195,5 +232,103 @@ struct OrcPopup: View {
             }
         }
         .modifier(OrcCard())
+    }
+}
+
+/// One app's page of settings: the controls it declared, grouped, with the values Orc keeps.
+private struct AppSettingsPage: View {
+    @ObservedObject var store: AppStore
+    let app: MiniAppDefinition
+
+    private var specs: [AppSettingSpec] { app.runtimeWebManifest?.settings ?? [] }
+
+    private var groups: [(title: String, specs: [AppSettingSpec])] {
+        var titles: [String] = []
+        var items: [String: [AppSettingSpec]] = [:]
+        for spec in specs {
+            let group = spec.group ?? "Settings"
+            if items[group] == nil { titles.append(group) }
+            items[group, default: []].append(spec)
+        }
+        return titles.map { ($0, items[$0] ?? []) }
+    }
+
+    var body: some View {
+        let values = store.appSettingValues(app)
+        VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(app.name).font(.system(size: 22, weight: .semibold, design: .rounded))
+                Text(specs.isEmpty
+                     ? "\(app.name) has no settings. Ask its chat to add them to the app's \u{201C}settings\u{201D}."
+                     : "Saved by Orc; \(app.name) reads them and reacts when they change.")
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
+            }
+            ForEach(groups, id: \.title) { group in
+                VStack(alignment: .leading, spacing: 8) {
+                    OrcSectionTitle(group.title).padding(.leading, 4)
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(Array(group.specs.enumerated()), id: \.element.id) { index, spec in
+                            if index > 0 { Divider().opacity(0.6) }
+                            control(spec, value: values[spec.id] ?? spec.defaultValue)
+                        }
+                    }
+                    .modifier(OrcCard())
+                }
+            }
+        }
+    }
+
+    private func set(_ spec: AppSettingSpec, _ value: AppSettingValue) { store.setAppSetting(app, id: spec.id, value: value) }
+
+    @ViewBuilder private func control(_ spec: AppSettingSpec, value: AppSettingValue) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            switch spec.type {
+            case .toggle:
+                Toggle(spec.title, isOn: Binding(get: { value == .bool(true) }, set: { set(spec, .bool($0)) })).toggleStyle(OrcCheckboxStyle())
+            case .choice:
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(spec.title).font(.system(size: 13))
+                    Spacer(minLength: 8)
+                    WrapLayout {
+                        ForEach(spec.options ?? []) { option in
+                            if value == .string(option.value) {
+                                Button(option.title) { set(spec, .string(option.value)) }.buttonStyle(PrimaryButtonStyle(compact: true))
+                            } else {
+                                Button(option.title) { set(spec, .string(option.value)) }.buttonStyle(SecondaryButtonStyle())
+                            }
+                        }
+                    }
+                }
+            case .text:
+                HStack(spacing: 10) {
+                    Text(spec.title).font(.system(size: 13))
+                    TextField("", text: Binding(
+                        get: { if case .string(let text) = value { text } else { "" } },
+                        set: { set(spec, .string($0)) }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                }
+            case .number:
+                let number: Double = { if case .number(let n) = value { n } else { 0 } }()
+                HStack(spacing: 10) {
+                    Text(spec.title).font(.system(size: 13))
+                    if let min = spec.min, let max = spec.max, max > min {
+                        Slider(value: Binding(get: { number }, set: { set(spec, .number($0)) }), in: min...max, step: spec.step ?? 0.0001)
+                        Text(Self.format(number)).font(.system(size: 13)).monospacedDigit().frame(width: 56, alignment: .trailing)
+                    } else {
+                        Spacer(minLength: 8)
+                        TextField("", value: Binding(get: { number }, set: { set(spec, .number($0)) }), format: .number)
+                            .textFieldStyle(.roundedBorder).frame(width: 90)
+                    }
+                }
+            }
+            if let note = spec.note {
+                Text(note).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private static func format(_ value: Double) -> String {
+        value == value.rounded() ? String(Int(value)) : String(format: "%.2f", value)
     }
 }

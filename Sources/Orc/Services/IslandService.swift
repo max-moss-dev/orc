@@ -23,6 +23,43 @@ enum SurfacePages {
         if let appID, !entries.contains(where: { $0.appID == appID }) { IslandService.shared.end(appID: appID) }
     }
 
+    /// WebKit slows a hidden page's timers to about one tick in two seconds, whatever the host allows. This script
+    /// remembers the page's `setInterval` callbacks so the host can run the due ones while the page is hidden
+    /// (`tickHidden`); a callback never runs twice within its own interval.
+    static let timerScript = """
+    (function () {
+      if (window.__orcTick) return;
+      var real = window.setInterval.bind(window), realClear = window.clearInterval.bind(window), table = new Map();
+      window.setInterval = function (fn, ms) {
+        var args = Array.prototype.slice.call(arguments, 2);
+        if (typeof fn !== 'function') return real.apply(window, arguments);
+        var entry = { fn: fn, args: args, delay: Math.max(Number(ms) || 0, 4), last: performance.now() };
+        var id = real(function () { entry.last = performance.now(); fn.apply(window, args); }, entry.delay);
+        table.set(id, entry);
+        return id;
+      };
+      window.clearInterval = function (id) { table.delete(id); realClear(id); };
+      window.__orcTick = function () {
+        var now = performance.now();
+        table.forEach(function (e) {
+          if (e.delay >= 500 && now - e.last >= e.delay - 30) {
+            e.last = now;
+            try { e.fn.apply(window, e.args); } catch (error) { console.error(error); }
+          }
+        });
+      };
+    })();
+    """
+
+    /// Runs the due interval callbacks of the given apps' pages that sit in a hidden or minimised window.
+    static func tickHidden(appIDs: Set<UUID>) {
+        for entry in entries where appIDs.contains(entry.appID) {
+            guard let webView = entry.webView else { continue }
+            let shown = webView.window.map { $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible) } ?? false
+            if !shown { webView.evaluateJavaScript("window.__orcTick && window.__orcTick()", completionHandler: nil) }
+        }
+    }
+
     /// Calls `window.orc._surfaceEvent(event)` in the app's pages: all zones or one, skipping the pages of `exceptZone`.
     static func emit(appID: UUID, zone: SurfaceZone? = nil, exceptZone: SurfaceZone? = nil, type: String, data: [String: Any] = [:]) {
         let event: [String: Any] = ["type": type, "data": data]
@@ -39,6 +76,8 @@ struct IslandGeometry: Equatable {
     var screenFrame: NSRect
     var notch: CGSize
     var hasNotch: Bool
+    /// Sideways shift of the pill on a screen without a notch.
+    var offsetX: CGFloat = 0
 
     static let earWidth: CGFloat = 76
     static let openWidth: CGFloat = 480
@@ -46,26 +85,33 @@ struct IslandGeometry: Equatable {
     static let maxBodyHeight: CGFloat = 360
     static let defaultPageHeight: CGFloat = 150
 
-    @MainActor static func current() -> IslandGeometry {
-        let notched = NSScreen.screens.first { $0.safeAreaInsets.top > 0 }
-        if let screen = notched, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+    /// Display names for the settings picker.
+    @MainActor static var displayNames: [String] { NSScreen.screens.map(\.localizedName) }
+
+    @MainActor static func current(display: String? = nil, offsetX: Double? = nil) -> IslandGeometry {
+        let screen: NSScreen?
+        switch display {
+        case nil: screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens.first
+        case "main": screen = NSScreen.main ?? NSScreen.screens.first
+        case let name?: screen = NSScreen.screens.first { $0.localizedName == name } ?? NSScreen.main ?? NSScreen.screens.first
+        }
+        if let screen, screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
             let width = screen.frame.width - left.width - right.width
             return IslandGeometry(screenFrame: screen.frame, notch: CGSize(width: width, height: screen.safeAreaInsets.top), hasNotch: true)
         }
-        let screen = NSScreen.main ?? NSScreen.screens.first
         let frame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let menuBar = max(24, frame.maxY - (screen?.visibleFrame.maxY ?? frame.maxY - 24))
-        return IslandGeometry(screenFrame: frame, notch: CGSize(width: 190, height: menuBar), hasNotch: false)
+        return IslandGeometry(screenFrame: frame, notch: CGSize(width: 190, height: menuBar), hasNotch: false, offsetX: CGFloat(offsetX ?? 0))
     }
 
     var windowFrame: NSRect {
         let height = notch.height + Self.maxBodyHeight + 24
-        return NSRect(x: (screenFrame.midX - Self.windowWidth / 2).rounded(), y: screenFrame.maxY - height, width: Self.windowWidth, height: height)
+        return NSRect(x: (screenFrame.midX + offsetX - Self.windowWidth / 2).rounded(), y: screenFrame.maxY - height, width: Self.windowWidth, height: height)
     }
 
     /// The island's frame on screen for a size, hanging from the top centre.
     func screenRect(for size: CGSize) -> NSRect {
-        NSRect(x: screenFrame.midX - size.width / 2, y: screenFrame.maxY - size.height, width: size.width, height: size.height)
+        NSRect(x: screenFrame.midX + offsetX - size.width / 2, y: screenFrame.maxY - size.height, width: size.width, height: size.height)
     }
 }
 
@@ -92,13 +138,20 @@ final class IslandService: ObservableObject {
     enum Phase: Equatable { case idle, compact, open }
 
     /// Newest first; the first one shows in the closed island.
-    @Published private(set) var activities: [Activity] = []
+    @Published private(set) var activities: [Activity] = [] {
+        didSet { keepAwake(activities.isEmpty == false) }
+    }
+    /// Held while an island status is live, so macOS does not nap Orc when its window is minimised or covered
+    /// and the status timers keep their one-second beat.
+    private var napBlocker: NSObjectProtocol?
+    private var tickTimer: Timer?
     @Published private(set) var isOpen = false
     @Published var selectedAppID: UUID?
     @Published private(set) var titleFlash = false
     private var flashTask: Task<Void, Never>?
     @Published private(set) var pageHeights: [UUID: CGFloat] = [:]
-    @Published private(set) var geometry = IslandGeometry.current()
+    @Published private(set) var geometry = IslandGeometry.current(display: AppStore.shared.settings.islandDisplay,
+                                                                  offsetX: AppStore.shared.settings.islandOffsetX)
     /// +1 after a swipe to the next app, -1 to the previous one; picks the side the new app slides in from.
     /// Other apps' menu bar items under the island's ears, found when it opens.
     @Published private(set) var coveredItems: [CoveredMenuBarItem] = []
@@ -141,6 +194,23 @@ final class IslandService: ObservableObject {
             activities[index] = activity
         } else {
             activities.insert(activity, at: 0)
+        }
+    }
+
+    private func keepAwake(_ needed: Bool) {
+        if needed, napBlocker == nil {
+            napBlocker = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Live island status")
+            tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    SurfacePages.tickHidden(appIDs: Set(self.activities.map(\.appID)))
+                }
+            }
+        } else if !needed, let blocker = napBlocker {
+            ProcessInfo.processInfo.endActivity(blocker)
+            napBlocker = nil
+            tickTimer?.invalidate()
+            tickTimer = nil
         }
     }
 
@@ -190,6 +260,12 @@ final class IslandService: ObservableObject {
     func openApp(_ appID: UUID, store: AppStore) {
         FloatingPanelController.shared.show(store: store)
         store.requestedMiniAppID = appID
+    }
+
+    /// Double-click on the island: brings the app forward, or minimises the Orc window when it is already in front.
+    func toggleApp(_ appID: UUID, store: AppStore) {
+        if FloatingPanelController.shared.isFrontmost { FloatingPanelController.shared.minimize() }
+        else { openApp(appID, store: store) }
     }
 
     // MARK: Layout
@@ -308,7 +384,8 @@ final class IslandService: ObservableObject {
     }
 
     func refreshGeometry() {
-        let current = IslandGeometry.current()
+        let settings = AppStore.shared.settings
+        let current = IslandGeometry.current(display: settings.islandDisplay, offsetX: settings.islandOffsetX)
         if current != geometry { geometry = current }
     }
 }
@@ -349,6 +426,10 @@ final class IslandController {
         let enabled = store.settings.islandEnabled ?? true
         if enabled, panel == nil { start(store: store) }
         if !enabled, panel != nil { stop() }
+        if enabled, let panel {
+            service.refreshGeometry()
+            if panel.frame != service.geometry.windowFrame { panel.setFrame(service.geometry.windowFrame, display: true) }
+        }
     }
 
     private func start(store: AppStore) {

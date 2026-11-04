@@ -49,6 +49,8 @@ Where an app's code can run: its **tab**, its **island page**, or a **hidden bac
       comes in) and opening lowers it from the top the same way, for pages and native cards alike.
 - [x] The closed island shows the title beside the icon, in a mode picked in Settings → Apps → Island: icon only, short
       (default), long, scrolling, or briefly (`IslandTitleMode`); both ears widen to fit it.
+- [x] Double-click the island opens the app on show; right-click offers "Island settings…"; Settings has Zones and Island
+      pages (display and, without a notch, sideways position; the title mode moved there).
 - [ ] The same covered-items menu for app menus (File, Edit…) under the left ear, for apps with long menus.
 
 ### 6. More zones and devices
@@ -69,9 +71,15 @@ Where an app's code can run: its **tab**, its **island page**, or a **hidden bac
       with manifest `shortcuts` (`AppShortcuts.swift`).
 - [x] Agent instructions live in `AgentInstructions` (builder prompt, island, shortcuts) and Settings shows them with
       the design guide, style system and skills; the Chat agent is told to save an app's shortcuts and keep them current.
+- [x] App settings: manifest `settings` (toggle, choice, number, text) shows on the app's page under Settings → App settings;
+      Orc keeps the values and the page reads them with `orc.settings.get/all/set/on` (`AppSettingsSpec.swift`).
 - [ ] Runtime `orc.shortcuts.set([...])` for shortcuts that change with the app's state.
 - [ ] Add `shortcuts` to Light Music, Notes and the other installed apps.
 - [ ] Per-chat style system (the "@" choice today only applies to that message).
+
+## Fixes
+
+- [ ] Fix the menu bar (what is wrong: to be written down).
 
 ## Review notes
 

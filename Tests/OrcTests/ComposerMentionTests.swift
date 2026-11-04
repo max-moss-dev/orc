@@ -56,12 +56,13 @@ import Testing
         let text = AgentInstructions.builder(settings: AppSettings.defaults, request: "make a timer")
         #expect(text.contains(AgentInstructions.island))
         #expect(text.contains(AgentInstructions.shortcuts))
+        #expect(text.contains(AgentInstructions.appSettings))
         #expect(text.contains("orc-miniapp"))
     }
 
     @Test func settingsListsTheTopicsAnAgentReads() {
         let ids = AgentInstructions.topics(settings: AppSettings.defaults).map(\.id)
-        #expect(Array(ids.prefix(3)) == ["builder", "island", "shortcuts"])
+        #expect(Array(ids.prefix(4)) == ["builder", "island", "shortcuts", "appSettings"])
         #expect(ids.contains("guide"))
     }
 }

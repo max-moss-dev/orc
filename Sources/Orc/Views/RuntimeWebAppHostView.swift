@@ -62,6 +62,11 @@ private struct RuntimeWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = Self.dataStore(for: miniApp)
+        // A minimised or covered window would otherwise throttle the page's timers to about one tick in two seconds
+        // (or suspend them), which stalls live status such as a timer in the island. 2 = never throttle or suspend.
+        if configuration.responds(to: NSSelectorFromString("_setInactiveSchedulingPolicy:")) {
+            configuration.setValue(2, forKey: "_inactiveSchedulingPolicy")
+        }
         // The Web Inspector can attach to the page and its bridge, so release builds leave it off.
         #if DEBUG
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
@@ -71,6 +76,10 @@ private struct RuntimeWebView: NSViewRepresentable {
             source: injectedBridgeScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
+        ))
+
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: SurfacePages.timerScript, injectionTime: .atDocumentStart, forMainFrameOnly: true
         ))
 
         let pointerHandler = WebPointerMessageHandler()
@@ -297,7 +306,22 @@ private struct RuntimeWebView: NSViewRepresentable {
                     },
                     get island() { return this.surface('island'); },
                     app: { open() { return window.orc.invoke('openSelf'); } },
-                    _surfaceEvent(event) { for (const callback of this.surfaces.listeners) { try { callback(event); } catch (e) { console.error(e); } } },
+                    settings: {
+                        values: \(settingsJSONString),
+                        listeners: new Set(),
+                        get(id) { return this.values[id]; },
+                        all() { return Object.assign({}, this.values); },
+                        set(id, value) { return window.orc.invoke('setSetting', { id, value }); },
+                        on(callback) { this.listeners.add(callback); return () => this.listeners.delete(callback); }
+                    },
+                    _surfaceEvent(event) {
+                        if (event.type === 'settings' && event.data) {
+                            const settings = this.settings;
+                            settings.values[event.data.id] = event.data.value;
+                            for (const callback of settings.listeners) { try { callback(event.data.id, event.data.value, settings.all()); } catch (e) { console.error(e); } }
+                        }
+                        for (const callback of this.surfaces.listeners) { try { callback(event); } catch (e) { console.error(e); } }
+                    },
                     tools: {
                         handlers: {},
                         register(name, handler) { this.handlers[name] = handler; },
@@ -320,6 +344,15 @@ private struct RuntimeWebView: NSViewRepresentable {
         };
         """
     }
+
+        private var settingsJSONString: String {
+                let values = store.appSettingValues(miniApp).mapValues(\.json)
+                guard let data = try? JSONSerialization.data(withJSONObject: values, options: []),
+                            let string = String(data: data, encoding: .utf8) else {
+                        return "{}"
+                }
+                return string
+        }
 
         private var permissionsJSONString: String {
                 let permissions = miniApp.runtimeWebManifest?.permissions.map(\.rawValue) ?? []
