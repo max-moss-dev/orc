@@ -26,6 +26,7 @@ struct OrcPopup: View {
     /// Apps with files of their own, which Orc can test.
     let testApps: [MiniAppDefinition]
     @State private var query = ""
+    @State private var escapeMonitor: Any?
     @FocusState private var searching: Bool
     @State private var expanded: Set<String> = ["island", "shortcuts"]
 
@@ -73,18 +74,33 @@ struct OrcPopup: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.4), radius: 24, y: 8)
         .onChangeCompat(of: page) { page in if page == .shortcuts { searching = true } }
-        .onAppear { if page == .shortcuts { searching = true } }
+        .onAppear {
+            if page == .shortcuts { searching = true }
+            // Esc closes the popup wherever focus is (a text field, a toggle, the page behind it); with a search typed it
+            // clears the search first.
+            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                guard event.keyCode == 53, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return event }
+                if searchingAll { query = "" } else { onClose() }
+                return nil
+            }
+        }
+        .onDisappear {
+            if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+            escapeMonitor = nil
+        }
     }
 
     // MARK: Sidebar
 
-    private func navRow(_ title: String, icon: String, selected: Bool, indent: CGFloat = 0, count: Int = 0, action: @escaping () -> Void) -> some View {
+    private func navRow(_ title: String, icon: String, selected: Bool, indent: CGFloat = 0, count: Int = 0,
+                        expandable: Bool = false, expanded: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon).font(.system(size: 13)).frame(width: 18).foregroundStyle(.secondary)
                 Text(title).font(.system(size: 13)).lineLimit(1)
                 Spacer(minLength: 4)
                 if count > 0 { Text("\(count)").font(.system(size: 11)).foregroundStyle(.secondary) }
+                if expandable { Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary) }
             }
             .padding(.leading, 8 + indent).padding(.trailing, 8).frame(height: 30)
             .background(Color.primary.opacity(selected ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 7))
@@ -93,36 +109,52 @@ struct OrcPopup: View {
         .buttonStyle(.plain)
     }
 
+    private var isShortcuts: Bool { page == .shortcuts }
+    private var isAppSettings: Bool { page == .appSettings }
+    private var isTests: Bool { if case .tests = page { true } else { false } }
+
+    /// One row per page group; only the open group lists its sub-pages, so the list fits however many apps there are.
+    /// It scrolls when the open group is long.
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            navRow("Settings", icon: "gearshape", selected: false) { if !isSettings { page = .settings(.chat) } }
-            ForEach(SettingsSection.allCases) { section in
-                navRow(section.title, icon: section.icon, selected: page == .settings(section), indent: 16) { page = .settings(section) }
-            }
-            navRow("Shortcuts", icon: "keyboard", selected: page == .shortcuts && !searchingAll) { page = .shortcuts; query = "" }
-            ForEach(tabs) { tab in
-                navRow(tab.title, icon: tab.icon, selected: page == .shortcuts && tab.id == shortcutTab && !searchingAll, indent: 16, count: tab.count) {
-                    shortcutTab = tab.id; page = .shortcuts; query = ""
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                navRow("Settings", icon: "gearshape", selected: false, expandable: true, expanded: isSettings) { if !isSettings { page = .settings(.chat) } }
+                if isSettings {
+                    ForEach(SettingsSection.allCases) { section in
+                        navRow(section.title, icon: section.icon, selected: page == .settings(section), indent: 16) { page = .settings(section) }
+                    }
                 }
-            }
-            navRow("App settings", icon: "slider.horizontal.3", selected: page == .appSettings && settingApps.isEmpty) { page = .appSettings }
-            ForEach(settingApps) { app in
-                navRow(app.name, icon: app.icon.isEmpty ? "app.dashed" : app.icon, selected: page == .appSettings && app.id.uuidString == settingsApp,
-                       indent: 16, count: app.runtimeWebManifest?.settings?.count ?? 0) {
-                    settingsApp = app.id.uuidString; page = .appSettings
+                navRow("Shortcuts", icon: "keyboard", selected: isShortcuts && !searchingAll && tabs.count <= 1, expandable: tabs.count > 1, expanded: isShortcuts) {
+                    page = .shortcuts; query = ""
                 }
-            }
-            navRow("Tests", icon: "checkmark.seal", selected: page == .tests(nil)) { page = .tests(nil) }
-            if case .tests = page {
-                ForEach(testApps) { app in
-                    navRow(app.name, icon: app.icon.isEmpty ? "app.dashed" : app.icon, selected: page == .tests(app.id.uuidString),
-                           indent: 16, count: app.runtimeWebManifest?.tests?.count ?? 0) { page = .tests(app.id.uuidString) }
+                if isShortcuts, tabs.count > 1 {
+                    ForEach(tabs) { tab in
+                        navRow(tab.title, icon: tab.icon, selected: tab.id == shortcutTab && !searchingAll, indent: 16, count: tab.count) {
+                            shortcutTab = tab.id; page = .shortcuts; query = ""
+                        }
+                    }
                 }
+                navRow("App settings", icon: "slider.horizontal.3", selected: isAppSettings && settingApps.isEmpty,
+                       expandable: !settingApps.isEmpty, expanded: isAppSettings) { page = .appSettings }
+                if isAppSettings {
+                    ForEach(settingApps) { app in
+                        navRow(app.name, icon: app.icon.isEmpty ? "app.dashed" : app.icon, selected: app.id.uuidString == settingsApp,
+                               indent: 16, count: app.runtimeWebManifest?.settings?.count ?? 0) {
+                            settingsApp = app.id.uuidString; page = .appSettings
+                        }
+                    }
+                }
+                navRow("Tests", icon: "checkmark.seal", selected: page == .tests(nil), expandable: !testApps.isEmpty, expanded: isTests) { page = .tests(nil) }
+                if isTests {
+                    ForEach(testApps) { app in
+                        navRow(app.name, icon: app.icon.isEmpty ? "app.dashed" : app.icon, selected: page == .tests(app.id.uuidString),
+                               indent: 16, count: app.runtimeWebManifest?.tests?.count ?? 0) { page = .tests(app.id.uuidString) }
+                    }
+                }
+                navRow("Agent instructions", icon: "text.book.closed", selected: page == .instructions) { page = .instructions }
             }
-            navRow("Agent instructions", icon: "text.book.closed", selected: page == .instructions) { page = .instructions }
-            Spacer(minLength: 0)
+            .padding(6)
         }
-        .padding(6)
         .frame(width: 200)
     }
 
