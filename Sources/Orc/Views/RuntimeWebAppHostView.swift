@@ -109,7 +109,11 @@ private struct RuntimeWebView: NSViewRepresentable {
         webView.tracksMouse = isActive
         pointerHandler.webView = webView
         // Chat tools run in the main page; other zones are glanceable views of the same app.
-        if surface == .main { AppToolRunner.register(webView, for: miniApp.id) }
+        if surface == .main {
+            AppToolRunner.register(webView, for: miniApp.id)
+            let app = miniApp, store = store
+            webView.reloadAction = { Task { @MainActor in store.reloadPage(of: app) } }
+        }
         SurfacePages.register(webView, appID: miniApp.id, zone: surface)
         webView.uiDelegate = context.coordinator
         webView.navigationDelegate = context.coordinator

@@ -306,7 +306,9 @@ final class IslandService: ObservableObject {
         func width(_ text: String, _ font: NSFont) -> CGFloat { Self.textWidth(text, font) }
         let title = earTitleWidth(in: store) ?? 0
         let left = 12 + 13 + (title > 0 ? 6 + title : 0) + 10
-        let right = 12 + (content.trailing.map { width($0, .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)) } ?? (content.progress != nil ? 14 : 0)) + 10
+        let text = content.trailing.map { width($0, .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)) } ?? 0
+        let ring: CGFloat = content.progress != nil ? 14 : 0
+        let right = 12 + text + ring + (text > 0 && ring > 0 ? 6 : 0) + 10
         return max(IslandGeometry.earWidth, left, right)
     }
 

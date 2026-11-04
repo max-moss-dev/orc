@@ -17,7 +17,7 @@ struct OrcApp: App {
 
         .commands {
             CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { OrcSettings.open() }.keyboardShortcut(",", modifiers: .command)
+                Button("Settings…") { OrcSettings.open(preferApp: true) }.keyboardShortcut(",", modifiers: .command)
             }
         }
     }

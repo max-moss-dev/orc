@@ -13,8 +13,12 @@ enum OrcSettings {
     /// The page to show when the popup takes the request; nil keeps the page it was on (or Chat).
     static var section: SettingsSection?
 
-    static func open(_ section: SettingsSection? = nil) {
+    /// Set by ⌘, so the workspace shows the settings of the app in front, if it has a tab open, instead of the global ones.
+    static var preferApp = false
+
+    static func open(_ section: SettingsSection? = nil, preferApp: Bool = false) {
         self.section = section
+        self.preferApp = preferApp
         pending = true
         FloatingPanelController.shared.show(store: .shared)
         NotificationCenter.default.post(name: .orcOpenSettings, object: nil)

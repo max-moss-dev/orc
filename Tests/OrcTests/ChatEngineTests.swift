@@ -256,6 +256,17 @@ struct ClaudeSandboxTests {
         #expect(ended?.range == NSRange(location: 6, length: 2))
         #expect(ComposerListFormat.newlineEdit(in: "plain", caret: 5) == nil)
     }
+
+    @Test func numberedListContinuesWithTheNextNumber() {
+        let continued = ComposerListFormat.newlineEdit(in: "1. one", caret: 6)
+        #expect(continued?.replacement == "\n2. ")
+        let indented = ComposerListFormat.newlineEdit(in: "x\n  9. nine", caret: 11)
+        #expect(indented?.replacement == "\n  10. ")
+        let ended = ComposerListFormat.newlineEdit(in: "1. one\n2. ", caret: 10)
+        #expect(ended?.replacement == "")
+        #expect(ended?.range == NSRange(location: 7, length: 3))
+        #expect(ComposerListFormat.newlineEdit(in: "1.5 apples", caret: 10) == nil)
+    }
 }
 
 @Suite struct AntigravityEngineTests {

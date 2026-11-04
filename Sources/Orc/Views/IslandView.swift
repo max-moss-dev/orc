@@ -83,10 +83,13 @@ struct IslandView: View {
     }
 
     @ViewBuilder private func trailingEar(_ content: IslandContent) -> some View {
-        if let trailing = content.trailing {
-            Text(trailing).font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundStyle(.white).lineLimit(1)
-        } else if let progress = content.progress {
-            IslandRing(progress: progress, tint: Color(islandHex: content.tint) ?? .white).frame(width: 14, height: 14)
+        HStack(spacing: 6) {
+            if let progress = content.progress {
+                IslandRing(progress: progress, tint: Color(islandHex: content.tint) ?? .white).frame(width: 14, height: 14)
+            }
+            if let trailing = content.trailing {
+                Text(trailing).font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundStyle(.white).lineLimit(1)
+            }
         }
     }
 

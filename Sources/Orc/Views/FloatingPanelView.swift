@@ -810,6 +810,12 @@ struct FloatingPanelView: View {
     /// Settings open in the popup, over whatever tab is showing.
     private func openSettings() {
         OrcSettings.pending = false
+        defer { OrcSettings.preferApp = false }
+        if OrcSettings.preferApp, OrcSettings.section == nil, let app = selectedApp, app.kind != "chat" {
+            popupPage = .appSettings
+            searchFocused = false
+            return
+        }
         popupPage = .settings(OrcSettings.section ?? { if case .settings(let current)? = popupPage { current } else { .chat } }())
         OrcSettings.section = nil
         searchFocused = false

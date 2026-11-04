@@ -151,11 +151,22 @@ final class OrcWebView: WKWebView {
         if tracksMouse { super.cursorUpdate(with: event) }
     }
 
-    // The browser's own context menu (Reload, Inspect Element) is dropped. The page still gets its `contextmenu`
-    // event, so an app can offer its own right-click actions; Inspect Element is in Orc's options menu.
+    /// Reloads the app's page; set for the main page only. Offered in the right-click menu.
+    var reloadAction: (() -> Void)?
+
+    // The browser's own context menu (Back, Inspect Element) is dropped. The page still gets its `contextmenu`
+    // event, so an app can offer its own right-click actions (calling `preventDefault` hides this menu entirely).
+    // When the app has none, the menu is just Reload; Inspect Element is in Orc's options menu.
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         menu.removeAllItems()
+        guard reloadAction != nil else { return }
+        let item = NSMenuItem(title: "Reload", action: #selector(reloadFromMenu(_:)), keyEquivalent: "")
+        item.target = self
+        item.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+        menu.addItem(item)
     }
+
+    @objc private func reloadFromMenu(_ sender: Any?) { reloadAction?() }
 
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)

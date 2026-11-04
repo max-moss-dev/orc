@@ -77,11 +77,25 @@ enum ComposerListFormat {
         let line = ns.lineRange(for: NSRange(location: max(0, min(caret, ns.length - (caret == ns.length && caret > 0 ? 1 : 0))), length: 0))
         let current = ns.substring(with: NSRange(location: line.location, length: caret - line.location))
         let indent = String(current.prefix { $0 == " " || $0 == "\t" })
-        guard current.dropFirst(indent.count).hasPrefix(bullet) else { return nil }
-        if current.dropFirst(indent.count) == bullet[...] {
+        let rest = current.dropFirst(indent.count)
+        if let marker = numberMarker(String(rest)) {
+            if rest == Substring(marker.prefix) {
+                return (NSRange(location: line.location, length: caret - line.location), "")
+            }
+            return (NSRange(location: caret, length: 0), "\n" + indent + "\(marker.number + 1). ")
+        }
+        guard rest.hasPrefix(bullet) else { return nil }
+        if rest == bullet[...] {
             return (NSRange(location: line.location, length: caret - line.location), "")
         }
         return (NSRange(location: caret, length: 0), "\n" + indent + bullet)
+    }
+
+    /// "12. " at the start of a line: its number and the prefix text.
+    static func numberMarker(_ line: String) -> (number: Int, prefix: String)? {
+        let digits = line.prefix { $0.isASCII && $0.isNumber }
+        guard !digits.isEmpty, digits.count <= 6, line.dropFirst(digits.count).hasPrefix(". "), let number = Int(digits) else { return nil }
+        return (number, "\(digits). ")
     }
 }
 
