@@ -73,13 +73,27 @@ Where an app's code can run: its **tab**, its **island page**, or a **hidden bac
       the design guide, style system and skills; the Chat agent is told to save an app's shortcuts and keep them current.
 - [x] App settings: manifest `settings` (toggle, choice, number, text) shows on the app's page under Settings → App settings;
       Orc keeps the values and the page reads them with `orc.settings.get/all/set/on` (`AppSettingsSpec.swift`).
+- [x] App tests: after every change the Chat agent makes, Orc runs built-in checks on every app (scripts parse, JSON
+      reads, linked files exist, TypeScript compiles, backend parses, page loads with no errors) plus the app's own manifest
+      `tests` (dom: a script in the live page; visual: screenshot plus optional script). Failures go back to the agent with
+      screenshots, up to 3 fix rounds per request; the outcome shows under the reply. Tab right-click → Run Tests runs them
+      by hand (`AppTestSpec.swift`, `AppTestRunner.swift`, `ChatStore.runTests`).
+- [x] App tests, round 2: the user's request outranks old tests (the follow-up quotes it and the agent rewrites outdated
+      tests); a fix that leaves the same failures stops the loop; the "updated" notice and the Commit banner wait until the
+      tests pass; test follow-ups show as a compact card; Settings → Tests (switch, fix rounds, built-in checks, every app's
+      last result) and a page per app (its tests, scripts, screenshots, Run Tests).
+- [ ] App tests, next: let the agent run tests on demand (an `orc_tests` tool); a visual check by look (screenshot to the
+      agent) when nothing failed.
 - [ ] Runtime `orc.shortcuts.set([...])` for shortcuts that change with the app's state.
 - [ ] Add `shortcuts` to Light Music, Notes and the other installed apps.
 - [ ] Per-chat style system (the "@" choice today only applies to that message).
 
 ## Fixes
 
-- [ ] Fix the menu bar (what is wrong: to be written down).
+- [x] Fix the menu bar: items macOS hides behind the notch (no room left) or the island's ears cover are listed in Orc's
+  own menu bar menu under "Hidden menu bar items", with their real picture (Screen Recording) and app name (Accessibility);
+  choosing one opens it. The island's own covered-items button is gone. Orc's menu bar icon starts near the right so the
+  notch does not hide it.
 
 ## Review notes
 

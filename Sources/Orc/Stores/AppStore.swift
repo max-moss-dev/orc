@@ -206,7 +206,8 @@ final class AppStore: ObservableObject {
             webHosts: artifact.webHosts?.map { $0.lowercased() } ?? target?.runtimeWebManifest?.webHosts,
             surfaces: artifact.surfaces ?? target?.runtimeWebManifest?.surfaces,
             shortcuts: artifact.shortcuts ?? target?.runtimeWebManifest?.shortcuts,
-            settings: artifact.settings ?? target?.runtimeWebManifest?.settings)
+            settings: artifact.settings ?? target?.runtimeWebManifest?.settings,
+            tests: artifact.tests ?? target?.runtimeWebManifest?.tests)
         let manager = FileManager.default
         try manager.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
         let staging = folder.deletingLastPathComponent().appendingPathComponent(".staging-" + UUID().uuidString, isDirectory: true)
@@ -417,6 +418,19 @@ final class AppStore: ObservableObject {
     func setIslandDisplay(_ display: String?) {
         var updated = settings
         updated.islandDisplay = display
+        if updated != settings { settings = updated }
+    }
+
+    func setAppTestsEnabled(_ enabled: Bool) {
+        var updated = settings
+        updated.appTestsEnabled = enabled ? nil : false
+        if updated != settings { settings = updated }
+    }
+
+    func setAppTestFixRounds(_ rounds: Int) {
+        var updated = settings
+        let clamped = min(max(rounds, 1), 6)
+        updated.appTestFixRounds = clamped == AppTestReport.maxFixRounds ? nil : clamped
         if updated != settings { settings = updated }
     }
 
@@ -1666,6 +1680,11 @@ final class AppStore: ObservableObject {
     /// Apps/<folder>: one git repo per app.
     var appsRootURL: URL {
         orcFolderURL.appendingPathComponent("Apps", isDirectory: true)
+    }
+
+    /// TestResults/<folder>: screenshots and the last report of an app's tests, never in git.
+    var testResultsRootURL: URL {
+        orcFolderURL.appendingPathComponent("TestResults", isDirectory: true)
     }
 
     /// Data/<folder>: runtime data of an app (ORC_APP_DATA), never in git.

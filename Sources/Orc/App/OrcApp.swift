@@ -7,6 +7,14 @@ struct OrcApp: App {
     @StateObject private var store = AppStore.shared
     @StateObject private var updater = AppUpdater.shared
 
+    init() {
+        // A new menu bar item goes to the far left of the others, which on a full bar is behind the notch, where
+        // macOS hides it. Until the user moves it (⌘-drag, which macOS then remembers), start it near the right:
+        // the value is its distance in points from the screen's right edge.
+        let key = "NSStatusItem Preferred Position Item-0"
+        if UserDefaults.standard.object(forKey: key) == nil { UserDefaults.standard.set(420.0, forKey: key) }
+    }
+
     var body: some Scene {
         MenuBarExtra {
             MenuBarView(store: store, updater: updater)
@@ -35,7 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationService.shared.requestAuthorization()
         AppStore.shared.startActiveAppsMonitoring()
         DeliveryServer.shared.startIfEnabled()
-        Task { @MainActor in IslandController.shared.install(store: .shared) }
+        Task { @MainActor in
+            IslandController.shared.install(store: .shared)
+            MenuBarOverflow.shared.start()
+        }
 
         HotKeyService.shared.onHotKey = {
             Task { @MainActor in

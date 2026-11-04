@@ -6,6 +6,8 @@ enum PopupPage: Equatable {
     case settings(SettingsSection)
     case shortcuts
     case appSettings
+    /// Tests: nil is the overview, otherwise an app id.
+    case tests(String?)
     case instructions
 }
 
@@ -21,6 +23,8 @@ struct OrcPopup: View {
     /// The app whose settings show (an app id), when the App settings page is open.
     @State private var settingsApp: String
     let settingApps: [MiniAppDefinition]
+    /// Apps with files of their own, which Orc can test.
+    let testApps: [MiniAppDefinition]
     @State private var query = ""
     @FocusState private var searching: Bool
     @State private var expanded: Set<String> = ["island", "shortcuts"]
@@ -38,6 +42,7 @@ struct OrcPopup: View {
         // Apps that declare settings, and the app in front even with none (so the way to add them shows).
         let withSettings = store.allMiniApps.filter { $0.runtimeWebManifest?.settings?.isEmpty == false || ($0.id == selected?.id && $0.runtimeWebManifest != nil) }
         settingApps = withSettings
+        testApps = store.allMiniApps.filter { $0.runtimeFolderPath != nil }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         _settingsApp = State(initialValue: (withSettings.first { $0.id == selected?.id } ?? withSettings.first)?.id.uuidString ?? "")
     }
 
@@ -57,6 +62,7 @@ struct OrcPopup: View {
                     Divider()
                     ScrollView { shortcutRows.padding(.horizontal, 10).padding(.vertical, 8) }
                 case .appSettings: appSettingsPage
+                case .tests(let appID): testsPage(appID)
                 case .instructions: instructions
                 }
             }
@@ -104,6 +110,13 @@ struct OrcPopup: View {
                 navRow(app.name, icon: app.icon.isEmpty ? "app.dashed" : app.icon, selected: page == .appSettings && app.id.uuidString == settingsApp,
                        indent: 16, count: app.runtimeWebManifest?.settings?.count ?? 0) {
                     settingsApp = app.id.uuidString; page = .appSettings
+                }
+            }
+            navRow("Tests", icon: "checkmark.seal", selected: page == .tests(nil)) { page = .tests(nil) }
+            if case .tests = page {
+                ForEach(testApps) { app in
+                    navRow(app.name, icon: app.icon.isEmpty ? "app.dashed" : app.icon, selected: page == .tests(app.id.uuidString),
+                           indent: 16, count: app.runtimeWebManifest?.tests?.count ?? 0) { page = .tests(app.id.uuidString) }
                 }
             }
             navRow("Agent instructions", icon: "text.book.closed", selected: page == .instructions) { page = .instructions }
@@ -170,6 +183,23 @@ struct OrcPopup: View {
                         Text("No app has settings yet. Ask an app's chat to add settings, and they appear here with a page for the app.")
                             .font(.system(size: 13)).foregroundStyle(.secondary)
                     }
+                }
+            }
+            .padding(.horizontal, 28).padding(.vertical, 28)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    // MARK: Tests
+
+    private func testsPage(_ appID: String?) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if let appID, let app = testApps.first(where: { $0.id.uuidString == appID }) {
+                    AppTestsPage(app: app)
+                } else {
+                    TestsOverviewPage(store: store, apps: testApps) { page = .tests($0.id.uuidString) }
                 }
             }
             .padding(.horizontal, 28).padding(.vertical, 28)

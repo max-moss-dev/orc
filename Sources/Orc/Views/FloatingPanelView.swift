@@ -357,6 +357,9 @@ struct FloatingPanelView: View {
             var items: [OptionsItem] = []
             if entry.app.kind != "chat" {
                 items.append(OptionsItem(title: "Reload", icon: "arrow.clockwise") { store.reloadPage(of: entry.app) })
+                if entry.app.runtimeFolderPath != nil {
+                    items.append(OptionsItem(title: "Run Tests", icon: "checkmark.seal") { runTests(entry.app) })
+                }
             }
             items.append(OptionsItem(title: entry.tab.pinned ? "Unpin Tab" : "Pin Tab", icon: entry.tab.pinned ? "pin.slash" : "pin") { togglePin(entry.tab.id) })
             contextMenu = ContextMenuRequest(location: point, items: items)
@@ -805,6 +808,13 @@ struct FloatingPanelView: View {
     /// `force` closes a pinned tab too (⌘W); the close button and shift-⌘W keep pinned tabs.
     private func tabExists(_ id: UUID) -> Bool {
         openedTabs.contains { $0.id == id } || auxTabs.contains { $0.id == id }
+    }
+
+    /// Runs the app's tests and reports the outcome as a notice.
+    private func runTests(_ app: MiniAppDefinition) {
+        guard !AppTestRunner.isRunning(app.id) else { return }
+        AppNotices.shared.post(title: "\(app.name): running tests", body: "Orc checks the code and runs the app's tests.", appID: app.id, appName: app.name)
+        AppTestCenter.shared.runByHand(app)
     }
 
     /// Settings open in the popup, over whatever tab is showing.

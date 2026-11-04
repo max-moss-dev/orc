@@ -1097,7 +1097,9 @@ private struct ChatResponseView: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 20) {
-            if message.isUser {
+            if message.isUser, message.text.hasPrefix(AppTestReport.followUpPrefix) {
+                TestFollowUpCard(text: message.text)
+            } else if message.isUser {
                 HStack {
                     Spacer(minLength: 60)
                     VStack(alignment: .leading, spacing: 10) {
@@ -1397,5 +1399,38 @@ private final class ChatSpeechPlayback: NSObject, ObservableObject, AVSpeechSynt
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in self?.speaking = false }
+    }
+}
+
+
+/// Test failures Orc sent back to the chat on its own: a short line, with the full report on demand.
+private struct TestFollowUpCard: View {
+    let text: String
+    @State private var open = false
+
+    private var headline: String {
+        let first = text.split(separator: "\n").first.map(String.init) ?? text
+        return first.replacingOccurrences(of: AppTestReport.followUpPrefix, with: "Tests for ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { open.toggle() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal").foregroundStyle(.orange)
+                    Text(headline + " Sent back to fix.").lineLimit(2)
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 11))
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 13)).foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                Text(text).font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
     }
 }

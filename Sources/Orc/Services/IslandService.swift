@@ -153,8 +153,6 @@ final class IslandService: ObservableObject {
     @Published private(set) var geometry = IslandGeometry.current(display: AppStore.shared.settings.islandDisplay,
                                                                   offsetX: AppStore.shared.settings.islandOffsetX)
     /// +1 after a swipe to the next app, -1 to the previous one; picks the side the new app slides in from.
-    /// Other apps' menu bar items under the island's ears, found when it opens.
-    @Published private(set) var coveredItems: [CoveredMenuBarItem] = []
     /// While set, the island draws nothing so the menu bar under it can be clicked.
     @Published private(set) var revealUntil: Date?
 
@@ -344,11 +342,12 @@ final class IslandService: ObservableObject {
 
     var isRevealing: Bool { revealUntil.map { $0 > Date() } ?? false }
 
-    /// The widest the ears get (open), so items covered by either shape are listed.
-    private var earsRect: NSRect {
-        let notch = geometry.notch
-        let width = max(IslandGeometry.openWidth, notch.width + IslandGeometry.earWidth * 2)
-        return geometry.screenRect(for: CGSize(width: width, height: notch.height))
+    /// The menu bar strip the island hides right now: the notch on a notched screen, plus the ears while they show.
+    func coveredStrip(in store: AppStore) -> (notch: NSRect?, ears: NSRect?) {
+        let notch = geometry.hasNotch ? geometry.screenRect(for: geometry.notch) : nil
+        guard IslandController.shared.isShowing, !isRevealing, phase(in: store) != .idle else { return (notch, nil) }
+        let width = size(in: store).width
+        return (notch, geometry.screenRect(for: CGSize(width: width, height: geometry.notch.height)))
     }
 
     /// Hides the island for a few seconds so `item` can be clicked, and clicks it when Orc has Accessibility access.
@@ -369,14 +368,6 @@ final class IslandService: ObservableObject {
     func setOpen(_ open: Bool, store: AppStore) {
         guard open != isOpen else { return }
         if open && (displayedApp(in: store) == nil || isRevealing) { return }
-        if open {
-            let items = CoveredMenuBarItems.items(overlapping: earsRect)
-            coveredItems = items
-            Task { @MainActor in
-                let named = await CoveredMenuBarItems.identify(items)
-                if isOpen, coveredItems == items { coveredItems = named }
-            }
-        }
         isOpen = open
         if let app = displayedApp(in: store) {
             // The app seen last stays in the closed island (see `compactActivity`) and opens first next time.
@@ -404,6 +395,8 @@ final class IslandController {
     static let shared = IslandController()
 
     private var panel: IslandPanel?
+    /// The island is on screen (it may still be only the notch).
+    var isShowing: Bool { panel != nil }
     private var monitors: [Any] = []
     private var observers: [AnyCancellable] = []
     private var pendingToggle: Task<Void, Never>?

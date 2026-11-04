@@ -172,6 +172,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
     var shortcuts: [AppShortcut]?
     /// Settings the app lists in Orc's Settings, one page per app (see AppSettingsSpec.swift).
     var settings: [AppSettingSpec]?
+    /// Tests Orc runs after every change the chat makes (see AppTestSpec.swift).
+    var tests: [AppTestSpec]?
 
     init(
         schemaVersion: Int = 1,
@@ -195,7 +197,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         webHosts: [String]? = nil,
         surfaces: [AppSurface]? = nil,
         shortcuts: [AppShortcut]? = nil,
-        settings: [AppSettingSpec]? = nil
+        settings: [AppSettingSpec]? = nil,
+        tests: [AppTestSpec]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -219,6 +222,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         self.surfaces = Self.normalizedSurfaces(surfaces)
         self.shortcuts = AppShortcut.normalized(shortcuts)
         self.settings = AppSettingSpec.normalized(settings)
+        self.tests = AppTestSpec.normalized(tests)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -244,6 +248,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         case surfaces
         case shortcuts
         case settings
+        case tests
     }
 
     init(from decoder: Decoder) throws {
@@ -270,6 +275,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         surfaces = Self.normalizedSurfaces(try? container.decodeIfPresent([AppSurface].self, forKey: .surfaces))
         shortcuts = AppShortcut.normalized(try? container.decodeIfPresent([AppShortcut].self, forKey: .shortcuts))
         settings = AppSettingSpec.normalized(try? container.decodeIfPresent([AppSettingSpec].self, forKey: .settings))
+        tests = AppTestSpec.normalized(try? container.decodeIfPresent([AppTestSpec].self, forKey: .tests))
     }
 }
 
@@ -696,6 +702,10 @@ struct AppSettings: Codable, Equatable, Sendable {
     var islandDisplay: String?
     /// Sideways shift in points of the island pill on a display without a notch (the notch itself cannot move). Nil is 0.
     var islandOffsetX: Double?
+    /// Nil means on: Orc tests an app after each change the chat makes and sends failures back to fix.
+    var appTestsEnabled: Bool?
+    /// Fix rounds the chat gets per request when tests fail. Nil is `AppTestReport.maxFixRounds`.
+    var appTestFixRounds: Int?
     /// What the user set for each app's declared settings, by the app's runtime id, then the setting id.
     var appSettingValues: [String: [String: AppSettingValue]]?
     var defaultChatModels: [String: String]?

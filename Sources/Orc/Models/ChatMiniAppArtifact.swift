@@ -25,6 +25,8 @@ struct ChatMiniAppArtifact: Decodable {
     let shortcuts: [AppShortcut]?
     /// Settings the app lists in Orc's Settings; omitted on updates keeps the current ones.
     let settings: [AppSettingSpec]?
+    /// The app's tests; omitted on updates keeps the current ones.
+    let tests: [AppTestSpec]?
 
     static let marker = "```orc-miniapp"
 

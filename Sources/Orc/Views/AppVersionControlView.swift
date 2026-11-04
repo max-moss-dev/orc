@@ -375,6 +375,7 @@ struct AppVersionControlView: View {
 struct AppVersionBanner: View {
     let app: MiniAppDefinition
     @ObservedObject private var control = AppVersionControl.shared
+    @ObservedObject private var tests = AppTestCenter.shared
     @Binding var showDetails: Bool
     /// The selected tab's colour, so the tab, this bar and the app read as one surface.
     var fill: Color = Color(nsColor: .windowBackgroundColor)
@@ -387,6 +388,11 @@ struct AppVersionBanner: View {
                    action: state.hasChanges ? "Review" : "Update", disabled: false) {
                 if state.hasChanges { showDetails = true } else { Task { await control.pull(app) } }
             }
+        } else if state.hasChanges, tests.isBusy(app.id) {
+            // The chat's change is not done until its tests pass; offer to save it only then.
+            banner(icon: "checkmark.seal", tint: .secondary,
+                   text: tests.running.contains(app.id) ? "Testing the change…" : "Fixing failed tests…",
+                   action: "Details", disabled: false) { showDetails = true }
         } else if state.hasChanges {
             banner(icon: "square.and.pencil", tint: .orange,
                    text: "\(state.changes.count) changed file\(state.changes.count == 1 ? "" : "s") not saved as a version",

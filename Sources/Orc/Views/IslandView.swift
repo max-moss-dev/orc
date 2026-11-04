@@ -46,10 +46,7 @@ struct IslandView: View {
             Group {
                 if phase == .compact, let shown = service.compactActivity { trailingEar(shown.content) }
                 else if phase == .open {
-                    HStack(spacing: 10) {
-                        pageDots
-                        coveredMenu
-                    }
+                    pageDots
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -125,41 +122,6 @@ struct IslandView: View {
                 }
             }
             .help("Swipe sideways with two fingers to switch apps")
-        }
-    }
-
-    /// Other apps' menu bar items hidden under the ears; picking one uncovers it for a few seconds (and clicks it when
-    /// Orc has Accessibility access).
-    @ViewBuilder private var coveredMenu: some View {
-        if !service.coveredItems.isEmpty {
-            Menu {
-                Section("Under the island") {
-                    ForEach(service.coveredItems) { item in
-                        Button { service.reveal(item, store: store) } label: {
-                            if let icon = item.icon { Label { Text(item.name) } icon: { Image(nsImage: icon) } } else { Text(item.name) }
-                        }
-                    }
-                }
-                if !AXIsProcessTrusted() {
-                    Divider()
-                    Text("The island steps aside for 6 seconds so you can click the item")
-                    Button("Allow Accessibility to name and click items…") {
-                        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
-                    }
-                }
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "menubar.rectangle").font(.system(size: 11, weight: .semibold))
-                    Text("\(service.coveredItems.count)").font(.system(size: 10, weight: .semibold).monospacedDigit())
-                }
-                .foregroundStyle(.white.opacity(0.75))
-                .padding(.horizontal, 7).frame(height: 20)
-                .background(Capsule().fill(Color.white.opacity(0.1)))
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Menu bar items covered by the island")
         }
     }
 

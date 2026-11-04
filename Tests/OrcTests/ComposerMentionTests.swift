@@ -62,7 +62,7 @@ import Testing
 
     @Test func settingsListsTheTopicsAnAgentReads() {
         let ids = AgentInstructions.topics(settings: AppSettings.defaults).map(\.id)
-        #expect(Array(ids.prefix(4)) == ["builder", "island", "shortcuts", "appSettings"])
+        #expect(Array(ids.prefix(5)) == ["builder", "island", "shortcuts", "appSettings", "tests"])
         #expect(ids.contains("guide"))
     }
 }

@@ -404,6 +404,83 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// Messages Orc sends to the chat on its own (tool results, test failures, command output), as opposed to the user's.
+    static let automaticPrefixes = [AppTestReport.followUpPrefix, ChatToolCall.followUpPrefix, "I approved and ran: "]
+
+    /// Fix rounds already spent on the current user request: follow-ups with test results since the user last wrote.
+    private func testRounds(in chatID: UUID) -> Int {
+        guard let conversation = conversations.first(where: { $0.id == chatID }) else { return 0 }
+        return conversation.messages.reversed()
+            .prefix { !($0.isUser && !Self.automaticPrefixes.contains(where: $0.text.hasPrefix)) }
+            .filter { $0.isUser && $0.text.hasPrefix(AppTestReport.followUpPrefix) }.count
+    }
+
+    /// What the user last asked for in this conversation, without attachments.
+    private func lastUserRequest(in chatID: UUID) -> String? {
+        conversations.first(where: { $0.id == chatID })?.messages.last { $0.isUser && !Self.automaticPrefixes.contains(where: $0.text.hasPrefix) }
+            .map { $0.text.components(separatedBy: "\n\nAttached file:").first ?? $0.text }
+    }
+
+    /// A change the chat made whose tests are not settled yet, by conversation: the app and the notice to post once they are.
+    private struct PendingChange { let appID: UUID; let title: String; let body: String; var lastFailures: String? }
+    private var pendingChanges: [UUID: PendingChange] = [:]
+
+    /// Ends a change: posts its notice (with the test outcome) and lets the app's tab show its banners again.
+    private func settleChange(_ chatID: UUID, failing: String? = nil) {
+        guard let change = pendingChanges.removeValue(forKey: chatID) else { return }
+        AppTestCenter.shared.setFixing(change.appID, false)
+        let app = AppStore.shared.miniApp(with: change.appID)
+        AppNotices.shared.post(title: change.title + (failing == nil ? "" : ", tests failing"),
+                               body: failing ?? change.body, appID: change.appID, appName: app?.name)
+    }
+
+    /// After the chat changed an app: runs its tests, shows the outcome under the reply and, when something failed, sends
+    /// the failures back so the chat fixes them first. The "updated" notice waits until the tests pass or Orc gives up.
+    private func checkChange(_ app: MiniAppDefinition, title: String, body: String, after changedAt: Date, messageID: UUID, chatID: UUID) {
+        let previous = pendingChanges[chatID]
+        pendingChanges[chatID] = PendingChange(appID: app.id, title: title, body: body, lastFailures: previous?.appID == app.id ? previous?.lastFailures : nil)
+        guard AppStore.shared.settings.appTestsEnabled ?? true else { settleChange(chatID); return }
+        AppTestCenter.shared.setFixing(app.id, true)
+        let marker = "\n\nRunning tests…"
+        func update(_ change: (inout LocalChatMessage) -> Void) {
+            guard let i = conversations.firstIndex(where: { $0.id == chatID }),
+                  let j = conversations[i].messages.firstIndex(where: { $0.id == messageID }) else { return }
+            change(&conversations[i].messages[j])
+            save()
+        }
+        update { $0.text += marker }
+        let appID = app.id
+        Task { @MainActor in
+            // Let the install reload the app before the page is looked at.
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let app = AppStore.shared.miniApp(with: appID), let report = await AppTestRunner.run(app, since: changedAt) else {
+                update { $0.text = $0.text.replacingOccurrences(of: marker, with: "") }
+                self.settleChange(chatID)
+                return
+            }
+            let maxRounds = AppStore.shared.settings.appTestFixRounds ?? AppTestReport.maxFixRounds
+            let rounds = self.testRounds(in: chatID)
+            let signature = report.failureSignature
+            // The same failures twice in a row: the chat is stuck (often on a test the request made outdated); ask the user.
+            let repeated = !report.failed.isEmpty && self.pendingChanges[chatID]?.lastFailures == signature
+            self.pendingChanges[chatID]?.lastFailures = signature
+            let retry = !report.failed.isEmpty && rounds < maxRounds && !repeated
+            var summary = report.summary
+            if !report.failed.isEmpty {
+                if retry { summary += "\nSending the failures back to fix (round \(rounds + 1) of \(maxRounds))." }
+                else if repeated { summary += "\nThe same tests failed again after a fix, so Orc stopped. If a test checks something you asked to change, say \"update the test\"; otherwise say how to go on." }
+                else { summary += "\nStill failing after \(maxRounds) fix rounds, so Orc stopped. Say how to go on." }
+            }
+            update { $0.text = $0.text.replacingOccurrences(of: marker, with: "") + "\n\n" + summary }
+            guard retry else {
+                self.settleChange(chatID, failing: report.failed.isEmpty ? nil : report.headline)
+                return
+            }
+            let images = report.screenshots.map { URL(fileURLWithPath: $0) }
+            self.submit(report.followUp(round: rounds + 1, of: maxRounds, request: self.lastUserRequest(in: chatID)), files: images, chatID: chatID)
+        }
+    }
+
     func denyShell(_ messageID: UUID) {
         guard let i = conversations.firstIndex(where: { $0.messages.contains { $0.id == messageID } }),
               let j = conversations[i].messages.firstIndex(where: { $0.id == messageID }),
@@ -515,9 +592,10 @@ final class ChatStore: ObservableObject {
                         self.conversations[i].messages[j].createdAppID = app.id
                         let updated = scopedApp != nil || result.artifact.targetAppID != nil
                         let summary = result.visibleText.split(separator: "\n").first.map(String.init) ?? ""
-                        AppNotices.shared.post(title: "\(app.name) \(updated ? "updated" : "created")",
-                                               body: summary.isEmpty ? (updated ? "The chat changed the app." : "Open it from the launcher.") : summary,
-                                               appID: app.id, appName: app.name)
+                        // The notice waits for the tests: a change is done when they pass (or Orc gives up on fixing it).
+                        self.checkChange(app, title: "\(app.name) \(updated ? "updated" : "created")",
+                                         body: summary.isEmpty ? (updated ? "The chat changed the app." : "Open it from the launcher.") : summary,
+                                         after: Date(), messageID: reply.id, chatID: chatID)
                     } else {
                         self.conversations[i].messages[j].text = text.isEmpty ? "No response was returned. Please try again." : text
                     }
@@ -561,6 +639,13 @@ final class ChatStore: ObservableObject {
                         self.save()
                     }
                 }
+                if self.conversations[i].messages[j].createdAppID == nil, tool == nil, shell == nil {
+                    // The chat answered a test report without a new version: the change ends with its tests failing.
+                    let lastPrompt = self.conversations[i].messages[..<j].last { $0.isUser }?.text ?? ""
+                    if lastPrompt.hasPrefix(AppTestReport.followUpPrefix) {
+                        self.settleChange(chatID, failing: AppTestCenter.shared.reports[self.pendingChanges[chatID]?.appID ?? UUID()]?.headline ?? "tests failing")
+                    }
+                }
                 self.noteOutcome(chatID, failed: installFailed)
                 self.finish(chatID)
             case .failed(let message):
@@ -568,6 +653,9 @@ final class ChatStore: ObservableObject {
                 self.conversations[i].messages[j].buildFiles = nil
                 self.conversations[i].messages[j].buildSize = nil
                 self.error = message
+                if self.pendingChanges[chatID] != nil, AppTestCenter.shared.fixing.contains(self.pendingChanges[chatID]!.appID) {
+                    self.settleChange(chatID, failing: "the fix stopped before it finished")
+                }
                 if self.conversations[i].messages[j].text.isEmpty {
                     self.conversations[i].messages.remove(at: j)
                 }
