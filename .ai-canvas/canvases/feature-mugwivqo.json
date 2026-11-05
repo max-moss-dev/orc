@@ -5,10 +5,10 @@
   "icon": "rocket",
   "order": 10,
   "createdAt": "2026-09-25T11:52:47.684Z",
-  "updatedAt": "2026-10-27T13:00:00.000Z",
+  "updatedAt": "2026-11-05T12:00:00.000Z",
   "data": {
     "summary": "",
-    "context": "Оркестратор (LLM-класифікатор намірів answer/task/orcDevelopment/nativeMiniApp/musicAdd/musicPlay) видалено. Sources/Orc/Services/Orchestrator.swift видалений. submitUserInput тепер завжди йде напряму в ChatReplySession (claude/codex/gemini CLI) як звичайний чат, без прихованого створення тасків. Explicit шляхи створення тасків (@ mention -> createDirectTask, mini app submitTask action) лишились без змін. Deterministic /music команди (handleMiniAppCommand) підключені напряму в submitUserInput замість LLM-роутингу. Прибрані orchestratorWorker/Model/Provider з AppSettings і SettingsView, команда /manager видалена. swift build проходить чисто. Кастомні апки тепер можуть мати власний backend-процес (manifest.backend, MiniAppBackendService), який чат-білдер генерує через files{} + backend в orc-miniapp артефакті; запуск лише після апруву користувача. Клік по іконці в доці після закриття вікна хрестиком знову показує головне вікно (applicationShouldHandleReopen). Білд тільки через script/build_and_run.sh (SDK 26.5). Delivery (план, ще не реалізовано): мініапки (web-бандли) доставляються на пристрої в 7 фаз tdeliv0–tdeliv6: протокол і targets, LAN-сервер + QR + панель Devices, PWA, Orc Player iOS, Android/Android TV, Apple TV, експорт через Capacitor. Ризики і питання — в секціях risks / open-questions. Пріоритет: спершу телефон (iPhone, потім Android); телевізори, PWA і експорт пізніше. Вся робота над Delivery в окремій вітці feature/device-delivery. Delivery 1 зроблено: targets у маніфесті, спек docs/delivery.md. Delivery 2 зроблено: LAN-сервер, парування, панель Devices, browser target. Для телефону треба дозволити Orc у фаєрволі macOS. Відео на телефон: Варта вже має backend з ffmpeg (MJPEG + PCM). План tdelivrtc: 1) виправити проксі (стрімінг, Origin, Referer), 2) WebRTC у backend через ffmpeg RTP + werift, 3) екран, 4) тест. Зони апок: маніфест `surfaces` (zone main/island, entry, devices) поряд з `targets` (девайси, + windows). Перша зона — Mac island над нотчем (IslandService/IslandController/IslandView), JS orc.island.update/end/resize/on, orc.surfaces. Спек docs/surfaces.md.",
+    "context": "Оркестратор (LLM-класифікатор намірів answer/task/orcDevelopment/nativeMiniApp/musicAdd/musicPlay) видалено. Sources/Orc/Services/Orchestrator.swift видалений. submitUserInput тепер завжди йде напряму в ChatReplySession (claude/codex/gemini CLI) як звичайний чат, без прихованого створення тасків. Explicit шляхи створення тасків (@ mention -> createDirectTask, mini app submitTask action) лишились без змін. Deterministic /music команди (handleMiniAppCommand) підключені напряму в submitUserInput замість LLM-роутингу. Прибрані orchestratorWorker/Model/Provider з AppSettings і SettingsView, команда /manager видалена. swift build проходить чисто. Кастомні апки тепер можуть мати власний backend-процес (manifest.backend, MiniAppBackendService), який чат-білдер генерує через files{} + backend в orc-miniapp артефакті; запуск лише після апруву користувача. Клік по іконці в доці після закриття вікна хрестиком знову показує головне вікно (applicationShouldHandleReopen). Білд тільки через script/build_and_run.sh (SDK 26.5). Delivery (план, ще не реалізовано): мініапки (web-бандли) доставляються на пристрої в 7 фаз tdeliv0–tdeliv6: протокол і targets, LAN-сервер + QR + панель Devices, PWA, Orc Player iOS, Android/Android TV, Apple TV, експорт через Capacitor. Ризики і питання — в секціях risks / open-questions. Пріоритет: спершу телефон (iPhone, потім Android); телевізори, PWA і експорт пізніше. Вся робота над Delivery в окремій вітці feature/device-delivery. Delivery 1 зроблено: targets у маніфесті, спек docs/delivery.md. Delivery 2 зроблено: LAN-сервер, парування, панель Devices, browser target. Для телефону треба дозволити Orc у фаєрволі macOS. Відео на телефон: Варта вже має backend з ffmpeg (MJPEG + PCM). План tdelivrtc: 1) виправити проксі (стрімінг, Origin, Referer), 2) WebRTC у backend через ffmpeg RTP + werift, 3) екран, 4) тест. Зони апок: маніфест `surfaces` (zone main/island, entry, devices) поряд з `targets` (девайси, + windows). Перша зона — Mac island над нотчем (IslandService/IslandController/IslandView), JS orc.island.update/end/resize/on, orc.surfaces. Спек docs/surfaces.md. Плани на телефон і годинник (2026-11-05): tdeliv3 розширено до iPhone + Watch, кроки 1–5 там: Player, island на iPhone (Live Activity), Watch як девайс (нативний, без HTML), агент знає \"всі зони і девайси\", тест Pomodoro. Нативні зони малюють дані `IslandContent`; таймери синхронізуються через `endsAt`.",
     "tasks": [
       {
         "id": "tmugwivqo9k",
@@ -62,9 +62,35 @@
       },
       {
         "id": "tdeliv3",
-        "title": "Delivery 3: Orc Player для iPhone",
+        "title": "Delivery 3: Orc Player для iPhone і Watch",
         "done": false,
-        "note": "Одна нативна iOS-апка-оболонка замість окремої збірки під кожну мініапку.\n\n**Кроки**\n- SwiftUI-апка з WKWebView, пошук Mac через Bonjour, парування за QR.\n- Список мініапок з Mac, deploy і hot reload за протоколом з фази 0.\n- Нативний bridge: хаптика, камера, нотифікації, share sheet; ті ж виклики, що мають мініапки на Mac.\n- Кеш останньої версії бандла для роботи без Mac (без backend).\n- Запуск у iOS Simulator з Orc (`simctl`) для швидкої перевірки.\n\n**Готово, коли** Player на реальному iPhone знаходить Mac, показує мініапки й оновлює їх наживо."
+        "note": "Одна нативна iOS-апка-оболонка замість окремої збірки під кожну мініапку.\n\n**Кроки**\n- SwiftUI-апка з WKWebView, пошук Mac через Bonjour, парування за QR.\n- Список мініапок з Mac, deploy і hot reload за протоколом з фази 0.\n- Нативний bridge: хаптика, камера, нотифікації, share sheet; ті ж виклики, що мають мініапки на Mac.\n- Кеш останньої версії бандла для роботи без Mac (без backend).\n- Запуск у iOS Simulator з Orc (`simctl`) для швидкої перевірки.\n\n**Готово, коли** Player на реальному iPhone знаходить Mac, показує мініапки й оновлює їх наживо.\n\n**Extended 2026-11-05: one Pomodoro prompt for every zone and device**\n\nGoal: you tell the chat agent \"build me a Pomodoro app for all zones and devices\" and one bundle comes out that runs on Mac main, the Mac island, iPhone (screen + Dynamic Island) and Apple Watch. The agent already writes one bundle with `targets` + `surfaces`; what is missing is hosts for iPhone and Watch.\n\nKey point: the Dynamic Island (Live Activity) and the Watch cannot render HTML. They are native SwiftUI templates fed by the same `orc.island.update({...})` content (`IslandContent`). The agent still writes web code only.\n\n**Steps**\n1. **iPhone Player** (the steps above): SwiftUI + WKWebView, Bonjour + QR pairing, same bridge and permission table (the phone never controls the Mac). Runs the `main` zone with the `ios` entry if the app has one.\n2. **iPhone island zone**: `SurfaceZone.island` on `ios` goes planned -> supported. The Player maps `orc.island.update/end` to an ActivityKit Live Activity (compact + expanded from `IslandContent`), actions via App Intents back to the page. Add `endsAt` (absolute date) to `IslandContent` so iOS counts down by itself in the background; the Mac island uses it too.\n3. **Watch device**: `DeliveryTarget.watch`; `support(on:)`: `main` is native-only (no `entry` allowed), island maps to a complication / Smart Stack card. Watch app ships inside the Player bundle, WatchConnectivity relays content and actions to the phone page. Counts down from `endsAt` locally and schedules a haptic at the end. Tests in `Tests/OrcTests/SurfaceTests.swift`.\n4. **Agent knows \"all zones and devices\"**: `ChatReplySession` builder prompt + `AgentInstructions`: `targets: [mac, ios, watch]`, island surface for `[mac, ios]`, `phone.html` as the `ios` main entry, watch native-only. Install check rejects an `entry` on watch surfaces and checks the other entry files exist. Update `docs/surfaces.md` (support matrix, \"Adding a zone or a device\") and `AGENTS.local.md`.\n5. **Pomodoro end-to-end**: one chat prompt -> app. Check Mac tab, Mac island (screenshot), iPhone Simulator Live Activity, Watch Simulator. The user checks hover, buttons and real devices.\n\n**Done when** one prompt produces a Pomodoro that runs on all four, and a running timer keeps counting on iPhone and Watch with Orc's tab closed.",
+        "sections": [
+          {
+            "id": "decisions",
+            "title": "Decisions",
+            "type": "markdown",
+            "data": {
+              "source": "- One web bundle per app; native-only zones (Live Activity, Watch) render `IslandContent` data, never HTML.\n- Timers sync by `endsAt`, not by per-second updates, so devices count down locally.\n- Watch talks to the iPhone Player (WatchConnectivity), not straight to the Mac.\n- `schemaVersion` stays `1`; new manifest fields are inserted as text.\n- Phases go in order 1 -> 5; each later phase needs the Player."
+            }
+          },
+          {
+            "id": "open-questions",
+            "title": "Open questions",
+            "type": "markdown",
+            "data": {
+              "source": "- Apple developer signing for the Player and the Watch app is yours to set up (a free account works but needs re-signing every 7 days).\n- Live Activity updates while the phone page is suspended: local countdown via `endsAt` is enough for Pomodoro; push updates would need APNs, left out for now.\n- Watch complication vs Smart Stack card first: pick when phase 3 starts."
+            }
+          },
+          {
+            "id": "how-to-verify",
+            "title": "How to verify",
+            "type": "markdown",
+            "data": {
+              "source": "- `./script/build_and_run.sh`, then build the Player for the iPhone Simulator (and the paired Watch Simulator).\n- Pair via QR in Devices.\n- In Orc chat: \"build me a Pomodoro app for all zones and devices\".\n- Start a focus session on the Mac: tab, notch island, iPhone screen, Dynamic Island and Watch all show the same countdown.\n- Pause from the island, the iPhone and the Watch: all of them flip to Play.\n- Close the Orc tab and lock the phone: the Live Activity and the Watch keep counting and buzz at the end."
+            }
+          }
+        ]
       },
       {
         "id": "tdeliv4",
@@ -220,6 +246,11 @@
       {
         "label": "Chat: зони і девайси, Mac island",
         "url": "vscode://anthropic.claude-code/open?session=66a669e7-dd9f-4b65-a635-e4658f8b24f1",
+        "kind": "chat"
+      },
+      {
+        "label": "Chat: plan for iPhone + Watch (Pomodoro on all zones)",
+        "url": "vscode://anthropic.claude-code/open?session=47e2e5bc-d01c-47b5-8e8b-4b2b697f2122",
         "kind": "chat"
       }
     ],

@@ -19,6 +19,7 @@ struct ChatToolCall: Codable, Equatable {
     /// Stands for Orc itself: the target of built-in tools such as `orc_logs`.
     static let hostID = UUID(uuidString: "00000000-0000-0000-0000-00000000109F")!
     static let logsTool = "orc_logs"
+    static let screenshotTool = "orc_screenshot"
 
     private struct Payload: Decodable {
         var targetAppID: UUID?
@@ -38,6 +39,14 @@ struct ChatToolCall: Codable, Equatable {
             let visible = String(response[..<start.lowerBound]) + String(response[end.upperBound...])
             return (Self(appID: hostID, appName: "Orc", tool: logsTool, arguments: args), visible.trimmingCharacters(in: .whitespacesAndNewlines))
         }
+        if payload.tool == screenshotTool {
+            let args = payload.args?.jsonString ?? "{}"
+            guard args.count <= maxArgumentsLength else { return nil }
+            let visible = String(response[..<start.lowerBound]) + String(response[end.upperBound...])
+            let appID = payload.targetAppID ?? scopedApp?.id
+            guard let target = appID.flatMap(app) else { return nil }
+            return (Self(appID: target.id, appName: target.name, tool: screenshotTool, arguments: args), visible.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
         guard let target = (payload.targetAppID ?? scopedApp?.id).flatMap(app),
               target.runtimeWebManifest?.tools?.contains(where: { $0.name == payload.tool }) == true else { return nil }
         let args = payload.args?.jsonString ?? "{}"
@@ -52,9 +61,15 @@ struct ChatToolCall: Codable, Equatable {
 
     """
 
+    /// Always offered: lets the chat use an app and look at it, not only run code tests.
+    static let screenshotInstructions = """
+    Seeing an app: to look at an app the way the user does, call the built-in tool orc_screenshot: reply with one short sentence and one fenced orc-tool block containing JSON like {"tool": "orc_screenshot", "targetAppID": "<app id>", "args": {"script": "<optional JS body run in the live page first: click, type, open a panel; same helpers as dom tests; its return value comes back as text>", "selector": "<optional CSS selector to crop to>", "wait": 500}}. The host opens the app, runs the script, and sends you the screenshot as an image with the next message; look at it and judge layout, alignment, colours and states. Use it after a UI change, and whenever the user reports something visual (misaligned, cut off, wrong colour), before and after fixing. Several calls in a row are fine (one per reply): do the steps one at a time, e.g. open the panel, then hover a row, then shoot. Leave the app as you found it.
+
+    """
+
     /// What the chat is told about the apps that offer tools or skills, and how to call them.
     static func instructions(for apps: [MiniAppDefinition], scoped: Bool) -> String {
-        logsInstructions + toolInstructions(for: apps, scoped: scoped)
+        logsInstructions + screenshotInstructions + toolInstructions(for: apps, scoped: scoped)
     }
 
     private static func toolInstructions(for apps: [MiniAppDefinition], scoped: Bool) -> String {

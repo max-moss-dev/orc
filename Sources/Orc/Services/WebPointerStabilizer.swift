@@ -147,6 +147,10 @@ final class OrcWebView: WKWebView {
         if tracksMouse { super.mouseMoved(with: event) }
     }
 
+    /// A click on a page that is not focused yet (the island, a window behind another) acts at once instead of only
+    /// focusing the page first.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func cursorUpdate(with event: NSEvent) {
         if tracksMouse { super.cursorUpdate(with: event) }
     }
@@ -157,16 +161,66 @@ final class OrcWebView: WKWebView {
     // The browser's own context menu (Back, Inspect Element) is dropped. The page still gets its `contextmenu`
     // event, so an app can offer its own right-click actions (calling `preventDefault` hides this menu entirely).
     // When the app has none, the menu is just Reload; Inspect Element is in Orc's options menu.
-    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
-        menu.removeAllItems()
-        guard reloadAction != nil else { return }
-        let item = NSMenuItem(title: "Reload", action: #selector(reloadFromMenu(_:)), keyEquivalent: "")
-        item.target = self
-        item.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
-        menu.addItem(item)
+    /// Set for the main page: which app this is, so menu choices can act on it.
+    var menuAppID: UUID?
+    /// The right-click menu items the user pinned (`AppAction` raw values, plus "reload" and "tests"), in UserDefaults.
+    static let menuDefaultsKey = "OrcPageMenuItems"
+    static let menuDefault = ["reload"]
+
+    static func pinnedMenuItems() -> [String] {
+        guard let raw = UserDefaults.standard.string(forKey: menuDefaultsKey) else { return menuDefault }
+        return raw.split(separator: ",").map(String.init)
     }
 
-    @objc private func reloadFromMenu(_ sender: Any?) { reloadAction?() }
+    private static let menuChoices: [(id: String, title: String, icon: String)] =
+        [("reload", "Reload", "arrow.clockwise"), ("tests", "Run Tests", "checkmark.seal")]
+        + AppAction.allCases.map { ($0.rawValue, $0.menuTitle, $0.icon) }
+
+    // The browser's own context menu (Back, Inspect Element) is dropped. The page still gets its `contextmenu`
+    // event, so an app can offer its own right-click actions (calling `preventDefault` hides this menu entirely).
+    // When the app has none, the menu shows what the user pinned (Reload by default) and "Customize Menu" to pick more.
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        menu.removeAllItems()
+        guard menuAppID != nil else { return }
+        let pinned = Self.pinnedMenuItems()
+        for choice in Self.menuChoices where pinned.contains(choice.id) {
+            menu.addItem(menuItem(choice, action: #selector(runMenuChoice(_:))))
+        }
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let customize = NSMenuItem(title: "Customize Menu", action: nil, keyEquivalent: "")
+        customize.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
+        let submenu = NSMenu()
+        for choice in Self.menuChoices {
+            let item = menuItem(choice, action: #selector(toggleMenuChoice(_:)))
+            item.state = pinned.contains(choice.id) ? .on : .off
+            submenu.addItem(item)
+        }
+        customize.submenu = submenu
+        menu.addItem(customize)
+    }
+
+    private func menuItem(_ choice: (id: String, title: String, icon: String), action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: choice.title, action: action, keyEquivalent: "")
+        item.target = self
+        item.representedObject = choice.id
+        item.image = choice.icon == AppAction.gitHubIcon ? nil : NSImage(systemSymbolName: choice.icon, accessibilityDescription: nil)
+        return item
+    }
+
+    @objc private func runMenuChoice(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let appID = menuAppID else { return }
+        if id == "reload" { reloadAction?(); return }
+        NotificationCenter.default.post(name: .orcPageMenuAction, object: nil, userInfo: ["appID": appID, "action": id])
+    }
+
+    @objc private func toggleMenuChoice(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        var pinned = Self.pinnedMenuItems()
+        if let index = pinned.firstIndex(of: id) { pinned.remove(at: index) } else { pinned.append(id) }
+        let order = Self.menuChoices.map(\.id)
+        pinned.sort { (order.firstIndex(of: $0) ?? 0) < (order.firstIndex(of: $1) ?? 0) }
+        UserDefaults.standard.set(pinned.joined(separator: ","), forKey: Self.menuDefaultsKey)
+    }
 
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
@@ -196,4 +250,9 @@ final class OrcWebView: WKWebView {
               ) else { return }
         window.postEvent(event, atStart: false)
     }
+}
+
+extension Notification.Name {
+    /// The page's right-click menu chose an app action: userInfo has `appID` (UUID) and `action` (AppAction raw value or "tests").
+    static let orcPageMenuAction = Notification.Name("orcPageMenuAction")
 }

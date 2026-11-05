@@ -1413,6 +1413,13 @@ private struct TestFollowUpCard: View {
         return first.replacingOccurrences(of: AppTestReport.followUpPrefix, with: "Tests for ")
     }
 
+    /// Only the results: what the user wants to see. The instructions Orc gave the chat stay out of sight.
+    private var results: String {
+        guard let start = text.range(of: "All results:\n") else { return "" }
+        let rest = text[start.upperBound...]
+        return String(rest.range(of: "\n\n").map { rest[..<$0.lowerBound] } ?? rest)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button { open.toggle() } label: {
@@ -1426,8 +1433,8 @@ private struct TestFollowUpCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            if open {
-                Text(text).font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+            if open, !results.isEmpty {
+                Text(results).font(.system(size: 12.5)).foregroundStyle(.secondary).textSelection(.enabled)
                     .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
             }

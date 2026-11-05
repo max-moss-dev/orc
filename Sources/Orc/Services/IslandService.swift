@@ -15,6 +15,29 @@ enum SurfacePages {
         entries.append(Entry(webView: webView, appID: appID, zone: zone))
     }
 
+    /// The app's loaded pages besides the main one, by zone (the island page, for one).
+    static func pages(appID: UUID) -> [(zone: SurfaceZone, webView: WKWebView)] {
+        entries.compactMap { entry in
+            guard entry.appID == appID, entry.zone != .main, let webView = entry.webView else { return nil }
+            return (entry.zone, webView)
+        }
+    }
+
+    /// The app's backend restarted on `port`: its pages served by the backend from another port load the same page from
+    /// the new one, so they reach the running backend again.
+    static func backendMoved(appID: UUID, port: Int) {
+        for entry in entries where entry.appID == appID {
+            guard let webView = entry.webView, let url = webView.url, url.scheme == "http", url.host == "127.0.0.1",
+                  let old = url.port, old != port,
+                  var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { continue }
+            components.port = port
+            guard let moved = components.url else { continue }
+            AppLog.info("Backend moved from port \(old) to \(port); reloading the \(entry.zone.rawValue) page", source: "web",
+                        app: AppStore.shared.miniApp(with: appID)?.logKey)
+            webView.load(URLRequest(url: moved))
+        }
+    }
+
     /// When the app's last page closes (its tab was closed and it has no island page), its island status goes too:
     /// nothing is left to keep it current.
     static func unregister(_ webView: WKWebView) {
@@ -22,6 +45,16 @@ enum SurfacePages {
         entries.removeAll { $0.webView == nil || $0.webView === webView }
         if let appID, !entries.contains(where: { $0.appID == appID }) { IslandService.shared.end(appID: appID) }
     }
+
+    /// Island pages are glanceable status, not documents: text in them is not selectable (inputs and editable text still are).
+    static let noSelectScript = """
+    (function () {
+      var css = '* { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; } input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: text; user-select: text; }';
+      function add() { if (document.getElementById('orc-no-select')) return; var s = document.createElement('style'); s.id = 'orc-no-select'; s.textContent = css; (document.head || document.documentElement).appendChild(s); }
+      add();
+      document.addEventListener('DOMContentLoaded', add);
+    })();
+    """
 
     /// WebKit slows a hidden page's timers to about one tick in two seconds, whatever the host allows. This script
     /// remembers the page's `setInterval` callbacks so the host can run the due ones while the page is hidden
@@ -388,6 +421,18 @@ final class IslandService: ObservableObject {
 final class IslandPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// Becomes the key window as a click arrives, then handles that same click: no click is spent on focusing.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, !isKeyWindow { makeKey() }
+        super.sendEvent(event)
+    }
+}
+
+/// The island's content. The first click lands on the control under the pointer: the island opens on hover, so a click
+/// that only focused it would feel broken.
+final class IslandHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 @MainActor
@@ -443,7 +488,7 @@ final class IslandController {
         panel.acceptsMouseMovedEvents = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.contentView = NSHostingView(rootView: IslandView(store: store, service: service))
+        panel.contentView = IslandHostingView(rootView: IslandView(store: store, service: service))
         panel.orderFrontRegardless()
         self.panel = panel
 
@@ -534,6 +579,9 @@ final class IslandController {
         let inside = rect.contains(NSEvent.mouseLocation)
         let hasContent = service.displayedApp(in: store) != nil && !service.isRevealing
         panel.ignoresMouseEvents = !(inside && hasContent)
+        // Hovering, hover effects and the pointer only work in the key window, so the open island takes key status (the
+        // app in front stays in front). Moving away gives the keyboard back.
+        if inside && hasContent && service.isOpen { takeFocus() }
         if inside && hasContent && !service.isOpen {
             schedule(open: true, after: 0.08, store: store)
         } else if !inside && service.isOpen && !menuOpen {
@@ -542,10 +590,27 @@ final class IslandController {
             pendingToggle = nil
             withAnimation(IslandMotion.open) { service.setOpen(false, store: store) }
             panel.ignoresMouseEvents = true
+            returnFocus()
         } else {
             pendingToggle?.cancel()
             pendingToggle = nil
         }
+    }
+
+    /// The app that was in front when the island took the keyboard, to hand it back.
+    private var appBeforeFocus: NSRunningApplication?
+
+    private func takeFocus() {
+        guard let panel, !panel.isKeyWindow else { return }
+        if !NSApp.isActive { appBeforeFocus = NSWorkspace.shared.frontmostApplication }
+        panel.makeKey()
+    }
+
+    private func returnFocus() {
+        defer { appBeforeFocus = nil }
+        guard let panel, panel.isKeyWindow, !NSApp.isActive || appBeforeFocus != nil else { return }
+        if let app = appBeforeFocus, app.processIdentifier != ProcessInfo.processInfo.processIdentifier { app.activate(options: []) }
+        else { panel.resignKey() }
     }
 
     private func schedule(open: Bool, after delay: Double, store: AppStore) {
@@ -559,6 +624,7 @@ final class IslandController {
             guard rect.contains(NSEvent.mouseLocation) == open else { return }
             withAnimation(IslandMotion.open) { self.service.setOpen(open, store: store) }
             self.panel?.ignoresMouseEvents = !open
+            if open { self.takeFocus() }
         }
     }
 }

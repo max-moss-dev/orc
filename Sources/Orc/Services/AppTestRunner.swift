@@ -312,7 +312,38 @@ enum AppTestRunner {
         results.append(AppTestResult(id: "orc.page-errors", title: "No errors in the page", kind: "builtin",
                                      status: errors.isEmpty ? .pass : .fail, message: errors.isEmpty ? nil : errors.joined(separator: "\n")))
 
+        // Every page of the app must reach Orc through window.orc: a page that only works with a stand-in for the bridge
+        // passes its own tests and still fails for real (an island page loaded from an old backend port, for one).
+        let zonePages = SurfacePages.pages(appID: app.id)
+        let bridgeScript = "assert(window.orc && typeof window.orc.getCapabilities === 'function', 'window.orc is missing'); await window.orc.getCapabilities();"
+        var bridgeFailures: [String] = []
+        for (zone, page) in [(SurfaceZone.main, webView)] + zonePages.map({ ($0.zone, $0.webView) }) {
+            let verdict = await evaluate(bridgeScript, in: page)
+            if !verdict.ok { bridgeFailures.append("\(zone.rawValue) page: \(verdict.message ?? "no answer")") }
+        }
+        for surface in app.runtimeWebManifest?.surfaces ?? [] where surface.entry != nil && surface.zone != SurfaceZone.main.rawValue {
+            if !zonePages.contains(where: { $0.zone.rawValue == surface.zone }) {
+                bridgeFailures.append("\(surface.zone) page is not loaded (is the zone switched on in Settings?)")
+            }
+        }
+        results.append(AppTestResult(id: "orc.bridge", title: "Every page reaches Orc", kind: "builtin",
+                                     status: bridgeFailures.isEmpty ? .pass : .fail,
+                                     message: bridgeFailures.isEmpty ? "\(1 + zonePages.count) page\(zonePages.isEmpty ? "" : "s")" : bridgeFailures.joined(separator: "\n")))
+
         for test in tests {
+            // A test of another zone runs in that zone's page.
+            let target: WKWebView
+            if let zone = test.zone, zone != SurfaceZone.main.rawValue {
+                guard let page = zonePages.first(where: { $0.zone.rawValue == zone })?.webView else {
+                    results.append(AppTestResult(id: test.id, title: test.title, kind: test.kind.rawValue, status: .fail,
+                                                 message: "The \(zone) page is not loaded", expect: test.expect))
+                    continue
+                }
+                target = page
+            } else {
+                target = webView
+            }
+            let webView = target
             switch test.kind {
             case .dom:
                 let verdict = await evaluate(test.script ?? "return true", in: webView)
@@ -340,6 +371,47 @@ enum AppTestRunner {
             }
         }
         return results
+    }
+
+    /// Chat tool `orc_screenshot`: opens the app, optionally runs a script in its live page (click, type, open a panel; the
+    /// script's return value comes back as text), waits, and takes a screenshot of the page or of `selector`.
+    static func inspect(_ app: MiniAppDefinition, script: String?, selector: String?, waitMs: Int) async -> (ok: Bool, text: String, screenshot: URL?) {
+        guard let webView = await livePage(for: app) else {
+            return (false, "The app's page did not open and finish loading within 25 seconds.", nil)
+        }
+        var text = ""
+        if let script, !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let body = """
+            \(prelude)
+            const run = async () => {
+            \(script)
+            };
+            const limit = new Promise((_, reject) => setTimeout(() => reject(new Error('Timed out after 10 s')), 10000));
+            try { const r = await Promise.race([run(), limit]); return JSON.stringify({ ok: true, value: r === undefined ? null : r }); }
+            catch (e) { return JSON.stringify({ ok: false, message: String(e && e.message || e) }); }
+            """
+            do {
+                let raw = try await webView.callAsyncJavaScript(body, arguments: [:], in: nil, contentWorld: .page) as? String ?? ""
+                let object = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any]
+                if object?["ok"] as? Bool == true {
+                    if let value = object?["value"], !(value is NSNull) {
+                        let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+                        text = "Script returned: " + (data.map { String(decoding: $0, as: UTF8.self) } ?? "\(value)") + "\n"
+                    } else { text = "Script ran.\n" }
+                } else { text = "Script failed: \(object?["message"] as? String ?? "unknown error")\n" }
+            } catch {
+                let info = (error as NSError).userInfo
+                text = "Script failed: \(info["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription)\n"
+            }
+        }
+        try? await Task.sleep(nanoseconds: UInt64(max(0, min(waitMs, 5000))) * 1_000_000 + 300_000_000)
+        let folder = URL(fileURLWithPath: app.runtimeFolderPath ?? NSTemporaryDirectory()).lastPathComponent
+        let output = AppStore.shared.testResultsRootURL.appendingPathComponent(folder, isDirectory: true).appendingPathComponent("chat", isDirectory: true)
+        try? FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let shot = await screenshot(webView, selector: selector, to: output.appendingPathComponent("shot-\(Int(Date().timeIntervalSince1970)).png"))
+        if shot == nil { text += "No screenshot" + (selector != nil ? " (is the selector right and the element on screen?)" : "") + ".\n" }
+        else { text += "Screenshot attached.\n" }
+        return (shot != nil || !text.contains("failed"), text, shot)
     }
 
     /// A PNG of the page, or of one element of it.

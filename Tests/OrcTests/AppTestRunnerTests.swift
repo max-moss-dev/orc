@@ -74,7 +74,7 @@ import Testing
             AppTestResult(id: "header", title: "Header", kind: "visual", status: .review, screenshot: "/tmp/r/header.png", expect: "A dark header"),
         ])
         #expect(report.headline == "1 passed, 1 failed, 1 to look at")
-        #expect(report.summary.contains("Failed: Caret is white: caret is rgb(0, 0, 0)"))
+        #expect(report.summary.contains("✗ Caret is white: caret is rgb(0, 0, 0)"))
         let text = report.followUp(round: 2)
         #expect(text.hasPrefix(AppTestReport.followUpPrefix + "Notes"))
         #expect(text.contains("round 2 of 3"))

@@ -82,6 +82,12 @@ private struct RuntimeWebView: NSViewRepresentable {
             source: SurfacePages.timerScript, injectionTime: .atDocumentStart, forMainFrameOnly: true
         ))
 
+        if surface != .main {
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: SurfacePages.noSelectScript, injectionTime: .atDocumentStart, forMainFrameOnly: true
+            ))
+        }
+
         let pointerHandler = WebPointerMessageHandler()
         configuration.userContentController.add(pointerHandler, name: WebPointerStabilizer.handlerName)
         configuration.userContentController.addUserScript(WKUserScript(
@@ -112,6 +118,7 @@ private struct RuntimeWebView: NSViewRepresentable {
         if surface == .main {
             AppToolRunner.register(webView, for: miniApp.id)
             let app = miniApp, store = store
+            webView.menuAppID = miniApp.id
             webView.reloadAction = { Task { @MainActor in store.reloadPage(of: app) } }
         }
         SurfacePages.register(webView, appID: miniApp.id, zone: surface)
@@ -174,15 +181,37 @@ private struct RuntimeWebView: NSViewRepresentable {
         webView.loadHTMLString(Self.statusPage("Starting \(miniApp.name)…"), baseURL: nil)
         let app = miniApp
         let dataDirectory = store.backendDataDirectory(for: app)
-        Task { @MainActor in
-            do {
-                let port = try await MiniAppBackendService.shared.ensureRunning(app, dataDirectory: dataDirectory)
-                let path = surface == .main ? "" : (app.runtimeWebManifest?.entry(for: surface) ?? "")
-                webView.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/" + path)!))
-            } catch {
-                webView.loadHTMLString(Self.statusPage(error.localizedDescription), baseURL: nil)
+        // The backend can be slow to accept, or die between start and load: retry the load a few times (restarting a backend
+        // that does not answer) instead of leaving "Starting…" on screen.
+        func attempt(_ number: Int) {
+            Task { @MainActor in
+                do {
+                    if number >= 2, let id = app.runtimeID { MiniAppBackendService.shared.stop(runtimeID: id) }
+                    let port = try await MiniAppBackendService.shared.ensureRunning(app, dataDirectory: dataDirectory)
+                    let path = surface == .main ? "" : (app.runtimeWebManifest?.entry(for: surface) ?? "")
+                    (webView.navigationDelegate as? Coordinator)?.onLoadFailure = { error in
+                        if number < 3 {
+                            AppLog.warn("Load failed (try \(number) of 3), retrying: \(error.localizedDescription)", source: "web", app: app.logKey)
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: UInt64(number) * 700_000_000)
+                                attempt(number + 1)
+                            }
+                        } else {
+                            webView.loadHTMLString(Self.statusPage("\(app.name) did not load: \(error.localizedDescription)\nUse Reload in the right-click menu to try again."), baseURL: nil)
+                        }
+                    }
+                    webView.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/" + path)!))
+                } catch {
+                    if number < 3 {
+                        try? await Task.sleep(nanoseconds: UInt64(number) * 700_000_000)
+                        attempt(number + 1)
+                    } else {
+                        webView.loadHTMLString(Self.statusPage(error.localizedDescription), baseURL: nil)
+                    }
+                }
             }
         }
+        attempt(1)
     }
 
     private static func statusPage(_ message: String) -> String {
@@ -416,12 +445,20 @@ private struct RuntimeWebView: NSViewRepresentable {
                         webView.reload()
                 }
 
+                func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                        if webView.url?.host == "127.0.0.1" { onLoadFailure = nil }
+                }
+
                 func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
                         AppLog.error("Navigation failed: \(error.localizedDescription)", source: "web", app: miniApp.logKey)
                 }
 
+                /// Set while the page is served by a backend: called when its load fails, so the load can be retried.
+                var onLoadFailure: ((Error) -> Void)?
+
                 func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
                         AppLog.error("Load failed: \(error.localizedDescription)", source: "web", app: miniApp.logKey)
+                        if (error as NSError).code != NSURLErrorCancelled, webView.url?.isFileURL != true { onLoadFailure?(error) }
                 }
 
                 /// Native calls are allowed from the app's own files or from its own backend origin.
@@ -430,8 +467,9 @@ private struct RuntimeWebView: NSViewRepresentable {
                                 return url.resolvingSymlinksInPath().path.hasPrefix(URL(fileURLWithPath: folder).resolvingSymlinksInPath().path + "/")
                         }
                         let runtimeID = miniApp.runtimeID
-                        let port = MainActor.assumeIsolated { MiniAppBackendService.shared.port(for: runtimeID) }
-                        return url.scheme == "http" && url.host == "127.0.0.1" && port != nil && url.port == port
+                        // The backend's current port, or one it had earlier in this run (a page loaded before a restart).
+                        let own = MainActor.assumeIsolated { MiniAppBackendService.shared.isOwnPort(url.port, runtimeID: runtimeID) }
+                        return url.scheme == "http" && url.host == "127.0.0.1" && own
                 }
 
                 func userContentController(

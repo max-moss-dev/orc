@@ -372,6 +372,7 @@ final class ChatStore: ObservableObject {
         } ?? 0
         Task { @MainActor in
             var outcome: (ok: Bool, text: String)
+            var images: [URL] = []
             if chain > ChatToolCall.maxChain {
                 outcome = (false, "Too many tool calls in a row; stopped.")
             } else if call.appID == ChatToolCall.hostID {
@@ -384,6 +385,12 @@ final class ChatStore: ObservableObject {
                     },
                     appName: { key in AppStore.shared.allMiniApps.first { $0.logKey == key }?.name ?? key }
                 )
+            } else if call.tool == ChatToolCall.screenshotTool, let app = AppStore.shared.miniApp(with: call.appID) {
+                let args = (try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8))) as? [String: Any] ?? [:]
+                let result = await AppTestRunner.inspect(app, script: args["script"] as? String, selector: args["selector"] as? String,
+                                                         waitMs: (args["wait"] as? Int) ?? 300)
+                outcome = (result.ok, result.text)
+                images = result.screenshot.map { [$0] } ?? []
             } else if let app = AppStore.shared.miniApp(with: call.appID) {
                 let key = app.logKey
                 AppLog.info("Tool \(call.tool) called with \(call.arguments)", source: "tool", app: key)
@@ -400,7 +407,7 @@ final class ChatStore: ObservableObject {
             self.conversations[i].messages[j].toolCall?.result = outcome.text
             self.save()
             guard chain <= ChatToolCall.maxChain else { return }
-            self.submit("\(ChatToolCall.followUpPrefix)\(call.tool) in \(call.appName) \(outcome.ok ? "succeeded" : "failed"):\n\(outcome.text)", files: [], chatID: chatID)
+            self.submit("\(ChatToolCall.followUpPrefix)\(call.tool) in \(call.appName) \(outcome.ok ? "succeeded" : "failed"):\n\(outcome.text)", files: images, chatID: chatID)
         }
     }
 

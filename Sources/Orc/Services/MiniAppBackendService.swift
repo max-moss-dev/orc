@@ -50,6 +50,78 @@ final class MiniAppBackendService {
     private var logs: [String: [String]] = [:]
     private var lastExit: [String: String] = [:]
     private let approvalsKey = "OrcApprovedMiniAppBackends"
+    /// The port each app's backend had last, so a restart keeps it: pages of the app (the main page, its island page)
+    /// keep one origin, so their calls stay allowed and they share localStorage.
+    private let portsKey = "OrcMiniAppBackendPorts"
+    /// Every port Orc gave each app's backend in this run; a page still on an older one is the app's own page.
+    private var usedPorts: [String: Set<Int>] = [:]
+
+    /// True when `port` is, or was in this run, the port of this app's backend.
+    func isOwnPort(_ port: Int?, runtimeID: String?) -> Bool {
+        guard let port, let runtimeID else { return false }
+        return self.port(for: runtimeID) == port || usedPorts[runtimeID]?.contains(port) == true
+    }
+
+    /// Process ids of the backends this Orc started, so the next launch can stop the ones a hard quit left running.
+    private let pidsKey = "OrcMiniAppBackendPIDs"
+    private var reaped = false
+
+    /// Stops backends an earlier Orc started and left running (a crash or a forced quit kills Orc but not its children,
+    /// which then belong to launchd). Only processes that still match what Orc started are stopped.
+    private func reapOrphans() async {
+        guard !reaped else { return }
+        reaped = true
+        let saved = UserDefaults.standard.dictionary(forKey: pidsKey) as? [String: [String: Any]] ?? [:]
+        UserDefaults.standard.removeObject(forKey: pidsKey)
+        var stopped: [Int32] = []
+        for (runtimeID, info) in saved {
+            guard let pid = (info["pid"] as? NSNumber)?.int32Value, let started = (info["started"] as? NSNumber)?.doubleValue,
+                  let process = Self.processInfo(pid), process.parent == 1,
+                  abs(process.started - started) < 5 else { continue }
+            kill(pid, SIGTERM)
+            stopped.append(pid)
+            LogStore.shared.record(.info, source: "backend", app: runtimeID, "Stopped a backend left running by an earlier Orc (pid \(pid))")
+        }
+        guard !stopped.isEmpty else { return }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        for pid in stopped where Self.processInfo(pid) != nil { kill(pid, SIGKILL) }
+    }
+
+    private func rememberProcess(_ process: Process, runtimeID: String) {
+        var saved = UserDefaults.standard.dictionary(forKey: pidsKey) as? [String: [String: Any]] ?? [:]
+        let started = Self.processInfo(process.processIdentifier)?.started ?? Date().timeIntervalSince1970
+        saved[runtimeID] = ["pid": NSNumber(value: process.processIdentifier), "started": NSNumber(value: started)]
+        UserDefaults.standard.set(saved, forKey: pidsKey)
+    }
+
+    /// The parent and start time (seconds since 1970) of a running process.
+    private static func processInfo(_ pid: Int32) -> (parent: Int32, started: Double)? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else { return nil }
+        let start = info.kp_proc.p_un.__p_starttime
+        return (info.kp_eproc.e_ppid, Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
+    }
+
+    /// The app's last port when it is free (a backend that was just stopped can hold it for a moment), else a new one.
+    private func choosePort(for runtimeID: String) async throws -> Int {
+        let saved = (UserDefaults.standard.dictionary(forKey: portsKey) as? [String: Int])?[runtimeID]
+        if let saved {
+            for attempt in 0..<8 {
+                if Self.isFree(port: saved) { return saved }
+                if attempt < 7 { try await Task.sleep(nanoseconds: 250_000_000) }
+            }
+        }
+        return try Self.freePort()
+    }
+
+    private func remember(port: Int, for runtimeID: String) {
+        var ports = UserDefaults.standard.dictionary(forKey: portsKey) as? [String: Int] ?? [:]
+        ports[runtimeID] = port
+        UserDefaults.standard.set(ports, forKey: portsKey)
+        usedPorts[runtimeID, default: []].insert(port)
+    }
 
     // MARK: Lifecycle
 
@@ -122,7 +194,9 @@ final class MiniAppBackendService {
         try approveIfNeeded(app: app, runtimeID: runtimeID, folder: folder, backend: backend, executable: executable)
 
         try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
-        let port = try Self.freePort()
+        await reapOrphans()
+        let port = try await choosePort(for: runtimeID)
+        remember(port: port, for: runtimeID)
         let process = Process()
         // Deno can scope the app: files only in its own folder and data directory, no subprocesses or FFI.
         let denoFlags = ["run", "--allow-net", "--allow-env",
@@ -165,13 +239,18 @@ final class MiniAppBackendService {
             }
         }
         try process.run()
+        rememberProcess(process, runtimeID: runtimeID)
         instances[runtimeID] = Instance(process: process, port: port, token: token)
         LogStore.shared.record(.info, source: "backend", app: runtimeID, "Backend started on port \(port)")
 
         let deadline = Date().addingTimeInterval(20)
         while Date() < deadline {
             guard process.isRunning else { throw BackendError.exited(logTail(runtimeID)) }
-            if await Self.isListening(port: port) { return port }
+            if await Self.isListening(port: port) {
+                // Pages of the app still on an older port follow the backend to the new one.
+                SurfacePages.backendMoved(appID: app.id, port: port)
+                return port
+            }
             try await Task.sleep(nanoseconds: 250_000_000)
         }
         stop(runtimeID: runtimeID)
@@ -278,6 +357,25 @@ final class MiniAppBackendService {
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return UUID().uuidString + UUID().uuidString }
         return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// True when nothing listens on `port` on the loopback address (a bind succeeds).
+    private static func isFree(port: Int) -> Bool {
+        guard (1024...65535).contains(port) else { return false }
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        // Like the backend's own server (Node sets it too): old connections in TIME_WAIT do not block the port.
+        var reuse: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(UInt16(port).bigEndian)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        return withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, length) == 0 }
+        }
     }
 
     private static func freePort() throws -> Int {

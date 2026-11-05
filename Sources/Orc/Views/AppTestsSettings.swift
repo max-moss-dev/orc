@@ -11,6 +11,7 @@ enum BuiltInTestCatalog {
         ("orc.backend-syntax", "Backend code parses", "When the app has a backend: node --check, bun or a Python parse of its entry."),
         ("orc.page-loads", "Page loads", "The app's page opens, finishes loading and shows something."),
         ("orc.page-errors", "No errors in the page", "The page logged no errors since the change."),
+        ("orc.bridge", "Every page reaches Orc", "The main page and each zone page (the island page, for one) answer a real window.orc call, and every declared zone page is loaded."),
     ]
 }
 

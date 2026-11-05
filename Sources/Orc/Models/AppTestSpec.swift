@@ -20,8 +20,11 @@ struct AppTestSpec: Codable, Equatable, Identifiable {
     var selector: String?
     /// What a visual test's screenshot must show, in words.
     var expect: String?
+    /// The page the test runs in: "main" (default) or another zone the app declares, such as "island".
+    var zone: String?
 
-    init(id: String, title: String, kind: Kind = .dom, script: String? = nil, setup: String? = nil, selector: String? = nil, expect: String? = nil) {
+    init(id: String, title: String, kind: Kind = .dom, script: String? = nil, setup: String? = nil, selector: String? = nil, expect: String? = nil, zone: String? = nil) {
+        self.zone = zone
         self.id = id
         self.title = title
         self.kind = kind
@@ -31,7 +34,7 @@ struct AppTestSpec: Codable, Equatable, Identifiable {
         self.expect = expect
     }
 
-    enum CodingKeys: String, CodingKey { case id, title, kind, script, setup, selector, expect }
+    enum CodingKeys: String, CodingKey { case id, title, kind, script, setup, selector, expect, zone }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -42,6 +45,7 @@ struct AppTestSpec: Codable, Equatable, Identifiable {
         setup = try container.decodeIfPresent(String.self, forKey: .setup)
         selector = try container.decodeIfPresent(String.self, forKey: .selector)
         expect = try container.decodeIfPresent(String.self, forKey: .expect)
+        zone = try container.decodeIfPresent(String.self, forKey: .zone)
     }
 
     static let maxCount = 80
@@ -117,13 +121,24 @@ struct AppTestReport: Codable, Equatable {
         return parts.joined(separator: ", ")
     }
 
+    /// One line per result, failed first: "✗ title: reason", "✓ title", "◎ title (look)", "– title (skipped)".
+    var resultList: String {
+        func line(_ result: AppTestResult) -> String {
+            let reason = result.message.map { ": \(Self.oneLine($0))" } ?? ""
+            switch result.status {
+            case .fail: return "✗ \(result.title)\(reason)"
+            case .pass: return "✓ \(result.title)"
+            case .review: return "◎ \(result.title) (look at the screenshot)"
+            case .skip: return "– \(result.title) (skipped\(reason))"
+            }
+        }
+        let order: [AppTestResult.Status] = [.fail, .review, .pass, .skip]
+        return order.flatMap { status in results.filter { $0.status == status }.map(line) }.joined(separator: "\n")
+    }
+
     /// What the chat shows under the reply that changed the app.
     var summary: String {
-        var text = "Tests: \(headline)."
-        for result in failed {
-            text += "\n- Failed: \(result.title)" + (result.message.map { ": \(Self.oneLine($0))" } ?? "")
-        }
-        return text
+        "Tests: \(headline).\n" + resultList
     }
 
     /// What identifies these failures, to tell a round that changed nothing from one that made progress.
@@ -140,6 +155,7 @@ struct AppTestReport: Codable, Equatable {
             text += "\nThe user's request (it outranks the tests):\n<request>\n\(quoted)\n</request>\n\n"
         }
         text += "For each failure decide first: is the test still right after the user's request? If the test checks behaviour the user asked to change (a tooltip they asked to move, a layout or text they asked to replace), the test is outdated: rewrite it to check the new behaviour, or remove it, in the tests list of the same update, and say so in one line. Otherwise the code is wrong: fix the code, not the test. Then send the updated orc-miniapp block; Orc runs all tests again after the update.\n"
+        text += "\nAll results:\n\(resultList)\n"
         for result in failed {
             text += "\nFAILED \(result.id) (\(result.title))"
             if let message = result.message { text += ":\n\(message)" }

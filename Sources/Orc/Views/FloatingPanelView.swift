@@ -276,6 +276,11 @@ struct FloatingPanelView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { _ in isFullScreen = true }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in isFullScreen = false }
         .onReceive(NotificationCenter.default.publisher(for: .orcOpenSettings)) { _ in openSettings() }
+        .onReceive(NotificationCenter.default.publisher(for: .orcPageMenuAction)) { note in
+            guard let id = note.userInfo?["appID"] as? UUID, let raw = note.userInfo?["action"] as? String,
+                  let app = store.miniApp(with: id), app.id == selectedApp?.id else { return }
+            if raw == "tests" { runTests(app) } else if let action = AppAction(rawValue: raw), action.isAvailable(for: app) { perform(action, app) }
+        }
         .onAppear {
             if OrcSettings.pending { openSettings() } else { searchFocused = true }
             restoreWorkspace()
