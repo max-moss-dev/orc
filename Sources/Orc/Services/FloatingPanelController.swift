@@ -33,10 +33,16 @@ final class WorkspaceWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
+    private var lastCloseEvent: TimeInterval = 0
+
     // Handled here, before the main menu, whose Close item would close the whole window.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
            event.charactersIgnoringModifiers?.lowercased() == "w" {
+            // One key press closes one tab: AppKit can offer the same press again (a web view in focus, a held key), and
+            // the second delivery would close another tab or, on the launcher, hide the whole window.
+            if event.isARepeat || event.timestamp == lastCloseEvent { return true }
+            lastCloseEvent = event.timestamp
             NotificationCenter.default.post(name: .orcCloseTab, object: nil)
             return true
         }

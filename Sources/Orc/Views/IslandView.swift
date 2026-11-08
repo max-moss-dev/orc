@@ -22,7 +22,13 @@ struct IslandView: View {
             }
             VStack(spacing: 0) {
                 topStrip.frame(width: size.width, height: geometry.notch.height)
-                carousel
+                Group {
+                    if service.showingSettings && phase == .open {
+                        IslandSettingsView(store: store, service: service).transition(OrcMotion.arrive)
+                    } else {
+                        carousel
+                    }
+                }
                 .frame(width: size.width, height: max(0, size.height - geometry.notch.height), alignment: .top)
                 .clipped()
             }
@@ -31,33 +37,40 @@ struct IslandView: View {
         }
         .frame(width: IslandGeometry.windowWidth, height: geometry.windowFrame.height, alignment: .top)
         .environment(\.colorScheme, .dark)
-        .animation(IslandMotion.open, value: phase)
-        .animation(IslandMotion.open, value: size)
+        // The animation for a change is the one for where it is going: open springs out with a bounce, closing settles fast.
+        .animation(phase == .open ? IslandMotion.open : phase == .compact ? OrcMotion.gentle : IslandMotion.close, value: phase)
+        .animation(phase == .open ? IslandMotion.open : phase == .compact ? OrcMotion.gentle : IslandMotion.close, value: size)
     }
 
     /// The row level with the notch: ears when closed, the app switcher when open. The middle is the camera.
     @ViewBuilder private var topStrip: some View {
         HStack(spacing: 0) {
             Group {
-                if phase == .open { switcher } else if phase == .compact, let shown = service.compactActivity { leadingEar(shown) }
+                if phase == .open, service.showingSettings {
+                    Text("Island").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.85)).transition(OrcMotion.arrive)
+                } else if phase == .open { switcher.transition(OrcMotion.arrive) } else if phase == .compact, let shown = service.compactActivity { leadingEar(shown).transition(OrcMotion.arrive) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Color.clear.frame(width: geometry.notch.width)
             Group {
-                if phase == .compact, let shown = service.compactActivity { trailingEar(shown.content) }
+                if phase == .compact, let shown = service.compactActivity { trailingEar(shown.content).transition(OrcMotion.arrive) }
                 else if phase == .open {
-                    pageDots
+                    HStack(spacing: 8) {
+                        if !service.showingSettings { pageDots.padding(.trailing, 2) }
+                        pinButton
+                        settingsButton
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.horizontal, phase == .open ? 18 : 12)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            guard let app = service.displayedApp(in: store) else { return }
-            service.toggleApp(app.id, store: store)
-        }
-        .onTapGesture { withAnimation(IslandMotion.open) { service.setOpen(true, store: store) } }
+        .modifier(IslandStripTaps(behindContent: phase == .open,
+                                  double: {
+                                      guard let app = service.displayedApp(in: store) else { return }
+                                      service.toggleApp(app.id, store: store)
+                                  },
+                                  single: { withAnimation(IslandMotion.open) { service.setOpen(true, store: store) } }))
         .contextMenu {
             if let app = service.displayedApp(in: store) {
                 Button("Open \(app.name)") { service.openApp(app.id, store: store) }
@@ -112,6 +125,37 @@ struct IslandView: View {
         }
     }
 
+    /// Opens the island's own settings in place of the app, and back.
+    private var settingsButton: some View {
+        Button { withAnimation(OrcMotion.snappy) { service.showingSettings.toggle() } } label: {
+            Image(systemName: service.showingSettings ? "xmark" : "gearshape.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(service.showingSettings ? 0.95 : 0.55))
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(Color.white.opacity(service.showingSettings ? 0.18 : 0.08)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .help(service.showingSettings ? "Back to the app" : "Island settings")
+    }
+
+    /// Keeps the full view open, wherever the pointer goes, until it is pressed again.
+    private var pinButton: some View {
+        Button { withAnimation(OrcMotion.snappy) { service.setPinned(!service.pinned, store: store) } } label: {
+            Image(systemName: service.pinned ? "pin.fill" : "pin")
+                .font(.system(size: 11, weight: .semibold))
+                .rotationEffect(.degrees(service.pinned ? 0 : 45))
+                .foregroundStyle(.white.opacity(service.pinned ? 0.95 : 0.55))
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(Color.white.opacity(service.pinned ? 0.18 : 0.08)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .help(service.pinned ? "Unpin: the island closes when the pointer leaves again" : "Pin: keep the island open")
+    }
+
     /// Which island app is showing, when there are several to swipe between.
     @ViewBuilder private var pageDots: some View {
         let apps = service.islandApps(in: store)
@@ -139,7 +183,10 @@ struct IslandView: View {
                 slot(for: app, visible: visible, width: width)
                     .frame(width: width)
                     .offset(x: CGFloat(index - shownIndex) * width, y: open ? 0 : -IslandMotion.appearOffset)
+                    .scaleEffect(open ? 1 : 0.94, anchor: .top)
+                    .blur(radius: open ? 0 : 6)
                     .opacity(visible ? 1 : 0)
+                    .animation(open ? IslandMotion.contentIn : IslandMotion.contentOut, value: open)
                     .allowsHitTesting(visible)
             }
         }
@@ -219,6 +266,29 @@ private struct NativeIslandCard: View {
         .onTapGesture {
             FloatingPanelController.shared.show(store: store)
             store.requestedMiniAppID = app.id
+        }
+    }
+}
+
+/// Single and double taps on the notch row. With buttons in the row (the open island: app icons, pin) the taps go on a
+/// layer behind it: a double-tap gesture on the row itself makes every button wait out the double-click interval.
+/// The closed island has only icons and text in the row, so the taps sit on the row and catch clicks on them too.
+private struct IslandStripTaps: ViewModifier {
+    let behindContent: Bool
+    let double: () -> Void
+    let single: () -> Void
+
+    func body(content: Content) -> some View {
+        if behindContent {
+            content.background {
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture(count: 2, perform: double)
+                    .onTapGesture(perform: single)
+            }
+        } else {
+            content.contentShape(Rectangle())
+                .onTapGesture(count: 2, perform: double)
+                .onTapGesture(perform: single)
         }
     }
 }

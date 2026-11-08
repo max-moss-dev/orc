@@ -33,6 +33,8 @@ struct OrcApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Prompts go to CLIs over a pipe; a CLI that quits before reading it must fail that write, not end Orc.
+        signal(SIGPIPE, SIG_IGN)
         AppLog.install()
         CursorWatch.install()
         NSApp.setActivationPolicy(.regular)

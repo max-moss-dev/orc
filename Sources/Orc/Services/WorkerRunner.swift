@@ -62,10 +62,13 @@ final class WorkerSession {
 
         do {
             try process.run()
-            if let input = command.standardInput {
-                inputPipe.fileHandleForWriting.write(Data(input.utf8))
+            // A long prompt fills the pipe and blocks until the CLI reads it: write it off the main thread.
+            let writer = inputPipe.fileHandleForWriting
+            let payload = command.standardInput.map { Data($0.utf8) }
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let payload { try? writer.write(contentsOf: payload) }
+                try? writer.close()
             }
-            inputPipe.fileHandleForWriting.closeFile()
             Task { @MainActor in
                 self.eventHandler(.started(processID: self.process.processIdentifier))
             }

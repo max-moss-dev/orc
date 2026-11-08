@@ -325,7 +325,45 @@ struct SettingsView: View {
                     get: { store.settings.islandEnabled ?? true },
                     set: { store.setIslandEnabled($0) }
                 ))
-                note("Apps that declare the island zone show live status around the notch (or at the top centre on screens without one). Hover it to open the app's island view, double-click it to open the app, right-click it for these settings.")
+                note("Apps that declare the island zone show live status around the notch (or at the top centre on screens without one). Open the full view as set below, double-click it to open the app; the gear in the open island and right-click both reach these settings.")
+            }
+            section("Apps in the island") {
+                let apps = IslandService.shared.islandCapableApps(in: store)
+                if apps.isEmpty {
+                    note("No app declares the island yet.")
+                } else {
+                    WrapLayout {
+                        ForEach(apps, id: \.id) { app in
+                            let shown = IslandService.shared.isShown(app.id, in: store)
+                            choice((shown ? "✓ " : "") + app.name, selected: shown, help: shown ? "Click to take it out of the island" : "Click to show it in the island") {
+                                store.setIslandApp(app.id, shown: !shown)
+                            }
+                        }
+                    }
+                    note("Apps taken out keep running; their status and island page stay out of the island. The gear in the open island has the same switches.")
+                }
+            }
+            section("Open the full view") {
+                WrapLayout {
+                    let current = IslandService.shared.openMode(in: store)
+                    ForEach(IslandOpenMode.allCases) { mode in
+                        choice(mode.title, selected: current == mode, help: mode.help) { store.setIslandOpenMode(mode) }
+                    }
+                }
+                if IslandService.shared.openMode(in: store) == .delayed {
+                    let pause = store.settings.islandOpenDelay ?? IslandOpenMode.defaultPause
+                    HStack(spacing: 10) {
+                        Text("Pause").foregroundStyle(.secondary)
+                        Slider(value: Binding(get: { pause }, set: { store.setIslandOpenDelay(($0 * 20).rounded() / 20) }), in: 0.1...2, step: 0.05)
+                        Text(String(format: "%.2f s", pause)).frame(width: 60, alignment: .trailing).monospacedDigit()
+                        Button("Reset") { store.setIslandOpenDelay(IslandOpenMode.defaultPause) }
+                            .buttonStyle(SecondaryButtonStyle()).disabled(abs(pause - IslandOpenMode.defaultPause) < 0.001)
+                    }
+                    .font(.system(size: 13))
+                }
+                note(IslandService.shared.openMode(in: store) == .click
+                     ? "Click mode: the island stays open when the pointer leaves, until you click outside it."
+                     : "How the island opens to its full view. It closes the moment the pointer leaves it, unless it is pinned: the pin button in the open island keeps it open until you unpin it.")
             }
             section("Title in the closed island") {
                 WrapLayout {

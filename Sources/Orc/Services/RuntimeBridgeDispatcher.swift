@@ -60,6 +60,13 @@ enum RuntimeBridgeDispatcher {
             }
             return ["ok": true]
         }
+        if method == "generateImage" {
+            guard miniApp.runtimeWebManifest?.permissions.contains(.imageGeneration) == true else {
+                throw BridgeError(code: "permission_denied", message: "Declare the imageGeneration permission in the manifest to generate images")
+            }
+            do { return try await ImageGenerationService.generate(params: params, app: miniApp, settings: store.settings) }
+            catch { throw BridgeError(code: "generation_failed", message: error.localizedDescription) }
+        }
         if method == "openSelf" {
             IslandService.shared.openApp(miniApp.id, store: store)
             return ["ok": true]

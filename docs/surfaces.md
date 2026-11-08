@@ -34,6 +34,30 @@ Declaring a zone is the permission to use it. Code: `Sources/Orc/Models/AppSurfa
 `SurfaceZone.support(on:)` is the source of truth. Next zones to add the same way: `menuBar` (Mac menu bar item),
 `widget` (desktop / home screen widget), `lockScreen`, `sidebar` (Mac edge panel), `watch`.
 
+## Planned places (2026-11-07)
+
+Where an app can end up, by kind. Planned only; nothing below exists except `mac`, `island` and the `web`/`ios`/`android`
+delivery described in docs/delivery.md.
+
+- **Hosts that show the HTML bundle**: Mac app, web app, iOS, Android, Windows and Linux (a Runtime, not a port of the
+  SwiftUI core), browser extension (Chrome and Firefox share one WebExtension).
+- **Native cards that show data only** (`IslandContent`): Mac island, iOS Live Activity, Watch.
+- **Chat channels** (no HTML; they call the app's `tools`): Telegram, WhatsApp, Instagram, Viber. A bot is one more client of
+  the tools the chat already uses.
+
+| Place | Effort | Notes |
+|---|---|---|
+| Web app | low | static bundle on GitHub Pages or Cloudflare Pages, or a token-protected tunnel to the Mac |
+| Telegram bot | low | token from @BotFather; long polling needs no public URL, so it only works while the Mac is on |
+| Android | medium | APK needs no store; Play allows JavaScript in a WebView |
+| Chrome / Firefox | medium | thin extension with a side panel over the web app; Chrome MV3 forbids remote code |
+| iOS | high | $99 account and App Review; guideline 4.7.2 blocks a native bridge for mini apps |
+| Windows / Linux | high | Runtime (Tauri or Electron) that shows bundles; sandbox and agent CLIs differ |
+| WhatsApp / Instagram / Viber | very high | webhook only (public HTTPS), business verification, per-platform review or fees |
+
+Suggested order: web, Telegram, browser extension, Android, then the rest. Accounts the user already has (GitHub, Supabase,
+Google, Telegram) are preferred over anything we host: see the board task `tplaces`.
+
 ## Mac island
 
 A borderless panel over the notch (or a pill at the top centre of a screen without one), above the menu bar,

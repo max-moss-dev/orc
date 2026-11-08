@@ -8,6 +8,11 @@ import Testing
         #expect(MiniAppUILibrary.isReferenced(html: "<html></html>", files: ["js/main.js": "// loads vendor/orc-ui.js"]))
         #expect(!MiniAppUILibrary.isReferenced(html: "<html></html>", files: [:]))
         #expect(MiniAppUILibrary.source.contains("window.OrcUI"))
+        #expect(MiniAppUILibrary.source.contains("UI.motion = motion"))
+        #expect(MiniAppStyleKit.isReferenced(html: "<link rel=\"stylesheet\" href=\"vendor/orc-kit.css\">", files: [:]))
+        #expect(!MiniAppStyleKit.isReferenced(html: "<html></html>", files: [:]))
+        #expect(MiniAppStyleKit.source.contains("--spring-bouncy"))
+        #expect(DesignGuide.promptSection(enabled: true).contains("vendor/orc-kit.css"))
     }
 
     @Test func folderTokenChangesOnEditAndDelete() throws {
@@ -28,6 +33,18 @@ import Testing
 }
 
 @Suite struct ChatToolCallTests {
+    @Test func fileArgumentsBecomeDataURLs() throws {
+        let file = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("orc tool \(UUID().uuidString).png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let args = ChatToolCall.resolveGenerated(#"{"src":"file://generated","keep":"x"}"#, paths: [file.path])
+        guard case .success(let inlined) = ChatToolCall.inlineFiles(in: args) else { Issue.record("inline failed"); return }
+        #expect(inlined.contains("data:image/png;base64,iVBORw=="))
+        #expect(inlined.contains("\"keep\":\"x\""))
+        guard case .failure = ChatToolCall.inlineFiles(in: #"{"src":"file:///etc/hosts"}"#) else { Issue.record("read outside the allowed folders"); return }
+        #expect((try? ChatToolCall.inlineFiles(in: #"{"a":1}"#).get()) == #"{"a":1}"#)
+    }
+
     private func app(tools: [AppToolSpec]) -> MiniAppDefinition {
         MiniAppDefinition(id: UUID(), kind: "runtimeWeb", name: "Music", details: "", source: .runtimeWeb, icon: "music.note", promptTemplate: "",
                           worker: .claude, model: "", provider: "", projectPath: "", runtimeID: "music",
@@ -55,7 +72,7 @@ import Testing
         #expect(text.contains("tool play: Play a track"))
         #expect(text.contains("Prefer ambient."))
         // An app without tools adds nothing; the built-in logs tool is always offered.
-        #expect(ChatToolCall.instructions(for: [app(tools: [])], scoped: false) == ChatToolCall.logsInstructions)
+        #expect(ChatToolCall.instructions(for: [app(tools: [])], scoped: false) == ChatToolCall.logsInstructions + ChatToolCall.screenshotInstructions)
     }
 }
 

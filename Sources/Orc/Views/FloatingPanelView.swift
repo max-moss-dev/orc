@@ -58,6 +58,8 @@ struct FloatingPanelView: View {
     @State private var menuOpen = false
     /// Settings, Keyboard Shortcuts and the agent instructions share one popup.
     @State private var popupPage: PopupPage?
+    /// When ⌘W last closed a tab.
+    @State private var lastTabClose = Date.distantPast
     @State private var capabilitiesOpen = false
     @State private var dockOpen = false
     @AppStorage("OrcDockTab") private var dockTab = DockTab.logs
@@ -301,9 +303,15 @@ struct FloatingPanelView: View {
             if let selectedID, !tabExists(selectedID) { showLauncher() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .orcCloseTab)) { _ in
-            // On the launcher with nothing else open there is no tab left to close, so ⌘W hides the window.
-            if let selectedID { close(selectedID, force: true) }
-            else if openedTabs.isEmpty && auxTabs.isEmpty { FloatingPanelController.shared.hide() }
+            // With a popup open, ⌘W closes the popup, not the tab under it.
+            if popupPage != nil { popupPage = nil; return }
+            // On the launcher with nothing else open there is no tab left to close, so ⌘W hides the window; but never
+            // right after a tab closed (closing the last tab shows the launcher, and a press that follows at once
+            // is not a request to hide).
+            if let selectedID { lastTabClose = Date(); close(selectedID, force: true) }
+            else if openedTabs.isEmpty && auxTabs.isEmpty {
+                if Date().timeIntervalSince(lastTabClose) > 0.8 { FloatingPanelController.shared.hide() }
+            }
             else { closeLauncher() }
         }
         .onChangeCompat(of: versionsOpen) { open in

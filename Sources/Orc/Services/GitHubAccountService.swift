@@ -89,6 +89,26 @@ final class GitHubAccountService: ObservableObject {
         return (clone, html)
     }
 
+    /// Turns GitHub Pages on for `branch` of the repository, or points an existing Pages site at it, and returns the address.
+    /// A free account can only do this for public repositories; GitHub's own message says so when it refuses.
+    func enablePages(owner: String, repo: String, branch: String) async throws -> URL {
+        guard let token else { throw GitHubError.notConnected }
+        let path = "/repos/\(owner)/\(repo)/pages"
+        let source: [String: Any] = ["source": ["branch": branch, "path": "/"]]
+        var object: [String: Any]
+        do {
+            object = try await Self.request("POST", path, token: token, body: source)
+        } catch GitHubError.api(let message) where message.lowercased().contains("already exists") {
+            _ = try await Self.request("PUT", path, token: token, body: source)
+            object = try await Self.request("GET", path, token: token, body: nil)
+        }
+        if object["html_url"] == nil { object = try await Self.request("GET", path, token: token, body: nil) }
+        guard let text = object["html_url"] as? String, let url = URL(string: text) else {
+            throw GitHubError.api("GitHub did not return the address of the site.")
+        }
+        return url
+    }
+
     private static func fetchUser(token: String) async throws -> GitHubUser {
         let object = try await request("GET", "/user", token: token, body: nil)
         guard let login = object["login"] as? String, let id = object["id"] as? Int else {

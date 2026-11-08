@@ -90,7 +90,8 @@ final class ChatReplySession {
                 return
             }
             let workingDirectory = command.currentDirectory ?? NSHomeDirectory()
-            let imageDirectories = Self.imageDirectories(imagePaths)
+            // Chat attachments hold the images of the conversation, including the ones the CLI generated earlier.
+            let imageDirectories = Self.imageDirectories(imagePaths) + [ChatConfiguration.directory.appendingPathComponent("Attachments").path]
             let profile: String
             switch worker {
             case .codex:
@@ -140,10 +141,14 @@ final class ChatReplySession {
 
         do {
             try process.run()
-            if let standardInput = command.standardInput {
-                inputPipe.fileHandleForWriting.write(Data(standardInput.utf8))
+            // A prompt bigger than the pipe buffer (64 KB; an app's sources make it hundreds) blocks the write until the CLI
+            // has started and read it, which takes seconds: write it off the main thread so the window keeps responding.
+            let writer = inputPipe.fileHandleForWriting
+            let payload = command.standardInput.map { Data($0.utf8) }
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let payload { try? writer.write(contentsOf: payload) }
+                try? writer.close()
             }
-            inputPipe.fileHandleForWriting.closeFile()
             Task { @MainActor in
                 self.eventHandler(.started)
             }

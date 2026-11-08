@@ -29,8 +29,20 @@ enum DesignGuide {
         - Function comes before decoration: never trade features, performance or clarity for style.
 
         \(current(overrideURL: overrideURL))
+        \(foundation)
         """
     }
+
+    /// Orc's built-in style and motion, which every app builds on. Always sent with the guide (also when DESIGN.md
+    /// replaces it), so apps share one look and one way of moving.
+    static let foundation = """
+
+    STYLE AND MOTION FOUNDATION (built into Orc; use it, do not reinvent it)
+    The look: Apple's own apps, not the web. Quiet solid surfaces, hairline borders, the system font with tight display headings, clear hierarchy from size and weight, generous but not wasteful spacing, one accent. No translucent glass, no backdrop blur on surfaces, no gradients on controls, no glow, no neon, no oversized rounded "bubbly" cards.
+    - Styles: link <link rel="stylesheet" href="vendor/orc-kit.css"> before your own CSS (the host installs and updates it; never write it yourself). It defines the tokens (--bg, --surface, --surface-2, --surface-3, --border, --border-strong, --fg, --fg-muted, --fg-faint, --accent, --accent-hover, --accent-fg, --accent-soft, --good/--warn/--bad and their -soft, --focus, --hover, --pressed; --font, --font-display, --font-rounded, --font-mono; --text-xs…--text-3xl; --space-1…--space-7; --radius-xs…--radius-xl; --control-h; --shadow-1…3; --spring-bouncy/snappy/gentle/smooth with --dur-bouncy/…; --ease-out, --dur-fast, --dur-base), light and dark, plus a calm base (body, headings, focus ring, scrollbars) and components: ui-app, ui-page, ui-toolbar, ui-stack, ui-row, ui-spacer, ui-grid, ui-card, ui-section, ui-group with ui-list-row (is-selected), ui-button (is-primary, is-plain, is-ghost, is-destructive, is-sm, is-lg) and ui-icon-button, ui-input, ui-select, ui-textarea, ui-field with ui-label/ui-hint/ui-error-text, ui-search, ui-switch (<label class="ui-switch"><input type="checkbox"><span></span></label>), ui-segmented (set --count and --index; buttons with aria-pressed), ui-badge (is-accent/good/warn/bad), ui-dot (is-live), ui-progress (--value 0-1 on it, a span inside), ui-skeleton, ui-spinner, ui-empty, ui-callout, ui-scrim, ui-sheet with ui-sheet-actions, ui-popover with ui-menu-item, ui-toasts with ui-toast, ui-table, ui-title, ui-figure, ui-caption, ui-muted, ui-num, ui-truncate, and ui-enter / ui-enter-stagger for content present on load. Build from these; give the app its own character by overriding tokens in your :root (accent, radius, density) and adding only the CSS the app really needs. Never hard-code colours, fonts, shadows or durations that a token covers.
+    - Motion: springs, like iOS and macOS. Use OrcUI.motion from vendor/orc-ui.js (also fine without Preact): enter(el) for content arriving (rises 8px, sharpens from a slight blur), exit(el) before removing something (quick, no bounce), pop(el) for popovers, menus, sheets and toasts (a small overshoot; set transform-origin to where it comes from), stagger(elements) for lists (30ms apart), number(el, value) for figures that change, flip(container, () => change()) when items reorder, to(el, from, to, {preset}) for anything else. Presets: bouncy (opening toward the user), snappy (dismissing, small changes), gentle (content), smooth (no overshoot, layout). In Preact use <${OrcUI.Presence} show=${open} kind="pop" class="ui-popover">…</> so things animate out before they unmount, and OrcUI.useEnter() for a mount animation. In CSS transitions use the spring tokens: transition: transform var(--dur-bouncy) var(--spring-bouncy).
+    - Rules: open with a bounce, close without one and faster. Animate transform, opacity and filter only. Hover and press change colour, never position or size (the pointer flickers in Orc). Nothing loops forever except a live dot or a loader. Everything respects reduced motion (the kit and OrcUI.motion already do). Motion explains a change; if it would only decorate, leave it out.
+    """
 
     /// The design system (named in the request, else chosen in settings) and the enabled UI skills, appended after the guide. Both follow the guide's master switch.
     static func extras(for settings: AppSettings, request: String = "") -> String {
@@ -55,10 +67,10 @@ enum DesignGuide {
     - Order by importance: summary, then controls, then detail. Use cards only to set off one object, not for every block. Avoid centring everything, three identical feature tiles, icons in coloured circles, coloured left borders on cards, blobs, emoji as UI, purple-to-blue gradients.
     - The app is hosted inside Orc, so never draw a fake window title bar or traffic lights. Match macOS feel: compact controls (28 to 32px high), native-looking inputs, accent-color set, visible but subtle focus rings, thin scrollbars.
 
-    Motion (nice but not overwhelming)
-    - Purposeful only: feedback, continuity, loading. Hover and press 120 to 180ms; enter and exit 200 to 320ms; ease-out curves such as cubic-bezier(.2,.8,.2,1). Animate transform and opacity, never width, height or top.
-    - Lists and panels may fade and rise 6 to 8px on enter, staggered by about 30ms for at most the first 6 items. Numbers and gauges may ease to their value once. Loading uses a skeleton or a thin progress indicator, not a spinner everywhere. One live indicator (a soft pulsing dot) is fine; no endless decorative loops.
-    - Wrap non-essential motion in prefers-reduced-motion: reduce and turn it off there. Never block interaction while something animates.
+    Motion (springs, the way Apple's apps move)
+    - Use the foundation's springs (OrcUI.motion and the --spring-* tokens), not hand-made curves. Opening and arriving overshoot a little and settle; closing is quicker and does not bounce. Content arrives with a short rise and a slight blur that sharpens; lists stagger by about 30ms for the first items only.
+    - Purposeful only: feedback, continuity, loading. Hover and press feedback 120 to 180ms in colour, never position. Animate transform, opacity and filter, never width, height or top.
+    - Loading uses a skeleton or a thin progress bar, not a spinner everywhere. One live indicator (a soft pulsing dot) is fine; no endless decorative loops. Respect prefers-reduced-motion. Never block interaction while something animates.
 
     Stable interaction (the web view's pointer flips between arrow and hand when this is ignored)
     - Never move, scale or resize the interactive element itself on :hover or :active (no translateY lift on a card or button): its hit area shifts and the pointer flickers. Show hover with background, border, shadow or brightness, or animate an inner decoration layer that has pointer-events: none.

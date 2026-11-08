@@ -361,7 +361,7 @@ final class ChatStore: ObservableObject {
             self.conversations[i].messages[j].shell = done
             self.save()
             let ending = result.timedOut ? "It was stopped after \(Int(ChatShellRunner.timeout)) seconds." : "Exit code \(result.exitCode)."
-            self.submit("I approved and ran: \(command)\n\(ending)\nOutput:\n\(result.output.isEmpty ? "(no output)" : result.output)", files: [], chatID: chatID)
+            self.submit("\(ChatToolCall.ranPrefix)\(command)\n\(ending)\nOutput:\n\(result.output.isEmpty ? "(no output)" : result.output)", files: [], chatID: chatID)
         }
     }
 
@@ -394,7 +394,11 @@ final class ChatStore: ObservableObject {
             } else if let app = AppStore.shared.miniApp(with: call.appID) {
                 let key = app.logKey
                 AppLog.info("Tool \(call.tool) called with \(call.arguments)", source: "tool", app: key)
-                outcome = await AppToolRunner.run(tool: call.tool, arguments: call.arguments, in: app)
+                let generated = self.conversations.first { $0.id == chatID }?.messages.first { $0.id == messageID }?.attachmentPaths ?? []
+                switch ChatToolCall.inlineFiles(in: ChatToolCall.resolveGenerated(call.arguments, paths: generated)) {
+                case .success(let arguments): outcome = await AppToolRunner.run(tool: call.tool, arguments: arguments, in: app)
+                case .failure(let error): outcome = (false, error.message)
+                }
                 let summary = String(outcome.text.prefix(300))
                 if outcome.ok { AppLog.info("Tool \(call.tool) done: \(summary)", source: "tool", app: key) }
                 else { AppLog.error("Tool \(call.tool) failed: \(summary)", source: "tool", app: key) }
@@ -411,8 +415,34 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// The files a message carries, as lines the chat can read: their paths are what it passes to app tools.
+    static func fileLines(_ message: LocalChatMessage) -> String {
+        let paths = (message.attachmentPaths ?? []).filter { FileManager.default.fileExists(atPath: $0) }
+        guard !paths.isEmpty else { return "" }
+        return "\n" + paths.map { "[\(message.isUser ? "Attached" : "Generated") file: \($0)]" }.joined(separator: "\n")
+    }
+
+    /// Images the Codex CLI generated during a reply (its image tool saves them under ~/.codex/generated_images/<thread>),
+    /// copied to the chat attachments so they stay with the conversation.
+    static func collectGeneratedImages(for message: LocalChatMessage) -> [URL] {
+        guard let thread = message.activity?.first(where: { $0.id == "thread" })?.detail, !thread.isEmpty,
+              !thread.contains("/"), let started = message.startedAt else { return [] }
+        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/generated_images/\(thread)", isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let target = ChatConfiguration.directory.appendingPathComponent("Attachments", isDirectory: true)
+        try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        return files
+            .filter { ["png", "jpg", "jpeg", "webp"].contains($0.pathExtension.lowercased()) }
+            .filter { ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) >= started.addingTimeInterval(-2) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .compactMap { file in
+                let copy = target.appendingPathComponent("Generated \(UUID().uuidString.prefix(8)).\(file.pathExtension.lowercased())")
+                return (try? FileManager.default.copyItem(at: file, to: copy)) != nil ? copy : file
+            }
+    }
+
     /// Messages Orc sends to the chat on its own (tool results, test failures, command output), as opposed to the user's.
-    static let automaticPrefixes = [AppTestReport.followUpPrefix, ChatToolCall.followUpPrefix, "I approved and ran: "]
+    static let automaticPrefixes = [AppTestReport.followUpPrefix, ChatToolCall.followUpPrefix, ChatToolCall.ranPrefix]
 
     /// Fix rounds already spent on the current user request: follow-ups with test results since the user last wrote.
     private func testRounds(in chatID: UUID) -> Int {
@@ -522,9 +552,13 @@ final class ChatStore: ObservableObject {
                 } catch { self.error = "Could not read \(file.lastPathComponent)."; return }
             }
         }
+        // The newest images already in the conversation go along too, so "edit that image" works without attaching it again.
+        let earlier = conversations[index].messages.suffix(10).flatMap { $0.attachmentPaths ?? [] }
+            .filter { ["png", "jpg", "jpeg", "webp"].contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) && FileManager.default.fileExists(atPath: $0) && !imagePaths.contains($0) }
+        imagePaths += earlier.suffix(2)
         conversations[index].messages.append(LocalChatMessage(isUser: true, text: input, attachments: files.map(\.lastPathComponent), attachmentPaths: files.map(\.path)))
         let context = conversations[index].messages.suffix(24).map {
-            "\($0.isUser ? "User" : "Assistant"):\n\($0.text)"
+            "\($0.isUser ? "User" : "Assistant"):\n\($0.text)" + Self.fileLines($0)
         }.joined(separator: "\n\n")
         let model = WorkerKind.resolvedChatModel(conversations[index].model, in: models, default: defaultModel)
         let levels = models.first { $0.id == model }?.efforts ?? ["low", "medium", "high"]
@@ -581,6 +615,11 @@ final class ChatStore: ObservableObject {
                 }
             case .completed(let text):
                 self.conversations[i].messages[j].finishedAt = Date()
+                let generated = Self.collectGeneratedImages(for: self.conversations[i].messages[j])
+                if !generated.isEmpty {
+                    self.conversations[i].messages[j].attachments = generated.map(\.lastPathComponent)
+                    self.conversations[i].messages[j].attachmentPaths = generated.map(\.path)
+                }
                 self.conversations[i].messages[j].buildFiles = nil
                 self.conversations[i].messages[j].buildSize = nil
                 let git = ChatGitCommand.extract(from: text)
@@ -673,10 +712,12 @@ final class ChatStore: ObservableObject {
         run.session = session
         let appContext: String
         if let scopedApp {
-            appContext = "This is a dedicated app conversation. Update this app in place for changes, fixes, or redesigns.\n" + AppStore.shared.miniAppBuilderContext(for: scopedApp) + "\n" + ChatToolCall.instructions(for: [scopedApp], scoped: true)
+            appContext = "This is a dedicated app conversation. Update this app in place for changes, fixes, or redesigns.\n" + (await AppStore.shared.miniAppBuilderContext(for: scopedApp)) + "\n" + ChatToolCall.instructions(for: [scopedApp], scoped: true)
         } else {
             appContext = "Installed app catalog (reuse targetAppID for updates):\n" + AppStore.shared.allMiniApps.map { "\($0.id.uuidString): \($0.name)" + AppVersionControl.shared.catalogSuffix(for: $0) }.joined(separator: "\n") + "\n" + ChatToolCall.instructions(for: AppStore.shared.allMiniApps, scoped: false)
         }
+        // The reply may have been stopped while the app's files were read.
+        guard runs[chatID]?.token == run.token else { return }
         session.start(input: appContext + "\n" + context, projectPath: miniApp?.runtimeFolderPath ?? directory.path,
                       worker: engine, model: model, settings: settings, memory: [], chatOnly: true, reasoningEffort: effort, sandbox: "read-only", imagePaths: imagePaths)
         }

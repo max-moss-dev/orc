@@ -395,7 +395,7 @@ enum AppTestRunner {
                 let object = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any]
                 if object?["ok"] as? Bool == true {
                     if let value = object?["value"], !(value is NSNull) {
-                        let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+                        let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
                         text = "Script returned: " + (data.map { String(decoding: $0, as: UTF8.self) } ?? "\(value)") + "\n"
                     } else { text = "Script ran.\n" }
                 } else { text = "Script failed: \(object?["message"] as? String ?? "unknown error")\n" }

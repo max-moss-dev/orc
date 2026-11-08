@@ -52,6 +52,8 @@ enum RuntimeWebAppPermission: String, Codable, Equatable, CaseIterable, Sendable
     case webSurface
     /// Show notifications with `window.orc.notify` (see AppNotices).
     case notifications
+    /// Generate and edit images with `window.orc.ai.generateImage` (see ImageGenerationService).
+    case imageGeneration
 }
 
 /// Where a web mini app can run. Orc on the Mac is always a target; the others
@@ -76,7 +78,7 @@ enum DeliveryTarget: String, Codable, Equatable, CaseIterable, Sendable {
             return .native
         case .tasks, .workers, .activeAppsRead, .storageRead, .containerTools, .reloadApps:
             return .relayed
-        case .activeAppsControl, .openApp, .revealPath, .terminal, .webSurface, .notifications:
+        case .activeAppsControl, .openApp, .revealPath, .terminal, .webSurface, .notifications, .imageGeneration:
             return .unavailable
         }
     }
@@ -695,8 +697,14 @@ struct AppSettings: Codable, Equatable, Sendable {
     var chatShellEnabled: Bool?
     /// Nil means on: apps that declare the island surface show in the notch area at the top of the screen.
     var islandEnabled: Bool?
+    /// Ids of apps that declare the island but are kept out of it. Nil or empty shows every island app.
+    var islandHiddenApps: [String]?
     /// `IslandTitleMode` raw value: what the closed island shows of an app's title. Nil means `short`.
     var islandTitleMode: String?
+    /// `IslandOpenMode` raw value: what opens the full island view. Nil means `delayed`. Closing is always on leaving.
+    var islandOpenMode: String?
+    /// Seconds the pointer must rest on the island before "Hover, after a pause" opens it. Nil is `IslandOpenMode.defaultPause`.
+    var islandOpenDelay: Double?
     /// Which display carries the island: nil picks the one with a notch, else the main one; "main" the main display;
     /// anything else the display with that name.
     var islandDisplay: String?

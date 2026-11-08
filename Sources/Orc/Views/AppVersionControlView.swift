@@ -8,6 +8,7 @@ struct AppVersionControlView: View {
     var onOpenDiff: (AppFileChange) -> Void = { _ in }
     @ObservedObject private var control = AppVersionControl.shared
     @ObservedObject private var github = GitHubAccountService.shared
+    @ObservedObject private var web = WebPublishService.shared
     @Environment(\.colorScheme) private var scheme
     @State private var message = ""
     @State private var remoteURL = ""
@@ -44,6 +45,7 @@ struct AppVersionControlView: View {
                     }
                     changes.modifier(OrcCard())
                     remote.modifier(OrcCard())
+                    if state.remoteURL != nil { webSite.modifier(OrcCard()) }
                     history.modifier(OrcCard())
                 }
                 .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 24)
@@ -245,6 +247,68 @@ struct AppVersionControlView: View {
                 }
             }
         }
+    }
+
+    private var webState: WebPublishState { web.state(for: app) }
+
+    /// Puts the app on the web through GitHub Pages: a link anyone can open on a phone or in a browser.
+    @ViewBuilder private var webSite: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("Web")
+            if let url = webState.url {
+                HStack(spacing: 6) {
+                    Button { NSWorkspace.shared.open(url) } label: {
+                        HStack(spacing: 6) {
+                            Text(url.absoluteString.replacingOccurrences(of: "https://", with: "")).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+                            Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(SubtleButtonStyle()).help(url.absoluteString).padding(.leading, -7)
+                    Spacer(minLength: 4)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                    } label: { Image(systemName: "doc.on.doc").font(.system(size: 12)) }
+                        .buttonStyle(ChromeButtonStyle()).foregroundStyle(.secondary).help("Copy the link")
+                }
+                if let date = webState.publishedAt {
+                    Text("Published \(date.formatted(.relative(presentation: .named)))").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("Not on the web yet.").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            if let error = webState.error {
+                Text(error).font(.system(size: 12)).foregroundStyle(WorkspaceChrome.destructiveColor).textSelection(.enabled)
+            }
+            if let notice = webState.notice {
+                Text(notice).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if github.isConnected {
+                Button { confirmPublish() } label: {
+                    OptionsRowLabel(title: webState.busy ? "Publishing…" : (webState.url == nil ? "Publish to the web" : "Update the web version"),
+                                    icon: "globe")
+                }
+                .buttonStyle(OptionsRowStyle()).disabled(webState.busy || state.busy).padding(.horizontal, -8)
+            } else {
+                Button { OrcSettings.open(.github) } label: { OptionsRowLabel(title: "Connect GitHub in Settings…", icon: "person.crop.circle.badge.plus") }
+                    .buttonStyle(OptionsRowStyle()).padding(.horizontal, -8)
+            }
+        }
+    }
+
+    /// The first publish asks once: the site and its files are public.
+    private func confirmPublish() {
+        guard !webState.busy else { return }
+        if webState.url == nil {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "Publish \(app.name) to the web?"
+            alert.informativeText = "GitHub hosts it for free at a public link. Anyone with the link can open the app and read its files, so the repository must be public (a free GitHub account cannot host a private one). The backend's code and anything that looks like a secret are left out, and the publish stops if a secret is found."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Publish")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        Task { await web.publish(app) }
     }
 
     private var history: some View {

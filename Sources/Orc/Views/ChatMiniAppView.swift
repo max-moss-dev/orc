@@ -1099,6 +1099,8 @@ private struct ChatResponseView: View {
         VStack(alignment: .leading, spacing: 20) {
             if message.isUser, message.text.hasPrefix(AppTestReport.followUpPrefix) {
                 TestFollowUpCard(text: message.text)
+            } else if message.isUser, message.text.hasPrefix(ChatToolCall.followUpPrefix) || message.text.hasPrefix(ChatToolCall.ranPrefix) {
+                AutomaticResultCard(text: message.text, images: (message.attachments ?? []).indices.map { attachmentURL(at: $0, name: message.attachments![$0]) })
             } else if message.isUser {
                 HStack {
                     Spacer(minLength: 60)
@@ -1152,6 +1154,13 @@ private struct ChatResponseView: View {
                 } else {
                     ChatMarkdown(text: message.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let files = message.attachments, !files.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(Array(files.enumerated()), id: \.offset) { index, name in
+                            GeneratedImage(url: attachmentURL(at: index, name: name))
+                        }
+                    }
                 }
                 if let call = message.toolCall {
                     ToolCallCard(call: call)
@@ -1438,6 +1447,116 @@ private struct TestFollowUpCard: View {
                     .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
             }
+        }
+    }
+}
+
+
+/// A tool result or command output Orc sent the chat on its own: one quiet line, the output and screenshots on demand.
+private struct AutomaticResultCard: View {
+    let text: String
+    let images: [URL]
+    @State private var open = false
+
+    private var firstLine: String { text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? text }
+
+    private var headline: String {
+        var line = firstLine
+        if line.hasPrefix(ChatToolCall.followUpPrefix) { line = String(line.dropFirst(ChatToolCall.followUpPrefix.count)) }
+        if line.hasPrefix(ChatToolCall.ranPrefix) { line = "Ran " + line.dropFirst(ChatToolCall.ranPrefix.count) }
+        if line.hasSuffix(":") { line.removeLast() }
+        return line
+    }
+
+    private var failed: Bool { firstLine.hasSuffix("failed:") || text.contains("\nExit code ") && !text.contains("\nExit code 0.") }
+
+    /// The body, with a script's JSON return value laid out readably.
+    private var output: String {
+        let parts = text.split(separator: "\n", maxSplits: 1)
+        guard parts.count == 2 else { return "" }
+        return String(parts[1]).split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+            let prefix = "Script returned: "
+            guard line.hasPrefix(prefix) else { return String(line) }
+            let json = line.dropFirst(prefix.count)
+            guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed]),
+                  JSONSerialization.isValidJSONObject(object),
+                  let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            else { return prefix + json.replacingOccurrences(of: "\\/", with: "/") }
+            return "Script returned:\n" + String(decoding: data, as: UTF8.self)
+        }
+        .filter { $0 != "Screenshot attached." }
+        .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { open.toggle() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: failed ? "exclamationmark.triangle" : (images.isEmpty ? "wrench.and.screwdriver" : "camera.viewfinder"))
+                        .foregroundStyle(failed ? Color.orange : Color.secondary)
+                    Text(headline).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 11))
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 13)).foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                if !output.isEmpty {
+                    ScrollView {
+                        Text(output).font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 260)
+                    .padding(12)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+                }
+                ForEach(images, id: \.self) { url in
+                    if let image = NSImage(contentsOf: url) {
+                        Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: 520, maxHeight: 340, alignment: .leading)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.1)))
+                            .onTapGesture { AttachmentPreviewController.shared.show(url) }
+                            .help("Open full size")
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+/// An image the chat generated, shown in full under its reply; click opens it large, drag it out or save a copy.
+private struct GeneratedImage: View {
+    let url: URL
+    @State private var image: NSImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: 480, maxHeight: 480, alignment: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
+                    .onTapGesture { AttachmentPreviewController.shared.show(url) }
+                    .onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
+                    .contextMenu {
+                        Button("Open") { AttachmentPreviewController.shared.show(url) }
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        Button("Copy Image") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.writeObjects([image])
+                        }
+                    }
+                    .help("Click to open; drag it into an app or Finder")
+            } else {
+                Label(url.lastPathComponent, systemImage: "photo").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+        }
+        .task(id: url) {
+            image = NSImage(contentsOf: url)
         }
     }
 }

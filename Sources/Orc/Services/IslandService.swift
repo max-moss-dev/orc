@@ -49,7 +49,7 @@ enum SurfacePages {
     /// Island pages are glanceable status, not documents: text in them is not selectable (inputs and editable text still are).
     static let noSelectScript = """
     (function () {
-      var css = '* { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; } input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: text; user-select: text; }';
+      var css = '* { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; } input, textarea, [contenteditable], [contenteditable] * { -webkit-user-select: text; user-select: text; } :focus, :focus-visible { outline: none !important; } ::selection { background: transparent; }';
       function add() { if (document.getElementById('orc-no-select')) return; var s = document.createElement('style'); s.id = 'orc-no-select'; s.textContent = css; (document.head || document.documentElement).appendChild(s); }
       add();
       document.addEventListener('DOMContentLoaded', add);
@@ -116,6 +116,8 @@ struct IslandGeometry: Equatable {
     static let openWidth: CGFloat = 480
     static let windowWidth: CGFloat = 640
     static let maxBodyHeight: CGFloat = 360
+    /// The settings view inside the open island.
+    static let settingsHeight: CGFloat = 196
     static let defaultPageHeight: CGFloat = 150
 
     /// Display names for the settings picker.
@@ -148,10 +150,17 @@ struct IslandGeometry: Equatable {
     }
 }
 
-/// Island motion: quick and without overshoot, so opening feels like the notch growing rather than bouncing.
+/// Island motion, after the iPhone's Dynamic Island: the shape opens on a spring with a small overshoot (it stretches a
+/// little past its size and settles), closes on a tighter spring that only just settles, and its content arrives a beat
+/// after the shape, sharpening from a slight blur and scale.
 enum IslandMotion {
-    static let open = Animation.spring(response: 0.26, dampingFraction: 0.9)
-    static let swipe = Animation.spring(response: 0.2, dampingFraction: 0.92)
+    static let open = OrcMotion.bouncy
+    static let close = OrcMotion.snappy
+    static let swipe = OrcMotion.smooth
+    /// The content follows the shape: a touch later on open, and gone quickly on close so the shape shrinks clean.
+    static let contentIn = Animation.spring(response: 0.42, dampingFraction: 0.82).delay(0.05)
+    static let contentOut = Animation.easeOut(duration: 0.12)
+    static func toggle(_ open: Bool) -> Animation { open ? self.open : close }
     /// How far content sits above its place while the island is closed, so it lowers into view on open.
     static let appearOffset: CGFloat = 10
 }
@@ -193,10 +202,23 @@ final class IslandService: ObservableObject {
 
     // MARK: Apps
 
-    /// Apps that declare the island zone on the Mac.
-    func islandApps(in store: AppStore) -> [MiniAppDefinition] {
+    /// Apps that declare the island zone on the Mac, shown or not.
+    func islandCapableApps(in store: AppStore) -> [MiniAppDefinition] {
         store.allMiniApps.filter { $0.runtimeFolderPath != nil && $0.runtimeWebManifest?.surface(.island) != nil }
     }
+
+    /// The island apps the user keeps in the island (all of them unless some were switched off).
+    func islandApps(in store: AppStore) -> [MiniAppDefinition] {
+        let hidden = Set(store.settings.islandHiddenApps ?? [])
+        return islandCapableApps(in: store).filter { !hidden.contains($0.id.uuidString) }
+    }
+
+    func isShown(_ appID: UUID, in store: AppStore) -> Bool {
+        !(store.settings.islandHiddenApps ?? []).contains(appID.uuidString)
+    }
+
+    /// The settings view inside the open island (the gear in its corner), instead of the app.
+    @Published var showingSettings = false
 
     /// The app shown when the island opens: the one picked, else the newest activity, else the first island app.
     func displayedApp(in store: AppStore) -> MiniAppDefinition? {
@@ -208,15 +230,18 @@ final class IslandService: ObservableObject {
 
     func activity(for appID: UUID) -> Activity? { activities.first { $0.appID == appID } }
 
-    /// What the closed island shows: the app last looked at in the open island while it has something running,
-    /// else the newest activity.
+    /// What the closed island shows: the status of the app the island was closed on, and nothing when that app has
+    /// sent none (the island hides) rather than another app's status. Before any app was picked, the newest activity.
     var compactActivity: Activity? {
-        selectedAppID.flatMap(activity(for:)) ?? activities.first
+        guard let id = selectedAppID else { return activities.first }
+        return activity(for: id)
     }
 
     // MARK: Bridge
 
     func update(_ app: MiniAppDefinition, content: IslandContent) {
+        // An app switched off for the island keeps running, but its status stays out.
+        guard isShown(app.id, in: AppStore.shared) else { return }
         if activity(for: app.id)?.content.title != content.title { flashTitle() }
         var activity = Activity(appID: app.id, content: content, updatedAt: Date())
         if let index = activities.firstIndex(where: { $0.appID == app.id }) {
@@ -278,7 +303,7 @@ final class IslandService: ObservableObject {
             SurfacePages.emit(appID: appID, type: "action", data: ["zone": SurfaceZone.island.rawValue, "id": action.id])
             return
         }
-        withAnimation(IslandMotion.open) { setOpen(false, store: store) }
+        withAnimation(IslandMotion.close) { setOpen(false, store: store) }
         openApp(appID, store: store)
         // The tab is in front by now, so the page can move focus to the item the action is about.
         Task { @MainActor in
@@ -303,8 +328,8 @@ final class IslandService: ObservableObject {
 
     func phase(in store: AppStore) -> Phase {
         if isRevealing { return .idle }
-        if isOpen && displayedApp(in: store) != nil { return .open }
-        return activities.isEmpty ? .idle : .compact
+        if isOpen && (displayedApp(in: store) != nil || showingSettings) { return .open }
+        return compactActivity == nil ? .idle : .compact
     }
 
     func bodyHeight(for app: MiniAppDefinition?) -> CGFloat {
@@ -312,6 +337,10 @@ final class IslandService: ObservableObject {
         if app.runtimeWebManifest?.entry(for: .island) != nil { return pageHeights[app.id] ?? IslandGeometry.defaultPageHeight }
         let content = activity(for: app.id)?.content
         return 64 + (content?.progress != nil ? 12 : 0) + (content?.actions.isEmpty == false ? 36 : 0)
+    }
+
+    func openMode(in store: AppStore) -> IslandOpenMode {
+        IslandOpenMode(rawValue: store.settings.islandOpenMode ?? "") ?? .delayed
     }
 
     func titleMode(in store: AppStore) -> IslandTitleMode {
@@ -350,7 +379,7 @@ final class IslandService: ObservableObject {
         case .compact: return CGSize(width: notch.width + compactEarWidth(in: store) * 2, height: notch.height)
         case .open:
             return CGSize(width: max(IslandGeometry.openWidth, notch.width + IslandGeometry.earWidth * 2),
-                          height: notch.height + bodyHeight(for: displayedApp(in: store)))
+                          height: notch.height + (showingSettings ? IslandGeometry.settingsHeight : bodyHeight(for: displayedApp(in: store))))
         }
     }
 
@@ -386,7 +415,7 @@ final class IslandService: ObservableObject {
     /// Hides the island for a few seconds so `item` can be clicked, and clicks it when Orc has Accessibility access.
     func reveal(_ item: CoveredMenuBarItem, store: AppStore) {
         let until = Date().addingTimeInterval(6)
-        withAnimation(IslandMotion.open) {
+        withAnimation(IslandMotion.close) {
             setOpen(false, store: store)
             revealUntil = until
         }
@@ -394,14 +423,30 @@ final class IslandService: ObservableObject {
             try? await Task.sleep(nanoseconds: 250_000_000)
             _ = CoveredMenuBarItems.press(item)
             try? await Task.sleep(nanoseconds: 5_750_000_000)
-            if revealUntil == until { withAnimation(IslandMotion.open) { revealUntil = nil } }
+            if revealUntil == until { withAnimation(IslandMotion.close) { revealUntil = nil } }
         }
+    }
+
+    /// The full view is kept open, whatever the pointer does, until the pin is taken off.
+    @Published private(set) var pinned = false
+
+    func setPinned(_ value: Bool, store: AppStore) {
+        guard value != pinned else { return }
+        if value && displayedApp(in: store) == nil { return }
+        pinned = value
+        if value { setOpen(true, store: store) } else { IslandController.shared.closeIfOutside(store: store) }
+    }
+
+    /// The pin ends when there is nothing left to show.
+    func dropPinIfEmpty(store: AppStore) {
+        if pinned && displayedApp(in: store) == nil { pinned = false }
     }
 
     func setOpen(_ open: Bool, store: AppStore) {
         guard open != isOpen else { return }
         if open && (displayedApp(in: store) == nil || isRevealing) { return }
         isOpen = open
+        if !open { showingSettings = false }
         if let app = displayedApp(in: store) {
             // The app seen last stays in the closed island (see `compactActivity`) and opens first next time.
             if !open { selectedAppID = app.id }
@@ -497,6 +542,11 @@ final class IslandController {
         if let local = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: { event in handler(event); return event }) {
             monitors.append(local)
         }
+        let outside: (NSEvent) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.outsideClick(store: store) } }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: outside) { monitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { event in outside(event); return event }) {
+            monitors.append(local)
+        }
         if let swipes = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] event in
             MainActor.assumeIsolated { self?.handleScroll(event, store: store) == true ? nil : event }
         }) {
@@ -537,7 +587,8 @@ final class IslandController {
     /// A sideways two-finger swipe over the open island switches apps, one app per gesture. Mostly vertical scrolls
     /// pass through to the island page. Returns true when the event was used.
     private func handleScroll(_ event: NSEvent, store: AppStore) -> Bool {
-        guard let panel, event.window === panel, service.isOpen, service.islandApps(in: store).count > 1 else { return false }
+        // The settings view scrolls its own rows sideways; swipes there do not switch apps.
+        guard let panel, event.window === panel, service.isOpen, !service.showingSettings, service.islandApps(in: store).count > 1 else { return false }
         let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
         guard event.hasPreciseScrollingDeltas else {
             // A mouse wheel turned sideways (or with Shift): one app per notch, with a short pause between switches.
@@ -572,8 +623,19 @@ final class IslandController {
     }
 
     /// The island takes the pointer only over its own shape (or the notch, where hovering opens it).
+    /// After the pin comes off: the island closes at once when the pointer is not on it.
+    func closeIfOutside(store: AppStore) {
+        guard let panel, service.isOpen, !menuOpen else { return }
+        let rect = service.geometry.screenRect(for: service.size(in: store)).insetBy(dx: -4, dy: -4)
+        guard !rect.contains(NSEvent.mouseLocation) else { return }
+        withAnimation(IslandMotion.close) { service.setOpen(false, store: store) }
+        panel.ignoresMouseEvents = true
+        returnFocus()
+    }
+
     private func pointerMoved(store: AppStore) {
         guard let panel else { return }
+        service.dropPinIfEmpty(store: store)
         let size = service.size(in: store)
         let rect = service.geometry.screenRect(for: size).insetBy(dx: -4, dy: -4)
         let inside = rect.contains(NSEvent.mouseLocation)
@@ -583,12 +645,18 @@ final class IslandController {
         // app in front stays in front). Moving away gives the keyboard back.
         if inside && hasContent && service.isOpen { takeFocus() }
         if inside && hasContent && !service.isOpen {
-            schedule(open: true, after: 0.08, store: store)
+            // Click mode opens from the island's own tap; hover modes wait the mode's delay.
+            if let delay = service.openMode(in: store).delay(pause: store.settings.islandOpenDelay) { schedule(open: true, after: delay, store: store) }
+        } else if !inside && service.isOpen && !menuOpen && (service.pinned || service.openMode(in: store) == .click) {
+            // Click mode: opened by a click, so it stays until a click outside (see `outsideClick`); the keyboard goes back.
+            pendingToggle?.cancel()
+            pendingToggle = nil
+            returnFocus()
         } else if !inside && service.isOpen && !menuOpen {
             // Closes the moment the pointer leaves, except while the covered-items menu is open below it.
             pendingToggle?.cancel()
             pendingToggle = nil
-            withAnimation(IslandMotion.open) { service.setOpen(false, store: store) }
+            withAnimation(IslandMotion.close) { service.setOpen(false, store: store) }
             panel.ignoresMouseEvents = true
             returnFocus()
         } else {
@@ -597,19 +665,37 @@ final class IslandController {
         }
     }
 
+    /// Click mode: a click anywhere outside the open island closes it.
+    private func outsideClick(store: AppStore) {
+        guard let panel, service.isOpen, !menuOpen, !service.pinned, service.openMode(in: store) == .click else { return }
+        let rect = service.geometry.screenRect(for: service.size(in: store)).insetBy(dx: -4, dy: -4)
+        guard !rect.contains(NSEvent.mouseLocation) else { return }
+        pendingToggle?.cancel()
+        pendingToggle = nil
+        withAnimation(IslandMotion.close) { service.setOpen(false, store: store) }
+        panel.ignoresMouseEvents = true
+        returnFocus()
+    }
+
     /// The app that was in front when the island took the keyboard, to hand it back.
     private var appBeforeFocus: NSRunningApplication?
+    /// Orc's own window that had the keyboard (the chat composer, an app page), when Orc was in front.
+    private weak var windowBeforeFocus: NSWindow?
 
     private func takeFocus() {
         guard let panel, !panel.isKeyWindow else { return }
         if !NSApp.isActive { appBeforeFocus = NSWorkspace.shared.frontmostApplication }
+        else if let key = NSApp.keyWindow, key !== panel { windowBeforeFocus = key }
         panel.makeKey()
     }
 
+    /// Hands the keyboard back when the island closes. Without this an island opened over Orc kept it, and typing in
+    /// the chat or an app went nowhere until the window was clicked.
     private func returnFocus() {
-        defer { appBeforeFocus = nil }
-        guard let panel, panel.isKeyWindow, !NSApp.isActive || appBeforeFocus != nil else { return }
+        defer { appBeforeFocus = nil; windowBeforeFocus = nil }
+        guard let panel, panel.isKeyWindow else { return }
         if let app = appBeforeFocus, app.processIdentifier != ProcessInfo.processInfo.processIdentifier { app.activate(options: []) }
+        else if let window = windowBeforeFocus, window.isVisible { window.makeKey() }
         else { panel.resignKey() }
     }
 
@@ -622,9 +708,43 @@ final class IslandController {
             // Still where it was when the timer started?
             let rect = self.service.geometry.screenRect(for: self.service.size(in: store)).insetBy(dx: -4, dy: -4)
             guard rect.contains(NSEvent.mouseLocation) == open else { return }
-            withAnimation(IslandMotion.open) { self.service.setOpen(open, store: store) }
+            withAnimation(IslandMotion.toggle(open)) { self.service.setOpen(open, store: store) }
             self.panel?.ignoresMouseEvents = !open
             if open { self.takeFocus() }
+        }
+    }
+}
+
+/// What opens the island's full view. Leaving the island always closes it at once.
+enum IslandOpenMode: String, CaseIterable, Identifiable {
+    case hover, delayed, click
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .hover: "Hover"
+        case .delayed: "Hover, after a pause"
+        case .click: "Click"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .hover: "Opens as soon as the pointer rests on the island"
+        case .delayed: "Opens when the pointer stays on the island for a moment, so passing over it does nothing"
+        case .click: "Opens only when you click the island"
+        }
+    }
+
+    static let defaultPause = 0.25
+
+    /// Seconds the pointer must rest before the island opens; nil never opens on hover. `pause` is the user's setting.
+    func delay(pause: Double?) -> Double? {
+        switch self {
+        case .hover: 0.08
+        case .delayed: pause ?? Self.defaultPause
+        case .click: nil
         }
     }
 }

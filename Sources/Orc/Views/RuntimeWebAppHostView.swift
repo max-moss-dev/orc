@@ -339,6 +339,9 @@ private struct RuntimeWebView: NSViewRepresentable {
                     },
                     get island() { return this.surface('island'); },
                     app: { open() { return window.orc.invoke('openSelf'); } },
+                    ai: {
+                        generateImage(options) { return window.orc.invoke('generateImage', options || {}); }
+                    },
                     settings: {
                         values: \(settingsJSONString),
                         listeners: new Set(),
@@ -436,6 +439,32 @@ private struct RuntimeWebView: NSViewRepresentable {
                         }
                         AppLog.info("Media capture requested by \(origin.host) type=\(type.rawValue)", source: "web", app: miniApp.logKey)
                         decisionHandler(.prompt)
+                }
+
+                // MARK: Files: <input type="file"> and downloads
+
+                func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+                        let app = miniApp.logKey
+                        MainActor.assumeIsolated { WebFileTransfers.chooseFiles(parameters, from: webView, app: app, completion: completionHandler) }
+                }
+
+                func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                        let download = MainActor.assumeIsolated { WebFileTransfers.shouldDownload(navigationAction) }
+                        decisionHandler(download ? .download : .allow)
+                }
+
+                func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+                        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
+                }
+
+                func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+                        let app = miniApp.logKey
+                        MainActor.assumeIsolated { WebFileTransfers.adopt(download, app: app) }
+                }
+
+                func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+                        let app = miniApp.logKey
+                        MainActor.assumeIsolated { WebFileTransfers.adopt(download, app: app) }
                 }
 
                 // MARK: Page health
