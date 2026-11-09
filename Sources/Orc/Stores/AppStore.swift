@@ -458,6 +458,63 @@ final class AppStore: ObservableObject {
         if !shown { IslandService.shared.prune(in: self) }
     }
 
+    func setIslandHUD(_ kind: IslandHUD.Kind, on: Bool) {
+        var updated = settings
+        var off = Set(updated.islandHUDOff ?? [])
+        if on { off.remove(kind.rawValue) } else { off.insert(kind.rawValue) }
+        updated.islandHUDOff = off.isEmpty ? nil : off.sorted()
+        if updated != settings { settings = updated }
+    }
+
+    func setIslandNotificationsAlsoMacOS(_ also: Bool) {
+        var updated = settings
+        updated.islandNotificationsAlsoMacOS = also ? true : nil
+        if updated != settings { settings = updated }
+    }
+
+    func setIslandTracked(_ id: UUID, tracked: Bool) {
+        var updated = settings
+        var list = Set(updated.islandTrackedApps ?? [])
+        if tracked { list.insert(id.uuidString) } else { list.remove(id.uuidString) }
+        updated.islandTrackedApps = list.isEmpty ? nil : list.sorted()
+        if updated != settings { settings = updated }
+        SurfacePages.emit(appID: id, zone: .island, type: "track", data: ["zone": SurfaceZone.island.rawValue, "tracked": tracked])
+        SurfacePages.emit(appID: id, zone: .main, type: "track", data: ["zone": SurfaceZone.island.rawValue, "tracked": tracked])
+    }
+
+    func setIslandCloseDelay(_ seconds: Double) {
+        var updated = settings
+        updated.islandCloseDelay = seconds == IslandService.defaultCloseDelay ? nil : seconds
+        if updated != settings { settings = updated }
+    }
+
+    func setIslandAnnounceSeconds(_ seconds: Double) {
+        var updated = settings
+        updated.islandAnnounceSeconds = seconds == IslandService.defaultAnnounceSeconds ? nil : seconds
+        if updated != settings { settings = updated }
+    }
+
+    func setIslandKeepPausedMedia(_ keep: Bool) {
+        var updated = settings
+        updated.islandKeepPausedMedia = keep ? true : nil
+        if updated != settings { settings = updated }
+    }
+
+    func setIslandMiniFollowsOpened(_ follows: Bool) {
+        var updated = settings
+        updated.islandMiniFollowsOpened = follows ? nil : false
+        if updated != settings { settings = updated }
+    }
+
+    /// Lets an app announce its processes in the island when something of it starts waiting, or keeps it quiet.
+    func setIslandAnnounces(_ id: UUID, allowed: Bool) {
+        var updated = settings
+        var quiet = Set(updated.islandQuietApps ?? [])
+        if allowed { quiet.remove(id.uuidString) } else { quiet.insert(id.uuidString) }
+        updated.islandQuietApps = quiet.isEmpty ? nil : quiet.sorted()
+        if updated != settings { settings = updated }
+    }
+
     func setIslandTitleMode(_ mode: IslandTitleMode) {
         var updated = settings
         updated.islandTitleMode = mode.rawValue

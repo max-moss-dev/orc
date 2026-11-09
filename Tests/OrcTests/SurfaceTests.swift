@@ -71,4 +71,51 @@ import Testing
         let content = try IslandContent(params: ["title": "x", "actions": [["id": "show", "title": "Open", "open": true], ["id": "stop", "title": "Stop"]]])
         #expect(content.actions.map(\.opens) == [true, false])
     }
+
+    @Test func mediaStyleKeepsSafeArtworkOnly() throws {
+        let media = try IslandContent(params: ["style": "media", "image": "https://i.ytimg.com/a.jpg", "playing": false])
+        #expect(media.style == .media)
+        #expect(media.image == "https://i.ytimg.com/a.jpg")
+        #expect(media.playing == false)
+        #expect(try IslandContent(params: ["title": "x", "style": "hologram"]).style == .status)
+        for unsafe in ["http://x/a.jpg", "file:///etc/passwd", "data:image/svg+xml;base64,AA==", "/Users/a.png"] {
+            #expect(try IslandContent(params: ["title": "x", "image": unsafe]).image == nil)
+        }
+        #expect(try IslandContent(params: ["image": "data:image/png;base64,AA=="]).image != nil)
+        let huge = "data:image/png;base64," + String(repeating: "A", count: IslandContent.maxImageLength)
+        #expect(try IslandContent(params: ["title": "x", "image": huge]).image == nil)
+    }
+
+    @Test func liveTimeCountsDownAndUp() throws {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let ms = now.timeIntervalSince1970 * 1000
+        let down = try IslandContent(params: ["endsAt": ms + 65_500, "trailing": "ignored"])
+        #expect(down.ticks)
+        #expect(down.trailingText(at: now) == "1:06")
+        #expect(down.trailingText(at: now.addingTimeInterval(120)) == "0:00")
+        let up = try IslandContent(params: ["title": "Task", "startedAt": ms - 3_723_900])
+        #expect(up.trailingText(at: now) == "1:02:03")
+        let both = try IslandContent(params: ["title": "x", "endsAt": ms + 1000, "startedAt": ms])
+        #expect(both.startedAt == nil)
+        #expect(try IslandContent(params: ["title": "x", "trailing": "3:42"]).trailingText(at: now) == "3:42")
+    }
+
+    @Test func levelsAndKeys() throws {
+        #expect(try IslandContent(params: ["title": "x"]).level == .live)
+        #expect(try IslandContent(params: ["title": "x", "level": "attention"]).level == .attention)
+        #expect(try IslandContent(params: ["title": "x", "level": "urgent!!"]).level == .live)
+        #expect(IslandContent.key(from: [:]) == "main")
+        #expect(IslandContent.key(from: ["id": "  "]) == "main")
+        #expect(IslandContent.key(from: ["id": " session-2 "]) == "session-2")
+        #expect(IslandContent.key(from: ["id": String(repeating: "a", count: 100)]).count == 60)
+    }
+
+    @Test func overviewGrowsWithRowsAndProgress() throws {
+        let plain = try IslandContent(params: ["title": "Done"])
+        let moving = try IslandContent(params: ["title": "Song", "progress": 0.3])
+        let one = IslandGeometry.overviewHeight([plain])
+        #expect(IslandGeometry.overviewHeight([moving]) == one + IslandGeometry.overviewProgress)
+        #expect(IslandGeometry.overviewHeight([plain, plain]) == one + IslandGeometry.overviewRow + IslandGeometry.overviewSpacing)
+        #expect(IslandGeometry.overviewHeight([]) < one + IslandGeometry.overviewRow)
+    }
 }

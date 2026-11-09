@@ -47,6 +47,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DeliveryServer.shared.startIfEnabled()
         Task { @MainActor in
             IslandController.shared.install(store: .shared)
+            IslandIngress.shared.start()
+            SystemHUD.shared.start()
             MenuBarOverflow.shared.start()
         }
 

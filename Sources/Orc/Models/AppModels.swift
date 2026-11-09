@@ -699,6 +699,26 @@ struct AppSettings: Codable, Equatable, Sendable {
     var islandEnabled: Bool?
     /// Ids of apps that declare the island but are kept out of it. Nil or empty shows every island app.
     var islandHiddenApps: [String]?
+    /// Ids of island apps whose waiting items stay in the Waiting list without opening the island by themselves.
+    var islandQuietApps: [String]?
+    /// Seconds a process that starts (or starts waiting) is announced in a larger island before it settles. Nil means 3;
+    /// 0 turns announcing off.
+    var islandAnnounceSeconds: Double?
+    /// Nil or false: a paused process (`playing: false`) leaves the island until it runs again. True keeps it.
+    var islandKeepPausedMedia: Bool?
+    /// Nil or true: the process last opened in the island takes the closed island. False: it keeps what it shows.
+    var islandMiniFollowsOpened: Bool?
+    /// Programs outside Orc that asked to show in the island (`orc-island`, agent hooks), with the user's answer.
+    var islandSources: [IslandSource]?
+    /// `IslandHUD.Kind` raw values the island does not show (volume, brightness, keyboard, battery). Nil shows all.
+    var islandHUDOff: [String]?
+    /// Ids of island apps the user added with + to show all the time (the app hears it as `tracked`, for example Memory &
+    /// CPU then shows its status even while its tab is closed).
+    var islandTrackedApps: [String]?
+    /// Seconds the island stays after the pointer leaves it. Nil means 0.4.
+    var islandCloseDelay: Double?
+    /// Nil or false: while the island is on, Orc's notifications show there and not as macOS banners. True: both.
+    var islandNotificationsAlsoMacOS: Bool?
     /// `IslandTitleMode` raw value: what the closed island shows of an app's title. Nil means `short`.
     var islandTitleMode: String?
     /// `IslandOpenMode` raw value: what opens the full island view. Nil means `delayed`. Closing is always on leaving.

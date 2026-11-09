@@ -37,4 +37,10 @@ extension View {
     func compatDefaultScrollAnchorBottom() -> some View {
         if #available(macOS 14, *) { defaultScrollAnchor(.bottom) } else { self }
     }
+
+    /// A symbol that swaps (play / pause) with the system's replace effect from macOS 14; a plain swap on 13.
+    @ViewBuilder
+    func compatSymbolReplace() -> some View {
+        if #available(macOS 14, *) { contentTransition(.symbolEffect(.replace)) } else { self }
+    }
 }

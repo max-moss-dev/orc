@@ -121,7 +121,7 @@ enum RuntimeBridgeDispatcher {
         return result
     }
 
-    static let surfaceMethods: Set<String> = ["getSurfaces", "surfaceUpdate", "surfaceEnd", "surfaceResize", "surfacePost"]
+    static let surfaceMethods: Set<String> = ["getSurfaces", "surfaceUpdate", "surfaceEnd", "surfaceResize", "surfacePost", "surfaceTracked"]
 
     /// `orc.surfaces` and `orc.surface(zone)`: zones of the app on this Mac besides its main page. Using a zone needs
     /// the app to declare it in the manifest's `surfaces`.
@@ -130,6 +130,9 @@ enum RuntimeBridgeDispatcher {
         switch method {
         case "getSurfaces":
             return ["device": DeliveryTarget.mac.rawValue, "surfaces": manifest.surfaceList(on: .mac)]
+        case "surfaceTracked":
+            // Added with + in the island: the app should keep its status up all the time.
+            return ["tracked": (AppStore.shared.settings.islandTrackedApps ?? []).contains(miniApp.id.uuidString)]
         case "surfacePost":
             let from = SurfaceZone(rawValue: params["from"] as? String ?? "") ?? .main
             let to = (params["zone"] as? String).flatMap(SurfaceZone.init(rawValue:))
@@ -151,8 +154,9 @@ enum RuntimeBridgeDispatcher {
         }
         let island = IslandService.shared
         switch method {
-        case "surfaceUpdate": island.update(miniApp, content: try IslandContent(params: params))
-        case "surfaceEnd": island.end(miniApp)
+        case "surfaceUpdate": island.update(miniApp, key: IslandContent.key(from: params), content: try IslandContent(params: params))
+        // Without an id, end() ends every activity of the app, as it did when an app had only one.
+        case "surfaceEnd": island.end(appID: miniApp.id, key: params["id"] == nil ? nil : IslandContent.key(from: params))
         default:
             guard let height = params["height"] as? NSNumber else { throw BridgeError(code: "invalid_parameters", message: "Missing height") }
             island.resize(miniApp, height: CGFloat(height.doubleValue))

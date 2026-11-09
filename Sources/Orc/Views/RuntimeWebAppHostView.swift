@@ -121,6 +121,7 @@ private struct RuntimeWebView: NSViewRepresentable {
             webView.menuAppID = miniApp.id
             webView.reloadAction = { Task { @MainActor in store.reloadPage(of: app) } }
         }
+        if surface == .island { webView.islandAppID = miniApp.id }
         SurfacePages.register(webView, appID: miniApp.id, zone: surface)
         webView.uiDelegate = context.coordinator
         webView.navigationDelegate = context.coordinator
@@ -329,7 +330,8 @@ private struct RuntimeWebView: NSViewRepresentable {
                         return {
                             zone,
                             update(content) { return orc.invoke('surfaceUpdate', Object.assign({}, content || {}, { zone })); },
-                            end() { return orc.invoke('surfaceEnd', { zone }); },
+                            end(id) { return orc.invoke('surfaceEnd', id == null ? { zone } : { zone, id: String(id) }); },
+                            tracked() { return orc.invoke('surfaceTracked', { zone }).then(r => !!(r && r.tracked)); },
                             resize(size) { return orc.invoke('surfaceResize', Object.assign({}, typeof size === 'number' ? { height: size } : (size || {}), { zone })); },
                             post(data) { return orc.surfaces.post(data, zone); },
                             on(type, callback) {

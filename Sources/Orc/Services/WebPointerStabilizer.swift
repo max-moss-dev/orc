@@ -179,8 +179,16 @@ final class OrcWebView: WKWebView {
     // The browser's own context menu (Back, Inspect Element) is dropped. The page still gets its `contextmenu`
     // event, so an app can offer its own right-click actions (calling `preventDefault` hides this menu entirely).
     // When the app has none, the menu shows what the user pinned (Reload by default) and "Customize Menu" to pick more.
+    /// Set for an island page: right-click gives the island's own menu for the app (open, show in the notch, keep,
+    /// close), with Reload.
+    var islandAppID: UUID?
+
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         menu.removeAllItems()
+        if let islandAppID {
+            MainActor.assumeIsolated { IslandAppMenu.fill(menu, appID: islandAppID, reload: { [weak self] in self?.reload() }) }
+            return
+        }
         guard menuAppID != nil else { return }
         let pinned = Self.pinnedMenuItems()
         for choice in Self.menuChoices where pinned.contains(choice.id) {

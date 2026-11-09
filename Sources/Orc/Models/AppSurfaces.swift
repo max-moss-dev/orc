@@ -128,8 +128,40 @@ struct IslandContent: Equatable, Sendable {
         var opens = false
     }
 
+    /// How the closed island draws the activity. Unknown names fall back to `status`.
+    enum Style: String, Sendable {
+        /// Icon left of the camera; trailing text and/or a progress ring right of it.
+        case status
+        /// Playback: artwork left of the camera, a moving equalizer right of it (still while paused), no ring.
+        case media
+    }
+
+    /// How much the activity asks of the user. Unknown names fall back to `live`.
+    enum Level: String, Sendable {
+        /// Background info: in the open island, never pushed into the closed one ahead of something live.
+        case ambient
+        /// Something running (playback, a timer, a build). The default.
+        case live
+        /// Waits for the user (a question, a finished job, an approval): goes to the Waiting page, takes the closed
+        /// island and opens it briefly when it arrives.
+        case attention
+    }
+
+    var style: Style = .status
+    var level: Level = .live
     /// SF Symbol shown in the left ear; nil shows the app's own icon.
     var icon: String?
+    /// Artwork for `media` (an https URL or a data:image URL); shown instead of the icon.
+    var image: String?
+    /// Whether the process runs now. False is paused: the equalizer stops for `media`, and the island leaves paused
+    /// processes out unless the user keeps them (Settings in the island → Paused). Nil counts as running.
+    var playing: Bool?
+    /// Live time drawn by Orc each second, so the page need not send it: counts down to `endsAt`, or up from
+    /// `startedAt` (both in ms since 1970). Takes the place of `trailing` while set.
+    var endsAt: Date?
+    var startedAt: Date?
+    /// Length in seconds (a song, a video): with `progress`, the card shows the time played and the time left.
+    var duration: Double?
     var title: String
     var subtitle: String?
     /// Short text in the right ear, such as "3:42" or "12%".
@@ -158,7 +190,19 @@ struct IslandContent: Equatable, Sendable {
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : String(trimmed.prefix(limit))
         }
+        style = text("style", 20).flatMap(Style.init(rawValue:)) ?? .status
+        level = text("level", 20).flatMap(Level.init(rawValue:)) ?? .live
         icon = text("icon", 60)
+        // Cutting an image would break it, so one that is too long is dropped whole.
+        image = (params["image"] as? String).flatMap { $0.count <= Self.maxImageLength ? Self.safeImage($0) : nil }
+        playing = params["playing"] as? Bool
+        func date(_ key: String) -> Date? {
+            guard let ms = (params[key] as? NSNumber)?.doubleValue, ms.isFinite, ms > 0 else { return nil }
+            return Date(timeIntervalSince1970: ms / 1000)
+        }
+        duration = (params["duration"] as? NSNumber).map(\.doubleValue).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        endsAt = date("endsAt")
+        startedAt = endsAt == nil ? date("startedAt") : nil
         title = text("title", 80) ?? ""
         subtitle = text("subtitle", 160)
         trailing = text("trailing", 12)
@@ -169,8 +213,46 @@ struct IslandContent: Equatable, Sendable {
             return Action(id: String(id.prefix(40)), title: String(title.prefix(24)), icon: (item["icon"] as? String).map { String($0.prefix(60)) },
                           opens: item["open"] as? Bool ?? false)
         }
-        guard !title.isEmpty || trailing != nil || progress != nil || icon != nil else {
+        guard !title.isEmpty || trailing != nil || progress != nil || icon != nil || image != nil || endsAt != nil || startedAt != nil else {
             throw RuntimeBridgeDispatcher.BridgeError(code: "invalid_parameters", message: "Island content needs a title, trailing text, progress or icon")
         }
+    }
+}
+
+extension IslandContent {
+    /// Which of an app's activities a call is about: `id` in `update`/`end`, "main" when left out, so an app with one
+    /// activity never names it.
+    static func key(from params: [String: Any]) -> String {
+        guard let raw = params["id"] as? String else { return "main" }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "main" : String(trimmed.prefix(60))
+    }
+
+    /// Long enough for a small JPEG or PNG thumbnail as a data URL.
+    static let maxImageLength = 300_000
+
+    /// Keeps https URLs and data URLs of common bitmap types; anything else (file paths, http, SVG) is dropped.
+    static func safeImage(_ value: String) -> String? {
+        if value.hasPrefix("https://"), URL(string: value) != nil { return value }
+        for type in ["png", "jpeg", "jpg", "gif", "webp"] where value.hasPrefix("data:image/\(type);base64,") { return value }
+        return nil
+    }
+
+    /// The text for the right ear and the card at `now`: the live time when `endsAt` or `startedAt` is set, else `trailing`.
+    func trailingText(at now: Date) -> String? {
+        if let endsAt { return Self.clock(max(0, endsAt.timeIntervalSince(now))) }
+        if let startedAt { return Self.clock(max(0, now.timeIntervalSince(startedAt)), roundingUp: false) }
+        return trailing
+    }
+
+    /// Whether the right side changes by itself each second.
+    var ticks: Bool { endsAt != nil || startedAt != nil }
+
+    /// "4:05" under an hour, "1:02:03" from an hour on. A countdown rounds up, so it shows 0:00 only at the end;
+    /// a count-up rounds down, so it shows 0:01 only after a full second.
+    static func clock(_ seconds: TimeInterval, roundingUp: Bool = true) -> String {
+        let total = Int(seconds.rounded(roundingUp ? .up : .down))
+        let (h, m, s) = (total / 3600, total % 3600 / 60, total % 60)
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
 }

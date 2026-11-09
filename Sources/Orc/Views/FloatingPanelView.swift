@@ -293,6 +293,13 @@ struct FloatingPanelView: View {
         .onReceive(NotificationCenter.default.publisher(for: .orcChatSelectionChanged)) { _ in saveWorkspace() }
         .onChangeCompat(of: selectedID) { _ in
             if let app = selectedApp { Task { await versionControl.refresh(app) } }
+            // The app opened last in Orc is what the closed island shows while it runs something.
+            IslandService.shared.focus(selectedApp?.id)
+        }
+        // Coming back to Orc on an app's tab counts as opening that app too.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            guard (note.object as? NSWindow) !== IslandController.shared.panelWindow else { return }
+            IslandService.shared.focus(selectedApp?.id)
         }
         .onChangeCompat(of: store.allMiniApps.map(\.id)) { ids in
             restoreWorkspace()

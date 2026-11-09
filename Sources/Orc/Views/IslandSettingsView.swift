@@ -5,6 +5,7 @@ import SwiftUI
 struct IslandSettingsView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var service: IslandService
+    @State private var claudeConnected = ClaudeCodeHooks.isConnected()
 
     var body: some View {
         let apps = service.islandCapableApps(in: store)
@@ -24,6 +25,62 @@ struct IslandSettingsView: View {
                     }
                 }
             }
+            if !apps.isEmpty {
+                row("Announces") {
+                    chips {
+                        ForEach(apps, id: \.id) { app in
+                            let allowed = service.mayAnnounce(app.id, in: store)
+                            IslandChip(title: app.name, icon: allowed ? "bell.fill" : "bell.slash", on: allowed, check: true) {
+                                withAnimation(OrcMotion.snappy) { store.setIslandAnnounces(app.id, allowed: !allowed) }
+                            }
+                            .help(allowed ? "Shows a process of \(app.name) larger for a moment when it starts: click to keep it quiet"
+                                          : "Quiet: its processes join the list without being announced")
+                        }
+                    }
+                }
+            }
+            row("System") {
+                chips {
+                    ForEach(IslandHUD.Kind.allCases) { kind in
+                        let on = SystemHUD.enabled(kind, in: store)
+                        IslandChip(title: kind.title, icon: kind.icon, on: on, check: true) {
+                            withAnimation(OrcMotion.snappy) { store.setIslandHUD(kind, on: !on) }
+                        }
+                        .help(on ? "Shows \(kind.title.lowercased()) changes in the island: click to stop" : "Click to show \(kind.title.lowercased()) changes in the island")
+                    }
+                }
+            }
+            row("Notices") {
+                chips {
+                    let also = store.settings.islandNotificationsAlsoMacOS ?? false
+                    IslandChip(title: "Island", on: !also) { withAnimation(OrcMotion.snappy) { store.setIslandNotificationsAlsoMacOS(false) } }
+                        .help("Orc's notifications show in the island only")
+                    IslandChip(title: "Island + macOS", on: also) { withAnimation(OrcMotion.snappy) { store.setIslandNotificationsAlsoMacOS(true) } }
+                        .help("Orc's notifications show in the island and as macOS banners")
+                }
+            }
+            row("Outside") {
+                chips {
+                    IslandChip(title: claudeConnected ? "Claude Code hooks" : "Connect Claude Code", icon: "sparkle", on: claudeConnected, check: true) {
+                        do {
+                            try ClaudeCodeHooks.setConnected(!claudeConnected)
+                            claudeConnected = ClaudeCodeHooks.isConnected()
+                            // Connecting is the user's yes: Claude Code does not ask again in the island.
+                            if claudeConnected { IslandIngress.shared.allow(key: "claude-code") }
+                        } catch {
+                            AppLog.error("Claude Code hooks: \(error.localizedDescription)", source: "island")
+                        }
+                    }
+                    .help(claudeConnected ? "Claude Code reports its sessions here (hooks in ~/.claude/settings.json). Click to remove the hooks"
+                                          : "Adds Orc's hooks to ~/.claude/settings.json (a backup is kept), so Claude Code shows work, questions and Allow / Deny here")
+                    ForEach(store.settings.islandSources ?? [], id: \.id) { source in
+                        IslandChip(title: source.name, icon: source.icon, on: source.allowed, check: true) {
+                            withAnimation(OrcMotion.snappy) { IslandIngress.shared.setAllowed(source, !source.allowed) }
+                        }
+                        .help(source.allowed ? "Allowed to show in the island: click to refuse \(source.name)" : "Refused: click to allow \(source.name)")
+                    }
+                }
+            }
             row("Opens on") {
                 chips {
                     ForEach(IslandOpenMode.allCases) { mode in
@@ -34,14 +91,42 @@ struct IslandSettingsView: View {
                     }
                 }
             }
-            row("Closed") {
+            row("Announce") {
                 chips {
-                    ForEach(IslandTitleMode.allCases) { mode in
-                        IslandChip(title: mode.title, on: service.titleMode(in: store) == mode) {
-                            withAnimation(OrcMotion.snappy) { store.setIslandTitleMode(mode) }
+                    ForEach([0.0, 2, 3, 5], id: \.self) { seconds in
+                        IslandChip(title: seconds == 0 ? "Off" : "\(Int(seconds)) s", on: service.announceSeconds(in: store) == seconds) {
+                            withAnimation(OrcMotion.snappy) { store.setIslandAnnounceSeconds(seconds) }
                         }
-                        .help(mode.help)
+                        .help(seconds == 0 ? "New processes join the list without being shown larger" : "How long a new process is shown larger before it settles")
                     }
+                }
+            }
+            row("Closes") {
+                chips {
+                    ForEach([0.0, 0.4, 0.8, 1.5], id: \.self) { seconds in
+                        IslandChip(title: seconds == 0 ? "At once" : "After \(seconds.formatted()) s", on: IslandService.closeDelay(in: store) == seconds) {
+                            withAnimation(OrcMotion.snappy) { store.setIslandCloseDelay(seconds) }
+                        }
+                        .help("How long the island stays after the pointer leaves it")
+                    }
+                }
+            }
+            row("Paused") {
+                chips {
+                    let keep = store.settings.islandKeepPausedMedia ?? false
+                    IslandChip(title: "Leaves", on: !keep) { withAnimation(OrcMotion.snappy) { store.setIslandKeepPausedMedia(false) } }
+                        .help("A paused process (music, a timer) leaves the island until it runs again")
+                    IslandChip(title: "Stays", on: keep) { withAnimation(OrcMotion.snappy) { store.setIslandKeepPausedMedia(true) } }
+                        .help("Paused processes stay in the island")
+                }
+            }
+            row("Notch") {
+                chips {
+                    let follows = store.settings.islandMiniFollowsOpened ?? true
+                    IslandChip(title: "Last opened", on: follows) { withAnimation(OrcMotion.snappy) { store.setIslandMiniFollowsOpened(true) } }
+                        .help("The process you opened last in the island shows in the closed island")
+                    IslandChip(title: "Keeps first", on: !follows) { withAnimation(OrcMotion.snappy) { store.setIslandMiniFollowsOpened(false) } }
+                        .help("The closed island keeps the process it shows until that one stops")
                 }
             }
             HStack {

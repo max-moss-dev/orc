@@ -112,12 +112,55 @@ struct IslandGeometry: Equatable {
     /// Sideways shift of the pill on a screen without a notch.
     var offsetX: CGFloat = 0
 
-    static let earWidth: CGFloat = 76
-    static let openWidth: CGFloat = 480
+    static let earWidth: CGFloat = 30
+    /// Between a mark and its value in the closed island, and between the camera and what sits beside it.
+    static let chipSpacing: CGFloat = 8
+    static let notchGap: CGFloat = 8
+    /// Space between the island's edge and what an ear shows, closed.
+    static let earPadding: CGFloat = 11
+    /// Cover art beside the camera for `media` activities.
+    static let compactArtwork: CGFloat = 22
+    static let equalizerBar: CGFloat = 2.5
+    static let equalizerGap: CGFloat = 2
+    /// Cover art in the open media card, and the card's height (top padding, cover, gap, line, gap, controls, bottom).
+    static let mediaArtwork: CGFloat = 64
+    static let mediaCardHeight: CGFloat = 8 + 64 + 12 + 14 + 12 + 44 + 10
+    static var equalizerWidth: CGFloat { equalizerBar * 5 + equalizerGap * 4 }
+    /// The outward curves where the island's top meets the menu bar, like the notch's own shoulders.
+    static let flare: CGFloat = 6
+
+    /// The overview: one row per activity, with a line under it for progress.
+    static let overviewRow: CGFloat = 44
+    static let overviewProgress: CGFloat = 8
+    static let overviewSpacing: CGFloat = 6
+    static func overviewHeight(_ rows: [IslandContent]) -> CGFloat {
+        let list = rows.reduce(CGFloat(0)) { $0 + overviewRow + ($1.progress == nil ? 0 : overviewProgress) }
+            + overviewSpacing * CGFloat(max(0, rows.count - 1))
+        return 6 + list + 10
+    }
+    static let openWidth: CGFloat = 380
+    /// How far outside the open (or previewing) island the pointer may go before it closes: each side, and below.
+    static let keepOpenMargin: CGFloat = 18
+    static let keepOpenMarginBelow: CGFloat = 28
+    /// The announcement of a process that just started: a little wider and taller than the closed island.
+    static let bannerWidth: CGFloat = 320
+    static let bannerHeight: CGFloat = 52
+    /// The preview: the closed island's row with one line of detail under it.
+    static let previewGrow: CGFloat = 10
+    /// The launcher: app tiles, four to a row.
+    static let launcherColumns = 4
+    static let launcherTile: CGFloat = 66
+    static func launcherHeight(_ count: Int) -> CGFloat {
+        let rows = max(1, Int(ceil(Double(count) / Double(launcherColumns))))
+        return min(maxBodyHeight, 10 + CGFloat(rows) * launcherTile + CGFloat(rows - 1) * 6 + 12)
+    }
+    static let previewLine: CGFloat = 26
+    /// The bar of a system change (volume, brightness) right of the camera.
+    static let hudBar: CGFloat = 80
     static let windowWidth: CGFloat = 640
-    static let maxBodyHeight: CGFloat = 360
+    static let maxBodyHeight: CGFloat = 480
     /// The settings view inside the open island.
-    static let settingsHeight: CGFloat = 196
+    static let settingsHeight: CGFloat = 455
     static let defaultPageHeight: CGFloat = 150
 
     /// Display names for the settings picker.
@@ -154,12 +197,13 @@ struct IslandGeometry: Equatable {
 /// little past its size and settles), closes on a tighter spring that only just settles, and its content arrives a beat
 /// after the shape, sharpening from a slight blur and scale.
 enum IslandMotion {
-    static let open = OrcMotion.bouncy
-    static let close = OrcMotion.snappy
+    /// Opening grows on a soft spring that settles without a visible bounce, like macOS's own panels; closing is quicker.
+    static let open = Animation.spring(response: 0.36, dampingFraction: 0.88)
+    static let close = Animation.spring(response: 0.26, dampingFraction: 1)
     static let swipe = OrcMotion.smooth
     /// The content follows the shape: a touch later on open, and gone quickly on close so the shape shrinks clean.
-    static let contentIn = Animation.spring(response: 0.42, dampingFraction: 0.82).delay(0.05)
-    static let contentOut = Animation.easeOut(duration: 0.12)
+    static let contentIn = Animation.spring(response: 0.34, dampingFraction: 0.9).delay(0.04)
+    static let contentOut = Animation.easeOut(duration: 0.1)
     static func toggle(_ open: Bool) -> Animation { open ? self.open : close }
     /// How far content sits above its place while the island is closed, so it lowers into view on open.
     static let appearOffset: CGFloat = 10
@@ -172,14 +216,20 @@ final class IslandService: ObservableObject {
 
     struct Activity: Identifiable, Equatable {
         let appID: UUID
+        /// The app's own name for it (`id` in `orc.island.update`); "main" for an app with one activity.
+        var key: String = "main"
         var content: IslandContent
         var updatedAt: Date
-        var id: UUID { appID }
+        var id: String { "\(appID.uuidString)/\(key)" }
+        var waits: Bool { content.level == .attention }
     }
 
-    enum Phase: Equatable { case idle, compact, open }
+    /// `banner`: a process just started (or started waiting) and is announced in a larger island for a few seconds, or
+    /// the pointer rests on the island (the preview). `hud`: a system change in the notch row itself.
+    /// `preview`: the pointer rests on the closed island; it keeps its row and adds one line of detail below.
+    enum Phase: Equatable { case idle, compact, hud, preview, banner, open }
 
-    /// Newest first; the first one shows in the closed island.
+    /// Newest first.
     @Published private(set) var activities: [Activity] = [] {
         didSet { keepAwake(activities.isEmpty == false) }
     }
@@ -189,8 +239,6 @@ final class IslandService: ObservableObject {
     private var tickTimer: Timer?
     @Published private(set) var isOpen = false
     @Published var selectedAppID: UUID?
-    @Published private(set) var titleFlash = false
-    private var flashTask: Task<Void, Never>?
     @Published private(set) var pageHeights: [UUID: CGFloat] = [:]
     @Published private(set) var geometry = IslandGeometry.current(display: AppStore.shared.settings.islandDisplay,
                                                                   offsetX: AppStore.shared.settings.islandOffsetX)
@@ -213,6 +261,11 @@ final class IslandService: ObservableObject {
         return islandCapableApps(in: store).filter { !hidden.contains($0.id.uuidString) }
     }
 
+    /// Whether something of the app that starts waiting may open the island for a moment.
+    func mayAnnounce(_ appID: UUID, in store: AppStore) -> Bool {
+        !(store.settings.islandQuietApps ?? []).contains(appID.uuidString)
+    }
+
     func isShown(_ appID: UUID, in store: AppStore) -> Bool {
         !(store.settings.islandHiddenApps ?? []).contains(appID.uuidString)
     }
@@ -220,37 +273,168 @@ final class IslandService: ObservableObject {
     /// The settings view inside the open island (the gear in its corner), instead of the app.
     @Published var showingSettings = false
 
+    /// Apps the launcher offers: island apps with nothing running (kept ones too, so music or a task can be started).
+    func launcherApps(in store: AppStore) -> [MiniAppDefinition] {
+        islandApps(in: store).filter { activity(for: $0.id) == nil }
+    }
+
+    func isTracked(_ appID: UUID, in store: AppStore) -> Bool { (store.settings.islandTrackedApps ?? []).contains(appID.uuidString) }
+
     /// The app shown when the island opens: the one picked, else the newest activity, else the first island app.
     func displayedApp(in store: AppStore) -> MiniAppDefinition? {
         let apps = islandApps(in: store)
         if let id = selectedAppID, let app = apps.first(where: { $0.id == id }) { return app }
-        if let id = activities.first?.appID, let app = apps.first(where: { $0.id == id }) { return app }
+        if let id = live.first?.appID, let app = apps.first(where: { $0.id == id }) { return app }
         return apps.first
     }
 
-    func activity(for appID: UUID) -> Activity? { activities.first { $0.appID == appID } }
+    /// The app's own status for its page: its newest activity that is not waiting for the user.
+    func activity(for appID: UUID) -> Activity? { live.first { $0.appID == appID } }
 
-    /// What the closed island shows: the status of the app the island was closed on, and nothing when that app has
-    /// sent none (the island hides) rather than another app's status. Before any app was picked, the newest activity.
-    var compactActivity: Activity? {
-        guard let id = selectedAppID else { return activities.first }
-        return activity(for: id)
+    /// Activities that wait for the user, newest first: the Waiting page.
+    var waiting: [Activity] { activities.filter(\.waits) }
+    /// Running processes on show: not closed by the user, and not paused (`playing: false`, playback or a timer) unless
+    /// paused ones are kept.
+    private var live: [Activity] { activities.filter { !$0.waits && isShown($0) } }
+
+    private func isShown(_ activity: Activity) -> Bool {
+        if activity.waits { return true }
+        if closedIDs.contains(activity.id) { return false }
+        let keepPaused = AppStore.shared.settings.islandKeepPausedMedia ?? false
+        return keepPaused || activity.content.playing != false
+    }
+
+    /// Running activities closed with the close button: they stay out of the island, however often the app updates them,
+    /// until the app ends them or they turn into something that waits for the user (a warning).
+    @Published private var closedIDs: Set<String> = []
+
+    /// The process that holds the closed island. A process that starts takes it only when it is free; one opened in the
+    /// island takes it on leaving (`islandMiniFollowsOpened`). When it stops or is closed, the newest other one takes over.
+    @Published private var miniID: String?
+
+    /// The app opened last (its tab in Orc, its page in the island, a row or button used in the island). While it runs
+    /// something, that is what the closed island shows (`islandMiniFollowsOpened`).
+    @Published private var focusAppID: UUID?
+
+    /// Called when the user opens or uses an app; the closed island follows it while it runs something. `explicit` is a
+    /// choice made in the island itself (a row, a button, an app's page): it always moves the closed island. Opening an
+    /// app's tab in Orc moves it only with Notch: Last opened.
+    func focus(_ appID: UUID?, explicit: Bool = false) {
+        guard let appID else { return }
+        // Opening the app again (in Orc, or in the island) brings back a process of it that was closed.
+        unhide(appID)
+        let follows = AppStore.shared.settings.islandMiniFollowsOpened ?? true
+        guard follows || explicit else { return }
+        if follows { focusAppID = appID }
+        if let own = activity(for: appID) { miniID = own.id }
+    }
+
+    /// The running process in the closed island: the opened app's, else the one holding it, else the newest (ambient
+    /// ones only when nothing else runs).
+    private var miniActivity: Activity? {
+        let follows = AppStore.shared.settings.islandMiniFollowsOpened ?? true
+        return (follows ? focusAppID.flatMap { activity(for: $0) } : nil)
+            ?? live.first { $0.id == miniID } ?? live.first { $0.content.level != .ambient } ?? live.first
+    }
+
+    /// What the closed island shows: something waiting for the user first, then the process holding it.
+    var compactActivity: Activity? { waiting.first ?? miniActivity }
+
+    // MARK: Pages
+
+    /// One page of the open island: the list of everything active, one app, or the launcher.
+    enum Page: Hashable {
+        case overview
+        case app(UUID)
+        case launcher
+
+        var appID: UUID? { if case .app(let id) = self { id } else { nil } }
+    }
+
+    /// The pages: home (the list of everything active, or the only running app itself) and the app opened from a row,
+    /// a header icon or a launcher tile. The launcher is not among them: only + opens it. A swipe only goes back from an
+    /// app to the list.
+    func pages(in store: AppStore) -> [Page] {
+        let apps = islandApps(in: store)
+        guard !apps.isEmpty else { return [] }
+        var pages: [Page] = []
+        if let home = homePage(in: store) { pages.append(home) }
+        if let id = openedAppID, !pages.contains(.app(id)), apps.contains(where: { $0.id == id }) { pages.append(.app(id)) }
+        return pages
+    }
+
+    /// The list, or the only running app when exactly one thing is active; nil when nothing is.
+    func homePage(in store: AppStore) -> Page? {
+        guard !overviewActivities.isEmpty else { return nil }
+        let running = islandApps(in: store).filter { activity(for: $0.id) != nil }
+        if running.count == 1, overviewActivities.count == 1 { return .app(running[0].id) }
+        return .overview
+    }
+
+    /// The app opened from a row or a launcher tile, shown until the user goes back or the island closes.
+    @Published private(set) var openedAppID: UUID?
+    @Published private(set) var showingLauncher = false
+
+    /// Opens an app in the island (a row, a launcher tile): its page or card, where it can be used or started. A process
+    /// of it that was closed comes back.
+    func launch(_ appID: UUID, store: AppStore) {
+        unhide(appID)
+        openedAppID = appID
+        showingLauncher = false
+        select(.app(appID), store: store)
+    }
+
+    /// Brings back the app's processes the user closed (it was opened again, from the launcher or in Orc).
+    func unhide(_ appID: UUID) {
+        let prefix = appID.uuidString + "/"
+        let gone = closedIDs.filter { $0.hasPrefix(prefix) }
+        if !gone.isEmpty { closedIDs.subtract(gone) }
+    }
+
+    /// Every activity on the overview, in its order: what waits for the user first, then what runs, ambient last.
+    var overviewActivities: [Activity] {
+        waiting + live.filter { $0.content.level != .ambient } + live.filter { $0.content.level == .ambient }
+    }
+
+    /// The page the next open goes to instead of home.
+    var nextOpenPage: Page?
+
+    /// The page in the open island: the launcher when picked (or when nothing runs), the opened app, else home.
+    func displayedPage(in store: AppStore) -> Page? {
+        if showingLauncher, !islandApps(in: store).isEmpty { return .launcher }
+        let pages = pages(in: store)
+        guard !pages.isEmpty else { return nil }
+        if let id = openedAppID, pages.contains(.app(id)) { return .app(id) }
+        return homePage(in: store) ?? .launcher
     }
 
     // MARK: Bridge
 
-    func update(_ app: MiniAppDefinition, content: IslandContent) {
+    func update(_ app: MiniAppDefinition, key: String = "main", content: IslandContent) {
+        update(appID: app.id, key: key, content: content)
+    }
+
+    /// `appID` is a mini app's id, or an outside source's (`IslandIngress`).
+    func update(appID: UUID, key: String = "main", content: IslandContent) {
         // An app switched off for the island keeps running, but its status stays out.
-        guard isShown(app.id, in: AppStore.shared) else { return }
-        if activity(for: app.id)?.content.title != content.title { flashTitle() }
-        var activity = Activity(appID: app.id, content: content, updatedAt: Date())
-        if let index = activities.firstIndex(where: { $0.appID == app.id }) {
-            // A changed value does not move the app to the front; only a new activity does.
+        guard isShown(appID, in: AppStore.shared) else { return }
+        var activity = Activity(appID: appID, key: key, content: content, updatedAt: Date())
+        let index = activities.firstIndex { $0.appID == appID && $0.key == key }
+        if activity.waits { closedIDs.remove(activity.id) }
+        // A process starts when it comes into view: it is new, it starts waiting, or paused playback plays again.
+        let wasShown = index.map { isShown(activities[$0]) && activities[$0].waits == activity.waits } ?? false
+        let starts = isShown(activity) && !wasShown
+        if let index, !starts {
+            // A changed value does not move the process to the front; only starting does.
             activity.updatedAt = activities[index].updatedAt
             activities[index] = activity
-        } else {
-            activities.insert(activity, at: 0)
+            return
         }
+        // The closed island keeps the process it holds; a process that starts takes it only when it is free.
+        if !activity.waits { miniID = miniActivity?.id ?? activity.id }
+        if let index { activities.remove(at: index) }
+        activities.insert(activity, at: 0)
+        if starts, mayAnnounce(appID, in: AppStore.shared) { announce(activity) }
     }
 
     private func keepAwake(_ needed: Bool) {
@@ -270,21 +454,136 @@ final class IslandService: ObservableObject {
         }
     }
 
-    /// Shows the title in the closed island for a moment (the "briefly" mode) when it appears or changes.
-    private func flashTitle() {
-        titleFlash = true
-        flashTask?.cancel()
-        flashTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard !Task.isCancelled else { return }
-            self?.titleFlash = false
+    func end(_ app: MiniAppDefinition) { end(appID: app.id) }
+
+    /// Ends one activity of the app, or all of them when `key` is nil.
+    func end(appID: UUID, key: String? = nil) {
+        let matches: (Activity) -> Bool = { $0.appID == appID && (key == nil || $0.key == key) }
+        if activities.contains(where: matches) { activities.removeAll(where: matches) }
+        let gone = closedIDs.filter { id in id.hasPrefix(appID.uuidString + "/") && (key == nil || id == "\(appID.uuidString)/\(key!)") }
+        if !gone.isEmpty { closedIDs.subtract(gone) }
+    }
+
+    /// The close button on an overview row. Something waiting goes away; something running is hidden until it ends or
+    /// warns (see `closedIDs`). Either way the app hears it as the action "dismiss".
+    func dismiss(_ activity: Activity) {
+        if activity.waits { end(appID: activity.appID, key: activity.key) } else { closedIDs.insert(activity.id) }
+        // Closed means gone from the island: its page does not stay open or come back on the next open.
+        if !activity.waits, openedAppID == activity.appID { openedAppID = nil }
+        // Closing what was added with + takes it off the list too, so it does not come straight back.
+        if isTracked(activity.appID, in: AppStore.shared) { AppStore.shared.setIslandTracked(activity.appID, tracked: false) }
+        if IslandIngress.shared.handles(activity.appID) {
+            IslandIngress.shared.action(nil, source: activity.appID, key: activity.key)
+            return
+        }
+        if activity.appID == Self.noticesID { noticeTargets[activity.key] = nil; return }
+        SurfacePages.emit(appID: activity.appID, type: "action",
+                          data: ["zone": SurfaceZone.island.rawValue, "id": "dismiss", "activity": activity.key])
+    }
+
+    // MARK: Announce
+
+    static let defaultAnnounceSeconds: Double = 3
+
+    /// How long the island stays after the pointer leaves it (and its margin), so slipping out and back keeps it open.
+    static let defaultCloseDelay: Double = 0.4
+    static func closeDelay(in store: AppStore) -> Double { store.settings.islandCloseDelay ?? defaultCloseDelay }
+
+    func announceSeconds(in store: AppStore) -> Double { store.settings.islandAnnounceSeconds ?? Self.defaultAnnounceSeconds }
+
+    /// The process being announced: the island grows a little to show it, then settles into the closed island.
+    @Published private(set) var announcing: String?
+    private var announceTask: Task<Void, Never>?
+
+    // MARK: System HUD and notifications
+
+    /// A system change on show (`SystemHUD`), for about a second and a half. It goes before an announcement.
+    @Published private(set) var hud: IslandHUD?
+    private var hudTask: Task<Void, Never>?
+
+    func showHUD(_ hud: IslandHUD) {
+        guard IslandController.shared.isShowing, !isOpen, !isRevealing else { return }
+        withAnimation(self.hud == nil ? IslandMotion.open : OrcMotion.snappy) { self.hud = hud }
+        hudTask?.cancel()
+        hudTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            guard let self, !Task.isCancelled else { return }
+            withAnimation(IslandMotion.close) { self.hud = nil }
         }
     }
 
-    func end(_ app: MiniAppDefinition) { end(appID: app.id) }
+    /// Orc's own notifications (a chat reply finished, an app's notice) as things that wait in the island.
+    static let noticesID = UUID(uuidString: "0BC0B1A5-0000-4000-8000-000000000001")!
+    private var noticeTargets: [String: UUID] = [:]
 
-    func end(appID: UUID) {
-        if activities.contains(where: { $0.appID == appID }) { activities.removeAll { $0.appID == appID } }
+    /// Shows a notification in the island; false when the island is off, so the caller uses a macOS banner instead.
+    func notify(title: String, body: String, appID: UUID?) -> Bool {
+        let store = AppStore.shared
+        guard store.settings.islandEnabled ?? true, IslandController.shared.isShowing else { return false }
+        let key = "notice-\(UUID().uuidString)"
+        let app = appID.flatMap { id in store.allMiniApps.first { $0.id == id } }
+        var content = IslandContent(icon: app.map { $0.icon.isEmpty ? "app.dashed" : $0.icon } ?? "bell.fill", title: title, subtitle: body,
+                                    actions: [.init(id: "open", title: "Open", icon: "arrow.up.forward.app")])
+        content.level = .attention
+        noticeTargets[key] = appID
+        // Older notices go once there are more than a handful.
+        let old = activities.filter { $0.appID == Self.noticesID }.dropFirst(5)
+        for notice in old { end(appID: Self.noticesID, key: notice.key) }
+        update(appID: Self.noticesID, key: key, content: content)
+        return true
+    }
+
+    private func openNotice(_ key: String, store: AppStore) {
+        let target = noticeTargets.removeValue(forKey: key)
+        end(appID: Self.noticesID, key: key)
+        withAnimation(IslandMotion.close) { setOpen(false, store: store) }
+        FloatingPanelController.shared.show(store: store)
+        if let target { store.requestedMiniAppID = target }
+    }
+
+    /// The pointer rests on the closed island (preview mode): it shows a small preview until a click opens it.
+    @Published private(set) var previewing = false
+
+    func setPreviewing(_ value: Bool) {
+        guard value != previewing else { return }
+        withAnimation(value ? IslandMotion.open : IslandMotion.close) { previewing = value }
+    }
+
+
+    /// Each side of a system change in the notch row: its symbol and name left of the camera, its bar or value right.
+    var hudEar: CGFloat {
+        guard let hud else { return IslandGeometry.earWidth }
+        let pad = IslandGeometry.earPadding, gap = IslandGeometry.notchGap
+        let left = pad + 18 + 6 + Self.textWidth(hud.label, .systemFont(ofSize: 12, weight: .semibold)) + gap
+        let right = gap + (hud.level != nil ? IslandGeometry.hudBar : Self.textWidth(hud.text, .systemFont(ofSize: 12, weight: .semibold))) + pad
+        return ceil(max(left, right, IslandGeometry.earWidth))
+    }
+
+    var announcedActivity: Activity? {
+        guard let announcing else { return nil }
+        return activities.first { $0.id == announcing && isShown($0) }
+    }
+
+    private func announce(_ activity: Activity) {
+        let store = AppStore.shared
+        let seconds = announceSeconds(in: store)
+        guard seconds > 0, !isOpen, IslandController.shared.isShowing, !isRevealing else { return }
+        // Something waiting stays up a little longer than a process that only started.
+        let duration = seconds + (activity.waits ? 2 : 0)
+        withAnimation(IslandMotion.open) { announcing = activity.id }
+        announceTask?.cancel()
+        announceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            withAnimation(IslandMotion.close) { self.announcing = nil }
+        }
+    }
+
+    /// The island opened, or the pointer came: the announcement gives way.
+    func stopAnnouncing() {
+        guard announcing != nil else { return }
+        announceTask?.cancel()
+        announcing = nil
     }
 
     func resize(_ app: MiniAppDefinition, height: CGFloat) {
@@ -293,14 +592,26 @@ final class IslandService: ObservableObject {
 
     /// Drops activities of apps that were deleted or no longer declare the island.
     func prune(in store: AppStore) {
-        let ids = Set(islandApps(in: store).map(\.id))
+        // Outside sources (`IslandIngress`) are not apps; their processes stay.
+        let ids = Set(islandApps(in: store).map(\.id)).union(IslandIngress.shared.sourceIDs).union([Self.noticesID])
         if activities.contains(where: { !ids.contains($0.appID) }) { activities.removeAll { !ids.contains($0.appID) } }
         if let id = selectedAppID, !ids.contains(id) { selectedAppID = nil }
     }
 
-    func sendAction(_ action: IslandContent.Action, to appID: UUID, store: AppStore) {
+    /// `key` names which of the app's activities the button was on; the page gets it as `activity`.
+    func sendAction(_ action: IslandContent.Action, to appID: UUID, key: String = "main", store: AppStore) {
+        focus(appID, explicit: true)
+        if appID == Self.noticesID {
+            openNotice(key, store: store)
+            return
+        }
+        if IslandIngress.shared.handles(appID) {
+            IslandIngress.shared.action(action.id, source: appID, key: key)
+            return
+        }
+        let data: [String: Any] = ["zone": SurfaceZone.island.rawValue, "id": action.id, "activity": key]
         guard action.opens else {
-            SurfacePages.emit(appID: appID, type: "action", data: ["zone": SurfaceZone.island.rawValue, "id": action.id])
+            SurfacePages.emit(appID: appID, type: "action", data: data)
             return
         }
         withAnimation(IslandMotion.close) { setOpen(false, store: store) }
@@ -308,7 +619,7 @@ final class IslandService: ObservableObject {
         // The tab is in front by now, so the page can move focus to the item the action is about.
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 250_000_000)
-            SurfacePages.emit(appID: appID, type: "action", data: ["zone": SurfaceZone.island.rawValue, "id": action.id])
+            SurfacePages.emit(appID: appID, type: "action", data: data)
         }
     }
 
@@ -328,19 +639,32 @@ final class IslandService: ObservableObject {
 
     func phase(in store: AppStore) -> Phase {
         if isRevealing { return .idle }
-        if isOpen && (displayedApp(in: store) != nil || showingSettings) { return .open }
+        if isOpen && (displayedPage(in: store) != nil || showingSettings) { return .open }
+        if hud != nil { return .hud }
+        if announcedActivity != nil { return .banner }
+        if previewing, compactActivity != nil { return .preview }
         return compactActivity == nil ? .idle : .compact
+    }
+
+    func bodyHeight(for page: Page?, in store: AppStore) -> CGFloat {
+        switch page {
+        case nil: return 0
+        case .overview: return min(IslandGeometry.maxBodyHeight, IslandGeometry.overviewHeight(overviewActivities.map(\.content)))
+        case .launcher: return IslandGeometry.launcherHeight(launcherApps(in: store).count)
+        case .app(let id): return bodyHeight(for: store.allMiniApps.first { $0.id == id })
+        }
     }
 
     func bodyHeight(for app: MiniAppDefinition?) -> CGFloat {
         guard let app else { return 0 }
         if app.runtimeWebManifest?.entry(for: .island) != nil { return pageHeights[app.id] ?? IslandGeometry.defaultPageHeight }
         let content = activity(for: app.id)?.content
+        if content?.style == .media { return IslandGeometry.mediaCardHeight - (content?.progress == nil ? 26 : 0) }
         return 64 + (content?.progress != nil ? 12 : 0) + (content?.actions.isEmpty == false ? 36 : 0)
     }
 
     func openMode(in store: AppStore) -> IslandOpenMode {
-        IslandOpenMode(rawValue: store.settings.islandOpenMode ?? "") ?? .delayed
+        IslandOpenMode(rawValue: store.settings.islandOpenMode ?? "") ?? .preview
     }
 
     func titleMode(in store: AppStore) -> IslandTitleMode {
@@ -351,55 +675,91 @@ final class IslandService: ObservableObject {
         ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 
-    /// Width the closed island gives the title: the mode's limit, less when the title is shorter; nil when no title shows.
-    func earTitleWidth(in store: AppStore) -> CGFloat? {
-        guard let title = compactActivity?.content.title, !title.isEmpty else { return nil }
-        let mode = titleMode(in: store)
-        guard let limit = mode.maxWidth, mode != .flash || titleFlash else { return nil }
-        let natural = Self.textWidth(title, .systemFont(ofSize: 12, weight: .semibold))
-        return min(limit, natural)
+    // MARK: Closed island
+
+    /// The width of an activity's mark beside the camera: its cover, else its icon.
+    static func glyphWidth(_ content: IslandContent) -> CGFloat {
+        content.image != nil ? IslandGeometry.compactArtwork : 15
     }
 
-    /// Each ear's width when closed: the icon and the title on the left, the value on the right, whichever needs more.
-    func compactEarWidth(in store: AppStore) -> CGFloat {
-        guard let content = compactActivity?.content else { return IslandGeometry.earWidth }
-        func width(_ text: String, _ font: NSFont) -> CGFloat { Self.textWidth(text, font) }
-        let title = earTitleWidth(in: store) ?? 0
-        let left = 12 + 13 + (title > 0 ? 6 + title : 0) + 10
-        let text = content.trailing.map { width($0, .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)) } ?? 0
+    /// The width of an activity's value: the equalizer for media, else the ring and the text (live time or `trailing`).
+    static func valueWidth(_ content: IslandContent, at now: Date = Date()) -> CGFloat {
+        if content.style == .media { return IslandGeometry.equalizerWidth }
+        let text = content.trailingText(at: now).map { textWidth($0, .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)) } ?? 0
         let ring: CGFloat = content.progress != nil ? 14 : 0
-        let right = 12 + text + ring + (text > 0 && ring > 0 ? 6 : 0) + 10
-        return max(IslandGeometry.earWidth, left, right)
+        return text + ring + (text > 0 && ring > 0 ? 5 : 0)
+    }
+
+    /// Each ear sized to what it holds, so the closed island is only as wide as its content and the two sides may differ:
+    /// the activity's mark left of the camera, its value right of it.
+    func compactEars(in store: AppStore) -> (left: CGFloat, right: CGFloat) {
+        guard let content = compactActivity?.content else { return (IslandGeometry.earWidth, IslandGeometry.earWidth) }
+        let pad = IslandGeometry.earPadding, gap = IslandGeometry.notchGap
+        let left = pad + Self.glyphWidth(content) + gap
+        let right = gap + Self.valueWidth(content) + pad
+        return (max(IslandGeometry.earWidth, ceil(left)), max(IslandGeometry.earWidth, ceil(right)))
+    }
+
+    /// Each ear of the preview: the closed island's wider ear, a little wider, so the island grows mostly downwards.
+    func previewEar(in store: AppStore) -> CGFloat {
+        let ears = compactEars(in: store)
+        return max(ears.left, ears.right) + IslandGeometry.previewGrow
+    }
+
+    /// How far the island's centre sits right of the notch's centre: the closed island's ears may differ in width.
+    func centerShift(in store: AppStore) -> CGFloat {
+        guard phase(in: store) == .compact else { return 0 }
+        let ears = compactEars(in: store)
+        return (ears.right - ears.left) / 2
+    }
+
+    /// The island on screen, for the pointer.
+    func islandRect(in store: AppStore) -> NSRect {
+        geometry.screenRect(for: size(in: store)).offsetBy(dx: centerShift(in: store), dy: 0)
     }
 
     func size(in store: AppStore) -> CGSize {
         let notch = geometry.notch
         switch phase(in: store) {
         case .idle: return notch
-        case .compact: return CGSize(width: notch.width + compactEarWidth(in: store) * 2, height: notch.height)
+        case .compact:
+            let ears = compactEars(in: store)
+            return CGSize(width: notch.width + ears.left + ears.right, height: notch.height)
+        case .hud:
+            return CGSize(width: notch.width + hudEar * 2, height: notch.height)
+        case .preview:
+            let ear = previewEar(in: store)
+            return CGSize(width: notch.width + ear * 2, height: notch.height + IslandGeometry.previewLine)
+        case .banner:
+            return CGSize(width: max(IslandGeometry.bannerWidth, notch.width + IslandGeometry.earWidth * 2),
+                          height: notch.height + IslandGeometry.bannerHeight)
         case .open:
             return CGSize(width: max(IslandGeometry.openWidth, notch.width + IslandGeometry.earWidth * 2),
-                          height: notch.height + (showingSettings ? IslandGeometry.settingsHeight : bodyHeight(for: displayedApp(in: store))))
+                          height: notch.height + (showingSettings ? IslandGeometry.settingsHeight : bodyHeight(for: displayedPage(in: store), in: store)))
         }
     }
 
-    /// Moves the open island to the next (+1) or previous (-1) island app. Stops at the first and the last app.
+    /// Moves the open island to the next (+1) or previous (-1) page. Stops at the first and the last page.
+    /// A sideways swipe only goes back: from an app (or the launcher) to the list, when there is a list.
     func step(_ delta: Int, store: AppStore) {
-        let apps = islandApps(in: store)
-        guard apps.count > 1, let current = displayedApp(in: store),
-              let index = apps.firstIndex(where: { $0.id == current.id }),
-              apps.indices.contains(index + delta) else { return }
-        select(apps[index + delta].id, store: store)
+        guard delta < 0, homePage(in: store) == .overview, let current = displayedPage(in: store), current != .overview else { return }
+        select(.overview, store: store)
     }
 
-    /// Shows another island app; it slides in from the side it sits on in the list.
-    func select(_ appID: UUID, store: AppStore) {
-        let apps = islandApps(in: store)
-        guard let current = displayedApp(in: store), current.id != appID,
-              apps.contains(where: { $0.id == appID }) else { return }
-        selectedAppID = appID
-        SurfacePages.emit(appID: current.id, type: "close", data: ["zone": SurfaceZone.island.rawValue])
-        SurfacePages.emit(appID: appID, type: "open", data: ["zone": SurfaceZone.island.rawValue])
+    func select(_ appID: UUID, store: AppStore) { select(.app(appID), store: store) }
+
+    /// Shows another page; it slides in from the side it sits on.
+    func select(_ page: Page, store: AppStore) {
+        let current = displayedPage(in: store)
+        guard current != page, page == .launcher || pages(in: store).contains(page) else { return }
+        if let id = current?.appID { SurfacePages.emit(appID: id, type: "close", data: ["zone": SurfaceZone.island.rawValue]) }
+        showingLauncher = page == .launcher
+        // Going home (or to the launcher) leaves the opened app; another app's page becomes the opened one.
+        if page == homePage(in: store) || page == .launcher { openedAppID = nil } else if let id = page.appID { openedAppID = id }
+        if let id = page.appID {
+            selectedAppID = id
+            SurfacePages.emit(appID: id, type: "open", data: ["zone": SurfaceZone.island.rawValue])
+        }
     }
 
     var isRevealing: Bool { revealUntil.map { $0 > Date() } ?? false }
@@ -408,8 +768,8 @@ final class IslandService: ObservableObject {
     func coveredStrip(in store: AppStore) -> (notch: NSRect?, ears: NSRect?) {
         let notch = geometry.hasNotch ? geometry.screenRect(for: geometry.notch) : nil
         guard IslandController.shared.isShowing, !isRevealing, phase(in: store) != .idle else { return (notch, nil) }
-        let width = size(in: store).width
-        return (notch, geometry.screenRect(for: CGSize(width: width, height: geometry.notch.height)))
+        let rect = islandRect(in: store)
+        return (notch, NSRect(x: rect.minX, y: geometry.screenFrame.maxY - geometry.notch.height, width: rect.width, height: geometry.notch.height))
     }
 
     /// Hides the island for a few seconds so `item` can be clicked, and clicks it when Orc has Accessibility access.
@@ -432,26 +792,47 @@ final class IslandService: ObservableObject {
 
     func setPinned(_ value: Bool, store: AppStore) {
         guard value != pinned else { return }
-        if value && displayedApp(in: store) == nil { return }
+        if value && displayedPage(in: store) == nil { return }
+        if value { stopAnnouncing() }
         pinned = value
         if value { setOpen(true, store: store) } else { IslandController.shared.closeIfOutside(store: store) }
     }
 
     /// The pin ends when there is nothing left to show.
     func dropPinIfEmpty(store: AppStore) {
-        if pinned && displayedApp(in: store) == nil { pinned = false }
+        if pinned && displayedPage(in: store) == nil { pinned = false }
     }
 
     func setOpen(_ open: Bool, store: AppStore) {
         guard open != isOpen else { return }
-        if open && (displayedApp(in: store) == nil || isRevealing) { return }
-        isOpen = open
-        if !open { showingSettings = false }
-        if let app = displayedApp(in: store) {
-            // The app seen last stays in the closed island (see `compactActivity`) and opens first next time.
-            if !open { selectedAppID = app.id }
-            SurfacePages.emit(appID: app.id, type: open ? "open" : "close", data: ["zone": SurfaceZone.island.rawValue])
+        // The page asked for, else the overview.
+        // The page asked for (the bubble, a notice); otherwise the island reopens where it was left: the app last viewed,
+        // or home. The launcher is never where it reopens.
+        if open {
+            showingLauncher = nextOpenPage == .launcher
+            if let id = nextOpenPage?.appID { openedAppID = id }
         }
+        nextOpenPage = nil
+        if open, pages(in: store).isEmpty { showingLauncher = true }
+        if open && (displayedPage(in: store) == nil || isRevealing) { return }
+        isOpen = open
+        if open {
+            stopAnnouncing()
+            hudTask?.cancel()
+            hud = nil
+        } else {
+            showingSettings = false
+        }
+        previewing = false
+        // The process last opened in the island takes the closed island on leaving.
+        if !open, case .app(let id)? = displayedPage(in: store) { focus(id, explicit: true) }
+        if let id = displayedPage(in: store)?.appID {
+            // The app seen last stays in the closed island (see `compactActivity`) and opens first next time.
+            if !open { selectedAppID = id }
+            SurfacePages.emit(appID: id, type: open ? "open" : "close", data: ["zone": SurfaceZone.island.rawValue])
+        }
+        // An app opened from the launcher leaves the pages with the island; the next open starts at the first page.
+        if !open { showingLauncher = false }
     }
 
     func refreshGeometry() {
@@ -487,6 +868,7 @@ final class IslandController {
     private var panel: IslandPanel?
     /// The island is on screen (it may still be only the notch).
     var isShowing: Bool { panel != nil }
+    var panelWindow: NSWindow? { panel }
     private var monitors: [Any] = []
     private var observers: [AnyCancellable] = []
     private var pendingToggle: Task<Void, Never>?
@@ -588,7 +970,8 @@ final class IslandController {
     /// pass through to the island page. Returns true when the event was used.
     private func handleScroll(_ event: NSEvent, store: AppStore) -> Bool {
         // The settings view scrolls its own rows sideways; swipes there do not switch apps.
-        guard let panel, event.window === panel, service.isOpen, !service.showingSettings, service.islandApps(in: store).count > 1 else { return false }
+        guard let panel, event.window === panel, service.isOpen, !service.showingSettings, service.homePage(in: store) == .overview,
+              service.displayedPage(in: store) != .overview else { return false }
         let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
         guard event.hasPreciseScrollingDeltas else {
             // A mouse wheel turned sideways (or with Shift): one app per notch, with a short pause between switches.
@@ -626,21 +1009,37 @@ final class IslandController {
     /// After the pin comes off: the island closes at once when the pointer is not on it.
     func closeIfOutside(store: AppStore) {
         guard let panel, service.isOpen, !menuOpen else { return }
-        let rect = service.geometry.screenRect(for: service.size(in: store)).insetBy(dx: -4, dy: -4)
-        guard !rect.contains(NSEvent.mouseLocation) else { return }
+        guard !contains(NSEvent.mouseLocation, store: store) else { return }
         withAnimation(IslandMotion.close) { service.setOpen(false, store: store) }
         panel.ignoresMouseEvents = true
         returnFocus()
     }
 
+    /// Over the island's shape. Once it is open or previewing, a margin around it (more below) still counts, so the
+    /// pointer can drift off the edge a little without closing it.
+    private func contains(_ point: NSPoint, store: AppStore) -> Bool {
+        let rect = service.islandRect(in: store)
+        guard service.isOpen || service.previewing else { return rect.insetBy(dx: -4, dy: -4).contains(point) }
+        let side = IslandGeometry.keepOpenMargin, below = IslandGeometry.keepOpenMarginBelow
+        // The top reaches past the screen's edge: a fast move up stops at the very last row of pixels, which a rect
+        // ending exactly at the edge does not contain.
+        return NSRect(x: rect.minX - side, y: rect.minY - below, width: rect.width + side * 2, height: rect.height + below + 8).contains(point)
+    }
+
     private func pointerMoved(store: AppStore) {
         guard let panel else { return }
         service.dropPinIfEmpty(store: store)
-        let size = service.size(in: store)
-        let rect = service.geometry.screenRect(for: size).insetBy(dx: -4, dy: -4)
-        let inside = rect.contains(NSEvent.mouseLocation)
-        let hasContent = service.displayedApp(in: store) != nil && !service.isRevealing
+        let point = NSEvent.mouseLocation
+        let inside = contains(point, store: store)
+        // Something to show, or (nothing running) the launcher, which a click on the notch opens.
+        let hasContent = (service.displayedPage(in: store) != nil || !service.islandApps(in: store).isEmpty) && !service.isRevealing
         panel.ignoresMouseEvents = !(inside && hasContent)
+        // Preview mode: resting on the closed island shows the preview; leaving the island ends it.
+        if service.openMode(in: store) == .preview, !service.isOpen {
+            // The preview goes the moment the pointer leaves; only the full island waits a moment (Closes).
+            service.setPreviewing(inside && hasContent)
+        }
+
         // Hovering, hover effects and the pointer only work in the key window, so the open island takes key status (the
         // app in front stays in front). Moving away gives the keyboard back.
         if inside && hasContent && service.isOpen { takeFocus() }
@@ -653,12 +1052,9 @@ final class IslandController {
             pendingToggle = nil
             returnFocus()
         } else if !inside && service.isOpen && !menuOpen {
-            // Closes the moment the pointer leaves, except while the covered-items menu is open below it.
-            pendingToggle?.cancel()
-            pendingToggle = nil
-            withAnimation(IslandMotion.close) { service.setOpen(false, store: store) }
-            panel.ignoresMouseEvents = true
-            returnFocus()
+            // Closes a moment after the pointer leaves (unless it comes back), except while the covered-items menu is
+            // open below it.
+            schedule(open: false, after: IslandService.closeDelay(in: store), store: store)
         } else {
             pendingToggle?.cancel()
             pendingToggle = nil
@@ -666,10 +1062,11 @@ final class IslandController {
     }
 
     /// Click mode: a click anywhere outside the open island closes it.
+    /// A click anywhere outside the open island closes it at once, in every mode (not the keep-open margin: that is
+    /// only for a drifting pointer). The pin keeps it open.
     private func outsideClick(store: AppStore) {
-        guard let panel, service.isOpen, !menuOpen, !service.pinned, service.openMode(in: store) == .click else { return }
-        let rect = service.geometry.screenRect(for: service.size(in: store)).insetBy(dx: -4, dy: -4)
-        guard !rect.contains(NSEvent.mouseLocation) else { return }
+        guard let panel, service.isOpen, !menuOpen, !service.pinned else { return }
+        guard !service.islandRect(in: store).insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) else { return }
         pendingToggle?.cancel()
         pendingToggle = nil
         withAnimation(IslandMotion.close) { service.setOpen(false, store: store) }
@@ -706,23 +1103,24 @@ final class IslandController {
             guard let self, !Task.isCancelled else { return }
             self.pendingToggle = nil
             // Still where it was when the timer started?
-            let rect = self.service.geometry.screenRect(for: self.service.size(in: store)).insetBy(dx: -4, dy: -4)
-            guard rect.contains(NSEvent.mouseLocation) == open else { return }
+            guard self.contains(NSEvent.mouseLocation, store: store) == open else { return }
             withAnimation(IslandMotion.toggle(open)) { self.service.setOpen(open, store: store) }
             self.panel?.ignoresMouseEvents = !open
-            if open { self.takeFocus() }
+            if open { self.takeFocus() } else { self.returnFocus() }
         }
     }
 }
 
 /// What opens the island's full view. Leaving the island always closes it at once.
 enum IslandOpenMode: String, CaseIterable, Identifiable {
-    case hover, delayed, click
+    /// Hovering shows a small preview of what the closed island holds; a click opens it fully.
+    case preview, hover, delayed, click
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .preview: "Preview, click"
         case .hover: "Hover"
         case .delayed: "Hover, after a pause"
         case .click: "Click"
@@ -731,6 +1129,7 @@ enum IslandOpenMode: String, CaseIterable, Identifiable {
 
     var help: String {
         switch self {
+        case .preview: "Hovering shows a small preview with its controls; a click opens the island fully"
         case .hover: "Opens as soon as the pointer rests on the island"
         case .delayed: "Opens when the pointer stays on the island for a moment, so passing over it does nothing"
         case .click: "Opens only when you click the island"
@@ -744,7 +1143,7 @@ enum IslandOpenMode: String, CaseIterable, Identifiable {
         switch self {
         case .hover: 0.08
         case .delayed: pause ?? Self.defaultPause
-        case .click: nil
+        case .click, .preview: nil
         }
     }
 }

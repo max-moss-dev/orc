@@ -1,0 +1,61 @@
+import Foundation
+import Testing
+@testable import Orc
+
+struct ClaudeCodeHooksTests {
+    private func tempSettings(_ json: String?) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("orc-hooks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("settings.json")
+        if let json { try json.write(to: url, atomically: true, encoding: .utf8) }
+        return url
+    }
+
+    private func read(_ url: URL) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] ?? [:]
+    }
+
+    @Test func connectKeepsOtherSettingsAndHooksAndNeverDoubles() throws {
+        let url = try tempSettings(#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#)
+        try ClaudeCodeHooks.setConnected(true, settingsURL: url)
+        try ClaudeCodeHooks.setConnected(true, settingsURL: url)
+        let root = try read(url)
+        #expect(root["model"] as? String == "opus")
+        let hooks = try #require(root["hooks"] as? [String: Any])
+        let stop = try #require(hooks["Stop"] as? [[String: Any]])
+        let commands = stop.flatMap { ($0["hooks"] as? [[String: Any]] ?? []).compactMap { $0["command"] as? String } }
+        #expect(commands.contains("say done"))
+        #expect(commands.filter { $0.contains("orc-island") }.count == 1)
+        #expect(stop.allSatisfy { $0["matcher"] == nil })
+        let pre = try #require(hooks["PreToolUse"] as? [[String: Any]])
+        #expect(pre.first?["matcher"] as? String == "*")
+        #expect(ClaudeCodeHooks.isConnected(settingsURL: url))
+        #expect(FileManager.default.fileExists(atPath: url.appendingPathExtension("orc-backup").path))
+    }
+
+    @Test func disconnectRemovesOnlyOrcHooks() throws {
+        let url = try tempSettings(#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#)
+        try ClaudeCodeHooks.setConnected(true, settingsURL: url)
+        try ClaudeCodeHooks.setConnected(false, settingsURL: url)
+        let hooks = try #require(try read(url)["hooks"] as? [String: Any])
+        #expect(hooks.keys.sorted() == ["Stop"])
+        #expect(!ClaudeCodeHooks.isConnected(settingsURL: url))
+    }
+
+    @Test func brokenSettingsAreLeftAlone() throws {
+        let url = try tempSettings("{ not json")
+        #expect(throws: (any Error).self) { try ClaudeCodeHooks.setConnected(true, settingsURL: url) }
+        #expect(try String(contentsOf: url, encoding: .utf8) == "{ not json")
+    }
+
+    @Test @MainActor func describesToolsAndDecisions() throws {
+        #expect(ClaudeCodeHooks.describe(tool: "Bash", input: ["command": "npm test\nmore"]) == "Bash: npm test")
+        #expect(ClaudeCodeHooks.describe(tool: "Edit", input: ["file_path": "/a/b/AppStore.swift"]) == "Edit: AppStore.swift")
+        #expect(ClaudeCodeHooks.describe(tool: "Task", input: nil) == "Task")
+        let data = Data(ClaudeCodeHooks.decision(["behavior": "allow"]).utf8)
+        let output = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let specific = try #require(output["hookSpecificOutput"] as? [String: Any])
+        #expect(specific["hookEventName"] as? String == "PermissionRequest")
+        #expect((specific["decision"] as? [String: Any])?["behavior"] as? String == "allow")
+    }
+}
