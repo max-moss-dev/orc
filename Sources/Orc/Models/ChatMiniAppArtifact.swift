@@ -27,6 +27,8 @@ struct ChatMiniAppArtifact: Decodable {
     let settings: [AppSettingSpec]?
     /// The app's tests; omitted on updates keeps the current ones.
     let tests: [AppTestSpec]?
+    /// Outside accounts the app uses through Orc (see Connectors.swift); omitted on updates keeps the current ones.
+    let connections: [AppConnectionSpec]?
 
     static let marker = "```orc-miniapp"
 

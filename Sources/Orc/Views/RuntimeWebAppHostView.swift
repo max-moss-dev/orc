@@ -341,6 +341,12 @@ private struct RuntimeWebView: NSViewRepresentable {
                     },
                     get island() { return this.surface('island'); },
                     app: { open() { return window.orc.invoke('openSelf'); } },
+                    connections: {
+                        status(id) { return window.orc.invoke('connectorStatus', { id }); },
+                        request(id, options = {}) {
+                            return window.orc.invoke('connectorRequest', { id, method: options.method || 'GET', path: options.path || '', query: options.query || {}, body: options.body == null ? null : options.body });
+                        }
+                    },
                     ai: {
                         generateImage(options) { return window.orc.invoke('generateImage', options || {}); }
                     },

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The pages of Settings, listed as sub-tabs in the popup.
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case chat, design, apps, zones, island, github, updates, trash
+    case chat, design, apps, zones, island, github, connectors, updates, trash
 
     var id: String { rawValue }
 
@@ -14,6 +14,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .zones: "Zones"
         case .island: "Island"
         case .github: "GitHub"
+        case .connectors: "Connectors"
         case .updates: "Updates"
         case .trash: "Trash"
         }
@@ -27,6 +28,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .zones: "rectangle.3.group"
         case .island: "capsule.tophalf.filled"
         case .github: "person.crop.circle"
+        case .connectors: "link"
         case .updates: "arrow.triangle.2.circlepath"
         case .trash: "trash"
         }
@@ -60,6 +62,7 @@ struct SettingsView: View {
                     }
                 }
                 if section == nil || section == .github { githubSection }
+                if section == nil || section == .connectors { ConnectorsSettingsView(store: store) }
                 if section == nil || section == .updates { updatesSection }
                 if section == nil || section == .chat { chatSection }
                 if section == nil || section == .design {

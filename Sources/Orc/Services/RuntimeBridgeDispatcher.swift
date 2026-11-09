@@ -67,6 +67,16 @@ enum RuntimeBridgeDispatcher {
             do { return try await ImageGenerationService.generate(params: params, app: miniApp, settings: store.settings) }
             catch { throw BridgeError(code: "generation_failed", message: error.localizedDescription) }
         }
+        if method == "connectorStatus" || method == "connectorRequest" {
+            let connectors = ConnectorService.shared
+            do {
+                return method == "connectorStatus"
+                    ? try connectors.status(app: miniApp, params: params)
+                    : try await connectors.request(app: miniApp, params: params)
+            } catch let error as ConnectorService.ConnectorError {
+                throw BridgeError(code: error.code, message: error.message)
+            }
+        }
         if method == "openSelf" {
             IslandService.shared.openApp(miniApp.id, store: store)
             return ["ok": true]

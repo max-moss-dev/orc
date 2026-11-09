@@ -176,6 +176,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
     var settings: [AppSettingSpec]?
     /// Tests Orc runs after every change the chat makes (see AppTestSpec.swift).
     var tests: [AppTestSpec]?
+    /// Outside accounts the app uses through Orc, such as Productive (see Connectors.swift).
+    var connections: [AppConnectionSpec]?
 
     init(
         schemaVersion: Int = 1,
@@ -200,7 +202,8 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         surfaces: [AppSurface]? = nil,
         shortcuts: [AppShortcut]? = nil,
         settings: [AppSettingSpec]? = nil,
-        tests: [AppTestSpec]? = nil
+        tests: [AppTestSpec]? = nil,
+        connections: [AppConnectionSpec]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -225,6 +228,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         self.shortcuts = AppShortcut.normalized(shortcuts)
         self.settings = AppSettingSpec.normalized(settings)
         self.tests = AppTestSpec.normalized(tests)
+        self.connections = connections?.isEmpty == false ? connections : nil
     }
 
     enum CodingKeys: String, CodingKey {
@@ -251,6 +255,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         case shortcuts
         case settings
         case tests
+        case connections
     }
 
     init(from decoder: Decoder) throws {
@@ -278,6 +283,7 @@ struct RuntimeWebAppManifest: Codable, Equatable, Sendable {
         shortcuts = AppShortcut.normalized(try? container.decodeIfPresent([AppShortcut].self, forKey: .shortcuts))
         settings = AppSettingSpec.normalized(try? container.decodeIfPresent([AppSettingSpec].self, forKey: .settings))
         tests = AppTestSpec.normalized(try? container.decodeIfPresent([AppTestSpec].self, forKey: .tests))
+        connections = AppConnectionSpec.normalized(try? container.decodeIfPresent([AppConnectionSpec.LenientConnection].self, forKey: .connections))
     }
 }
 

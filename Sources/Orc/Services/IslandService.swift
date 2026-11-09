@@ -384,6 +384,11 @@ final class IslandService: ObservableObject {
         select(.app(appID), store: store)
     }
 
+    /// The opened app's page is not kept for the next open once the app has nothing running (it ended or was closed).
+    private func forgetOpenedIfIdle() {
+        if let id = openedAppID, activity(for: id) == nil { openedAppID = nil }
+    }
+
     /// Brings back the app's processes the user closed (it was opened again, from the launcher or in Orc).
     func unhide(_ appID: UUID) {
         let prefix = appID.uuidString + "/"
@@ -460,6 +465,8 @@ final class IslandService: ObservableObject {
     func end(appID: UUID, key: String? = nil) {
         let matches: (Activity) -> Bool = { $0.appID == appID && (key == nil || $0.key == key) }
         if activities.contains(where: matches) { activities.removeAll(where: matches) }
+        // A closed island does not reopen on the page of something that stopped.
+        if !isOpen { forgetOpenedIfIdle() }
         let gone = closedIDs.filter { id in id.hasPrefix(appID.uuidString + "/") && (key == nil || id == "\(appID.uuidString)/\(key!)") }
         if !gone.isEmpty { closedIDs.subtract(gone) }
     }
@@ -469,7 +476,7 @@ final class IslandService: ObservableObject {
     func dismiss(_ activity: Activity) {
         if activity.waits { end(appID: activity.appID, key: activity.key) } else { closedIDs.insert(activity.id) }
         // Closed means gone from the island: its page does not stay open or come back on the next open.
-        if !activity.waits, openedAppID == activity.appID { openedAppID = nil }
+        if openedAppID == activity.appID, !activity.waits || self.activity(for: activity.appID) == nil { openedAppID = nil }
         // Closing what was added with + takes it off the list too, so it does not come straight back.
         if isTracked(activity.appID, in: AppStore.shared) { AppStore.shared.setIslandTracked(activity.appID, tracked: false) }
         if IslandIngress.shared.handles(activity.appID) {
@@ -832,7 +839,7 @@ final class IslandService: ObservableObject {
             SurfacePages.emit(appID: id, type: open ? "open" : "close", data: ["zone": SurfaceZone.island.rawValue])
         }
         // An app opened from the launcher leaves the pages with the island; the next open starts at the first page.
-        if !open { showingLauncher = false }
+        if !open { showingLauncher = false; forgetOpenedIfIdle() }
     }
 
     func refreshGeometry() {
