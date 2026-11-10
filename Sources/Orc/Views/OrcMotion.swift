@@ -14,6 +14,8 @@ enum OrcMotion {
     static let bouncy = Animation.spring(response: 0.46, dampingFraction: 0.7)
     static let gentle = Animation.spring(response: 0.4, dampingFraction: 0.8)
     static let press = Animation.spring(response: 0.2, dampingFraction: 0.7)
+    /// Tabs: the selected surface slides, new tabs grow in and closed ones shrink away.
+    static let tab = Animation.spring(response: 0.34, dampingFraction: 0.88)
     /// Fades that should not bounce: content leaving, a hint appearing.
     static let fade = Animation.easeOut(duration: 0.18)
 

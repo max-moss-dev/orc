@@ -46,6 +46,8 @@ struct FloatingPanelView: View {
     @ObservedObject var store: AppStore
     /// Id of the selected tab, nil for the launcher.
     @State private var selectedID: UUID?
+    /// The selected tab's surface slides between tabs instead of jumping.
+    @Namespace private var tabSelection
     @State private var openedTabs: [PanelTab] = []
     @State private var auxTabs: [AuxTab] = []
     @State private var query = ""
@@ -358,7 +360,7 @@ struct FloatingPanelView: View {
 
     private func tabView(_ entry: (tab: PanelTab, app: MiniAppDefinition)) -> some View {
         WorkspaceTab(title: title(of: entry.tab, app: entry.app), app: entry.app, selected: selectedID == entry.tab.id,
-                     pinned: entry.tab.pinned, fill: backgrounds.color(for: entry.app.id) ?? WorkspaceChrome.contentColor) {
+                     pinned: entry.tab.pinned, fill: backgrounds.color(for: entry.app.id) ?? WorkspaceChrome.contentColor, selection: tabSelection) {
             selectedID = entry.tab.id
             searchFocused = false
         } close: {
@@ -385,6 +387,8 @@ struct FloatingPanelView: View {
             contextMenu = ContextMenuRequest(location: point, items: items)
         }
         .id(entry.tab.id)
+        .transition(.asymmetric(insertion: .scale(scale: 0.9, anchor: .bottom).combined(with: .opacity),
+                                removal: .scale(scale: 0.92, anchor: .bottom).combined(with: .opacity)))
     }
 
     private var toolbar: some View {
@@ -408,12 +412,12 @@ struct FloatingPanelView: View {
                         ForEach(auxTabs) { tab in
                             WorkspaceTab(title: tab.kind == .editor ? "\(store.miniApp(with: tab.appID)?.name ?? "App") files" : (tab.path as NSString).lastPathComponent,
                                          app: nil, symbol: tab.kind == .editor ? "chevron.left.forwardslash.chevron.right" : "plusminus", selected: selectedID == tab.id,
-                                         select: { selectedID = tab.id; searchFocused = false }, close: { close(tab.id) })
+                                         selection: tabSelection, select: { selectedID = tab.id; searchFocused = false }, close: { close(tab.id) })
                                 .id(tab.id)
                         }
                         if launcherOpen {
                             WorkspaceTab(title: "New tab", app: nil, selected: selectedID == nil,
-                                         select: showLauncher, close: closeLauncher)
+                                         selection: tabSelection, select: showLauncher, close: closeLauncher)
                                 .id("launcher")
                         }
                         Button(action: newTab) {
@@ -427,6 +431,8 @@ struct FloatingPanelView: View {
                         .padding(.bottom, 5).padding(.leading, 2)
                         .id("new-tab-button")
                     }
+                    .animation(OrcMotion.tab, value: selectedID)
+                    .animation(OrcMotion.tab, value: openedTabs.map(\.id))
                     .frame(minWidth: strip.size.width, minHeight: WorkspaceChrome.toolbarHeight,
                            maxHeight: WorkspaceChrome.toolbarHeight, alignment: .bottomLeading)
                     // Empty strip space moves the window and zooms it on double-click, like a title bar.
@@ -940,6 +946,7 @@ private struct WorkspaceTab: View {
     let selected: Bool
     var pinned = false
     var fill: Color = WorkspaceChrome.contentColor
+    var selection: Namespace.ID?
     let select: () -> Void
     let close: () -> Void
     @State private var hovering = false
@@ -1003,7 +1010,12 @@ private struct WorkspaceTab: View {
         .opacity(selected ? 1 : hovering ? 0.85 : 0.55)
         .background {
             if selected {
-                TopRoundedShape(radius: 12, flare: 12).fill(fill).padding(.horizontal, -12)
+                if let selection {
+                    TopRoundedShape(radius: 12, flare: 12).fill(fill).padding(.horizontal, -12)
+                        .matchedGeometryEffect(id: "selected-tab", in: selection)
+                } else {
+                    TopRoundedShape(radius: 12, flare: 12).fill(fill).padding(.horizontal, -12)
+                }
             } else if hovering {
                 RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)).padding(.vertical, 2)
             }

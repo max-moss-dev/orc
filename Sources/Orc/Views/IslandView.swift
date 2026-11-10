@@ -8,6 +8,7 @@ struct IslandView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var service: IslandService
     @ObservedObject private var artwork = IslandArtworkStore.shared
+    @Namespace private var glyphs
 
     private var geometry: IslandGeometry { service.geometry }
     private var phase: IslandService.Phase { service.phase(in: store) }
@@ -16,13 +17,17 @@ struct IslandView: View {
     private var page: IslandService.Page? { service.displayedPage(in: store) }
     /// The closed island's ears may differ in width, which moves its centre off the notch's.
     private var shift: CGFloat { service.centerShift(in: store) }
-    private var radius: CGFloat { phase == .open ? 22 : phase == .banner ? 18 : phase == .preview ? 14 : 10 }
+    private var radius: CGFloat { phase == .open ? 24 : phase == .banner ? 20 : phase == .preview ? 15 : 10 }
+    /// The shoulders into the menu bar widen as the island grows, so the top morphs with the body.
+    private var shoulder: CGFloat { phase == .open || phase == .banner ? IslandGeometry.flare : phase == .preview ? 9 : 6 }
+    private var lifted: Bool { phase == .open || phase == .banner }
     /// The animation for a change is the one for where it is going: open and the announcement spring out with a bounce,
     /// settling into the closed island is gentle, going away is fast.
     private var motion: Animation {
         switch phase {
         case .open, .banner: IslandMotion.open
-        case .compact, .hud, .preview: OrcMotion.gentle
+        case .preview: IslandMotion.preview
+        case .compact, .hud: IslandMotion.state
         case .idle: IslandMotion.close
         }
     }
@@ -30,9 +35,11 @@ struct IslandView: View {
     var body: some View {
         ZStack(alignment: .top) {
             if phase != .idle || !geometry.hasNotch {
-                IslandShape(radius: radius, flare: IslandGeometry.flare)
+                IslandShape(radius: radius, flare: IslandGeometry.flare, shoulder: shoulder, minimum: geometry.hasNotch ? geometry.notch : .zero)
                     .fill(Color.black)
                     .frame(width: size.width + IslandGeometry.flare * 2, height: size.height)
+                    // Open, the island floats a little over what is below it.
+                    .shadow(color: .black.opacity(lifted ? 0.45 : 0), radius: lifted ? 14 : 0, y: lifted ? 6 : 0)
                     .offset(x: shift)
                     .opacity(phase == .idle ? 0 : 1)
             }
@@ -121,6 +128,7 @@ struct IslandView: View {
         let ears = phase == .preview ? { let ear = service.previewEar(in: store); return (left: ear, right: ear) }() : service.compactEars(in: store)
         return HStack(spacing: 0) {
             glyph(shown)
+                .matchedGeometryEffect(id: "glyph-\(shown.appID)", in: glyphs)
                 .padding(.leading, IslandGeometry.earPadding)
                 .frame(width: ears.left, alignment: .leading)
             Color.clear.frame(width: geometry.notch.width)
@@ -129,7 +137,7 @@ struct IslandView: View {
                 .frame(width: ears.right, alignment: .trailing)
         }
         .id(shown.id)
-        .transition(OrcMotion.arrive)
+        .transition(IslandMotion.ears)
     }
 
     /// A system change in the notch row itself, like the macOS overlay moved into the notch: symbol and name left of
@@ -161,7 +169,7 @@ struct IslandView: View {
             .frame(width: ear, alignment: .trailing)
         }
         .id(hud.kind)
-        .transition(OrcMotion.arrive)
+        .transition(IslandMotion.ears)
     }
 
     /// An activity's mark: its cover, else its icon in its tint.
@@ -228,6 +236,8 @@ struct IslandView: View {
                     Button { withAnimation(IslandMotion.swipe) { service.launch(id, store: store) } } label: {
                         Image(systemName: icon(for: .app(id)))
                             .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
+                            // The ear's mark flies here when the island opens.
+                            .matchedGeometryEffect(id: "glyph-\(id)", in: glyphs)
                             .frame(width: 22, height: 22)
                             .background(Circle().fill(Color.white.opacity(0.06)))
                             .contentShape(Circle())
@@ -355,9 +365,9 @@ struct IslandView: View {
                 let visible = open && index == shownIndex
                 slot(for: item, visible: visible, width: width)
                     .frame(width: width)
-                    .offset(x: CGFloat((index ?? shownIndex) - shownIndex) * width, y: open ? 0 : -IslandMotion.appearOffset)
-                    .scaleEffect(open ? 1 : 0.94, anchor: .top)
-                    .blur(radius: open ? 0 : 6)
+                    .offset(x: CGFloat((index ?? shownIndex) - shownIndex) * width + service.dragOffset, y: open ? 0 : -IslandMotion.appearOffset)
+                    .scaleEffect(open ? 1 : 0.9, anchor: .top)
+                    .blur(radius: open ? min(abs(service.dragOffset) / 10, 4) : 10)
                     .opacity(visible ? 1 : 0)
                     .animation(open ? IslandMotion.contentIn : IslandMotion.contentOut, value: open)
                     .allowsHitTesting(visible)
@@ -371,7 +381,7 @@ struct IslandView: View {
 
     @ViewBuilder private func slot(for item: IslandService.Page, visible: Bool, width: CGFloat) -> some View {
         if item == .overview {
-            IslandOverview(service: service, store: store)
+            IslandOverview(service: service, store: store, shown: visible)
         } else if item == .launcher {
             IslandLauncher(service: service, store: store)
         } else if let app = item.appID.flatMap({ id in store.allMiniApps.first { $0.id == id } }) {
@@ -526,14 +536,16 @@ private struct NativeIslandCard: View {
 private struct IslandOverview: View {
     @ObservedObject var service: IslandService
     @ObservedObject var store: AppStore
+    var shown = true
 
     var body: some View {
         let rows = service.overviewActivities
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: IslandGeometry.overviewSpacing) {
-                ForEach(rows) { activity in
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, activity in
                     IslandActivityRow(activity: activity, app: store.allMiniApps.first { $0.id == activity.appID },
                                       service: service, store: store)
+                        .modifier(IslandMotion.Stagger(index: index, shown: shown))
                         .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity))
                 }
             }
@@ -1097,27 +1109,35 @@ private struct IslandRing: View {
 /// the menu bar the way the notch's own shoulders do; the body is then `flare` narrower on each side than the rect.
 struct IslandShape: Shape {
     var radius: CGFloat
+    /// The body is this much narrower than the rect on each side, room for the shoulders.
     var flare: CGFloat = 0
+    /// How far the shoulders curve out (at most `flare`); it grows with the island so the top morphs with the body.
+    var shoulder: CGFloat?
+    /// The body never draws smaller than this (the physical notch), so a spring settling inwards cannot uncover it.
+    var minimum: CGSize = .zero
 
-    var animatableData: CGFloat {
-        get { radius }
-        set { radius = newValue }
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(radius, shoulder ?? flare) }
+        set { radius = newValue.first; shoulder = newValue.second }
     }
 
     func path(in rect: CGRect) -> Path {
+        var rect = rect
+        let width = max(rect.width, minimum.width + flare * 2), height = max(rect.height, minimum.height)
+        rect = CGRect(x: rect.midX - width / 2, y: rect.minY, width: width, height: height)
         let left = rect.minX + flare, right = rect.maxX - flare
         let r = min(radius, rect.height / 2, (right - left) / 2)
-        let f = min(flare, rect.height / 2)
+        let f = max(0, min(shoulder ?? flare, flare, rect.height / 2))
         var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.move(to: CGPoint(x: left - f, y: rect.minY))
+        path.addLine(to: CGPoint(x: right + f, y: rect.minY))
         if f > 0 { path.addQuadCurve(to: CGPoint(x: right, y: rect.minY + f), control: CGPoint(x: right, y: rect.minY)) }
         path.addLine(to: CGPoint(x: right, y: rect.maxY - r))
         path.addQuadCurve(to: CGPoint(x: right - r, y: rect.maxY), control: CGPoint(x: right, y: rect.maxY))
         path.addLine(to: CGPoint(x: left + r, y: rect.maxY))
         path.addQuadCurve(to: CGPoint(x: left, y: rect.maxY - r), control: CGPoint(x: left, y: rect.maxY))
         path.addLine(to: CGPoint(x: left, y: rect.minY + f))
-        if f > 0 { path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.minY), control: CGPoint(x: left, y: rect.minY)) }
+        if f > 0 { path.addQuadCurve(to: CGPoint(x: left - f, y: rect.minY), control: CGPoint(x: left, y: rect.minY)) }
         path.closeSubpath()
         return path
     }

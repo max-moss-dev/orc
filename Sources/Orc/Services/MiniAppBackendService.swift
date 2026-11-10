@@ -191,7 +191,7 @@ final class MiniAppBackendService {
             throw BackendError.runtimeNotFound(backend.runtime)
         }
         guard AppSandbox.isAvailable else { throw BackendError.sandboxUnavailable }
-        try approveIfNeeded(app: app, runtimeID: runtimeID, folder: folder, backend: backend, executable: executable)
+        try await approveIfNeeded(app: app, runtimeID: runtimeID, folder: folder, backend: backend, executable: executable)
 
         try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
         await reapOrphans()
@@ -313,16 +313,38 @@ final class MiniAppBackendService {
 
     /// The user approves each exact set of app files once; any change asks again.
     private func approveIfNeeded(app: MiniAppDefinition, runtimeID: String, folder: URL,
-                                 backend: RuntimeWebAppBackend, executable: String) throws {
+                                 backend: RuntimeWebAppBackend, executable: String) async throws {
         let fingerprint = Self.fingerprint(of: folder)
         var approvals = UserDefaults.standard.dictionary(forKey: approvalsKey) as? [String: String] ?? [:]
         if approvals[runtimeID] == fingerprint { return }
+        let command = "\(executable) \(backend.entry) \(backend.args.joined(separator: " "))".trimmingCharacters(in: .whitespaces)
+        // The island asks first and waits for the answer; Details (or no island) shows the full macOS alert.
+        var allowed: Bool?
+        let answer = await IslandService.shared.ask(
+            title: "Allow “\(app.name)” to run its backend?",
+            body: "Sandboxed local program with network access · \((command as NSString).lastPathComponent)",
+            icon: "lock.shield.fill", appID: app.id,
+            actions: [.init(id: "allow", title: "Allow", icon: "checkmark"),
+                      .init(id: "deny", title: "Don’t Allow", icon: "xmark"),
+                      .init(id: "details", title: "Details…", icon: "info.circle")])
+        switch answer {
+        case "allow": allowed = true
+        case "deny", "dismiss": allowed = false
+        default: allowed = nil
+        }
+        if allowed == nil { allowed = alertApproval(app: app, folder: folder, command: command) }
+        guard allowed == true else { throw BackendError.declined }
+        approvals[runtimeID] = fingerprint
+        UserDefaults.standard.set(approvals, forKey: approvalsKey)
+    }
+
+    private func alertApproval(app: MiniAppDefinition, folder: URL, command: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Allow “\(app.name)” to run its backend?"
         alert.informativeText = """
         This app includes a local program. It runs in a sandbox that limits file access to its own folder (read only) and its data folder (read and write); the rest of your home folder is off limits. It can use the network.
 
-        Command: \(executable) \(backend.entry) \(backend.args.joined(separator: " "))
+        Command: \(command)
         Folder: \(folder.path)
 
         Orc asks again whenever the app's files change.
@@ -330,9 +352,8 @@ final class MiniAppBackendService {
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Don’t Allow")
         alert.addButton(withTitle: "Allow")
-        guard alert.runModal() == .alertSecondButtonReturn else { throw BackendError.declined }
-        approvals[runtimeID] = fingerprint
-        UserDefaults.standard.set(approvals, forKey: approvalsKey)
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     private static func fingerprint(of folder: URL) -> String {

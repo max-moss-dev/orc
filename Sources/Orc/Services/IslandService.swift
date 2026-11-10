@@ -127,7 +127,8 @@ struct IslandGeometry: Equatable {
     static let mediaCardHeight: CGFloat = 8 + 64 + 12 + 14 + 12 + 44 + 10
     static var equalizerWidth: CGFloat { equalizerBar * 5 + equalizerGap * 4 }
     /// The outward curves where the island's top meets the menu bar, like the notch's own shoulders.
-    static let flare: CGFloat = 6
+    /// Room for the shoulders into the menu bar: 6 closed, growing to this open (see `IslandShape.shoulder`).
+    static let flare: CGFloat = 12
 
     /// The overview: one row per activity, with a line under it for progress.
     static let overviewRow: CGFloat = 44
@@ -197,16 +198,52 @@ struct IslandGeometry: Equatable {
 /// little past its size and settles), closes on a tighter spring that only just settles, and its content arrives a beat
 /// after the shape, sharpening from a slight blur and scale.
 enum IslandMotion {
-    /// Opening grows on a soft spring that settles without a visible bounce, like macOS's own panels; closing is quicker.
-    static let open = Animation.spring(response: 0.36, dampingFraction: 0.88)
-    static let close = Animation.spring(response: 0.26, dampingFraction: 1)
-    static let swipe = OrcMotion.smooth
-    /// The content follows the shape: a touch later on open, and gone quickly on close so the shape shrinks clean.
-    static let contentIn = Animation.spring(response: 0.34, dampingFraction: 0.9).delay(0.04)
-    static let contentOut = Animation.easeOut(duration: 0.1)
+    /// Opening grows on a spring with a small overshoot, like the iPhone's Dynamic Island; closing settles without one.
+    /// Springs keep their speed when retargeted, so hovering back in while it closes turns it around smoothly.
+    static let open = Animation.spring(response: 0.46, dampingFraction: 0.64)
+    /// The hover preview grows one line with a softer, still visible bounce.
+    static let preview = Animation.spring(response: 0.4, dampingFraction: 0.68)
+    static let close = Animation.spring(response: 0.36, dampingFraction: 1)
+    /// Between the closed states (ears, preview, HUD): quick, with only a trace of bounce.
+    static let state = Animation.spring(response: 0.34, dampingFraction: 0.8)
+    static let swipe = Animation.spring(response: 0.34, dampingFraction: 0.88)
+    /// The content follows the shape: a beat later on open, and gone quickly on close so the shape shrinks clean.
+    static let contentIn = Animation.spring(response: 0.4, dampingFraction: 0.86).delay(0.05)
+    static let contentOut = Animation.easeOut(duration: 0.12)
     static func toggle(_ open: Bool) -> Animation { open ? self.open : close }
     /// How far content sits above its place while the island is closed, so it lowers into view on open.
-    static let appearOffset: CGFloat = 10
+    static let appearOffset: CGFloat = 12
+
+    /// The closed island's ears grow sideways out of the camera, sharpening from a blur.
+    static let ears: AnyTransition = .modifier(active: Ears(progress: 0), identity: Ears(progress: 1))
+
+    struct Ears: ViewModifier {
+        var progress: CGFloat
+        func body(content: Content) -> some View {
+            content
+                .opacity(progress)
+                .scaleEffect(x: 0.4 + 0.6 * progress, y: 0.8 + 0.2 * progress, anchor: .center)
+                .blur(radius: (1 - progress) * 10)
+        }
+    }
+
+    /// Rows of the open island arrive one after another, 40 ms apart, lowering from a blur.
+    struct Stagger: ViewModifier {
+        let index: Int
+        let shown: Bool
+        func body(content: Content) -> some View {
+            content
+                .opacity(shown ? 1 : 0)
+                .offset(y: shown ? 0 : -8)
+                .blur(radius: shown ? 0 : 6)
+                .animation(shown ? contentIn.delay(Double(min(index, 6)) * 0.04) : contentOut, value: shown)
+        }
+    }
+
+    /// A light tap on the trackpad, as the island opens or switches app.
+    @MainActor static func tap() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+    }
 }
 
 /// Live state of the Mac island: what each app shows, which app is open, and the page heights apps asked for.
@@ -239,6 +276,8 @@ final class IslandService: ObservableObject {
     private var tickTimer: Timer?
     @Published private(set) var isOpen = false
     @Published var selectedAppID: UUID?
+    /// A sideways swipe in progress: the open island's pages follow the fingers, with resistance.
+    @Published var dragOffset: CGFloat = 0
     @Published private(set) var pageHeights: [UUID: CGFloat] = [:]
     @Published private(set) var geometry = IslandGeometry.current(display: AppStore.shared.settings.islandDisplay,
                                                                   offsetX: AppStore.shared.settings.islandOffsetX)
@@ -465,6 +504,10 @@ final class IslandService: ObservableObject {
     func end(appID: UUID, key: String? = nil) {
         let matches: (Activity) -> Bool = { $0.appID == appID && (key == nil || $0.key == key) }
         if activities.contains(where: matches) { activities.removeAll(where: matches) }
+        // A question taken away without an answer does not leave its caller waiting: it falls back to an alert.
+        if appID == Self.noticesID {
+            for gone in questions.keys where key == nil || gone == key { questions.removeValue(forKey: gone)?.resume(returning: nil) }
+        }
         // A closed island does not reopen on the page of something that stopped.
         if !isOpen { forgetOpenedIfIdle() }
         let gone = closedIDs.filter { id in id.hasPrefix(appID.uuidString + "/") && (key == nil || id == "\(appID.uuidString)/\(key!)") }
@@ -483,7 +526,7 @@ final class IslandService: ObservableObject {
             IslandIngress.shared.action(nil, source: activity.appID, key: activity.key)
             return
         }
-        if activity.appID == Self.noticesID { noticeTargets[activity.key] = nil; return }
+        if activity.appID == Self.noticesID { noticeTargets[activity.key] = nil; _ = answer(activity.key, with: "dismiss"); return }
         SurfacePages.emit(appID: activity.appID, type: "action",
                           data: ["zone": SurfaceZone.island.rawValue, "id": "dismiss", "activity": activity.key])
     }
@@ -534,9 +577,34 @@ final class IslandService: ObservableObject {
         content.level = .attention
         noticeTargets[key] = appID
         // Older notices go once there are more than a handful.
-        let old = activities.filter { $0.appID == Self.noticesID }.dropFirst(5)
+        let old = activities.filter { $0.appID == Self.noticesID && questions[$0.key] == nil }.dropFirst(5)
         for notice in old { end(appID: Self.noticesID, key: notice.key) }
         update(appID: Self.noticesID, key: key, content: content)
+        return true
+    }
+
+    /// Questions waiting in the island for the user's answer (see `ask`), by notice key.
+    private var questions: [String: CheckedContinuation<String?, Never>] = [:]
+
+    /// Asks in the island and waits until the user picks an action: its id, "dismiss" for the close button, or nil
+    /// when the island is off (the caller then asks with a macOS alert). It peeks open and stays on the Waiting page.
+    func ask(title: String, body: String, icon: String, appID: UUID?, actions: [IslandContent.Action]) async -> String? {
+        let store = AppStore.shared
+        guard store.settings.islandEnabled ?? true, IslandController.shared.isShowing else { return nil }
+        let key = "question-\(UUID().uuidString)"
+        var content = IslandContent(icon: icon, title: title, subtitle: body, actions: Array(actions.prefix(3)))
+        content.level = .attention
+        content.tint = "#E8952F"
+        return await withCheckedContinuation { continuation in
+            questions[key] = continuation
+            update(appID: Self.noticesID, key: key, content: content)
+        }
+    }
+
+    private func answer(_ key: String, with id: String?) -> Bool {
+        guard let continuation = questions.removeValue(forKey: key) else { return false }
+        end(appID: Self.noticesID, key: key)
+        continuation.resume(returning: id)
         return true
     }
 
@@ -553,7 +621,7 @@ final class IslandService: ObservableObject {
 
     func setPreviewing(_ value: Bool) {
         guard value != previewing else { return }
-        withAnimation(value ? IslandMotion.open : IslandMotion.close) { previewing = value }
+        withAnimation(value ? IslandMotion.preview : IslandMotion.close) { previewing = value }
     }
 
 
@@ -609,6 +677,7 @@ final class IslandService: ObservableObject {
     func sendAction(_ action: IslandContent.Action, to appID: UUID, key: String = "main", store: AppStore) {
         focus(appID, explicit: true)
         if appID == Self.noticesID {
+            if answer(key, with: action.id) { return }
             openNotice(key, store: store)
             return
         }
@@ -763,6 +832,7 @@ final class IslandService: ObservableObject {
         showingLauncher = page == .launcher
         // Going home (or to the launcher) leaves the opened app; another app's page becomes the opened one.
         if page == homePage(in: store) || page == .launcher { openedAppID = nil } else if let id = page.appID { openedAppID = id }
+        if isOpen { IslandMotion.tap() }
         if let id = page.appID {
             selectedAppID = id
             SurfacePages.emit(appID: id, type: "open", data: ["zone": SurfaceZone.island.rawValue])
@@ -824,6 +894,7 @@ final class IslandService: ObservableObject {
         if open && (displayedPage(in: store) == nil || isRevealing) { return }
         isOpen = open
         if open {
+            IslandMotion.tap()
             stopAnnouncing()
             hudTask?.cancel()
             hud = nil
@@ -994,18 +1065,27 @@ final class IslandController {
         }
         // The momentum after a swipe belongs to that swipe: used if it was sideways, left to the page if not.
         if !event.momentumPhase.isEmpty { return swipeAxis == .horizontal }
+        if event.phase == .ended || event.phase == .cancelled { settleDrag() }
         guard event.phase == .began || event.phase == .changed else { return swipeAxis == .horizontal }
         // The first clear movement decides: a mostly vertical gesture scrolls the page to its end.
         if swipeAxis == nil, max(abs(dx), abs(dy)) > 2 { swipeAxis = abs(dx) > abs(dy) * 1.2 ? .horizontal : .vertical }
         guard swipeAxis == .horizontal else { return false }
         // Finger direction, whatever the natural scrolling setting is.
         swipeTravel += event.isDirectionInvertedFromDevice ? dx : -dx
+        // The pages follow the fingers with resistance until the switch fires.
+        if !swipeFired { service.dragOffset = max(-48, min(48, swipeTravel * 0.45)) }
         if !swipeFired, abs(swipeTravel) > 30 {
             swipeFired = true
+            settleDrag()
             // Fingers moving left bring the next app in from the right, like pages.
             switchApp(swipeTravel < 0 ? 1 : -1, store: store)
         }
         return true
+    }
+
+    private func settleDrag() {
+        guard service.dragOffset != 0 else { return }
+        withAnimation(IslandMotion.swipe) { service.dragOffset = 0 }
     }
 
     private func switchApp(_ delta: Int, store: AppStore) {
