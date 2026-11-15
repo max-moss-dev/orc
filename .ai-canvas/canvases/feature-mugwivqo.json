@@ -5,7 +5,7 @@
   "icon": "rocket",
   "order": 10,
   "createdAt": "2026-09-25T11:52:47.684Z",
-  "updatedAt": "2026-11-09T12:00:00.000Z",
+  "updatedAt": "2026-11-11T13:32:28.000Z",
   "data": {
     "summary": "",
     "context": "Оркестратор (LLM-класифікатор намірів answer/task/orcDevelopment/nativeMiniApp/musicAdd/musicPlay) видалено. Sources/Orc/Services/Orchestrator.swift видалений. submitUserInput тепер завжди йде напряму в ChatReplySession (claude/codex/gemini CLI) як звичайний чат, без прихованого створення тасків. Explicit шляхи створення тасків (@ mention -> createDirectTask, mini app submitTask action) лишились без змін. Deterministic /music команди (handleMiniAppCommand) підключені напряму в submitUserInput замість LLM-роутингу. Прибрані orchestratorWorker/Model/Provider з AppSettings і SettingsView, команда /manager видалена. swift build проходить чисто. Кастомні апки тепер можуть мати власний backend-процес (manifest.backend, MiniAppBackendService), який чат-білдер генерує через files{} + backend в orc-miniapp артефакті; запуск лише після апруву користувача. Клік по іконці в доці після закриття вікна хрестиком знову показує головне вікно (applicationShouldHandleReopen). Білд тільки через script/build_and_run.sh (SDK 26.5). Delivery (план, ще не реалізовано): мініапки (web-бандли) доставляються на пристрої в 7 фаз tdeliv0–tdeliv6: протокол і targets, LAN-сервер + QR + панель Devices, PWA, Orc Player iOS, Android/Android TV, Apple TV, експорт через Capacitor. Ризики і питання — в секціях risks / open-questions. Пріоритет: спершу телефон (iPhone, потім Android); телевізори, PWA і експорт пізніше. Вся робота над Delivery в окремій вітці feature/device-delivery. Delivery 1 зроблено: targets у маніфесті, спек docs/delivery.md. Delivery 2 зроблено: LAN-сервер, парування, панель Devices, browser target. Для телефону треба дозволити Orc у фаєрволі macOS. Відео на телефон: Варта вже має backend з ffmpeg (MJPEG + PCM). План tdelivrtc: 1) виправити проксі (стрімінг, Origin, Referer), 2) WebRTC у backend через ffmpeg RTP + werift, 3) екран, 4) тест. Зони апок: маніфест `surfaces` (zone main/island, entry, devices) поряд з `targets` (девайси, + windows). Перша зона — Mac island над нотчем (IslandService/IslandController/IslandView), JS orc.island.update/end/resize/on, orc.surfaces. Спек docs/surfaces.md. Плани на телефон і годинник (2026-11-05): tdeliv3 розширено до iPhone + Watch, кроки 1–5 там: Player, island на iPhone (Live Activity), Watch як девайс (нативний, без HTML), агент знає \"всі зони і девайси\", тест Pomodoro. Нативні зони малюють дані `IslandContent`; таймери синхронізуються через `endsAt`.\n\nРішення 2026-11-07 (секція decisions): Player один, у твоєму Developer-акаунті, TestFlight за посиланням; апки будуються тільки на Mac і доставляються на iPhone/Watch через iCloud; користувачі не платять і не ставлять Xcode.\n\nСтатус: платний Developer-акаунт відкладено; до нього йдемо PWA + LAN.\n\nОстрів 2 (2026-11-08, задача `tisland2`): окремої апки немає; зовнішні інтеграції в нотчі без мініапки, але кожна видна в Orc як апка; експеримент із шарами Зараз/Чекає/Апки і стилями згорнутого острова (media без кільця) — в окремій вітці. Найкраще з Alcove брати, не воювати. Connectors (2026-11-09, tplaces step 3): Orc holds outside-account tokens (Settings → Connectors), apps call orc.connections with a per-app approval and a write allowlist; first connector Productive, used by Notes (task import, timer sync, island). Spec docs/connectors.md. Productive round 2 (2026-11-09, Notes app only): stop is verified with one retry and a timer started during a quick stop is stopped (no orphans); the island page shows a Productive timer started elsewhere with a Stop button (was 'No running task'); mirror polls every 10 s; island subtitle adds 'Productive today'; imported to-dos get a meta line (number, status, due, worked/estimate, list). Needs live check.",
@@ -290,7 +290,7 @@
             "title": "Що змінено",
             "type": "markdown",
             "data": {
-              "source": "- `IslandShape`: анімуються радіус і плечі разом (`AnimatablePair`); радіуси 10 / 15 / 20 / 24, плечі 6 → 12 відкрито.\n- `IslandMotion`: open `spring(0.42, 0.8)` з малим відскоком, close `spring(0.36, 1)`, між закритими станами `state` `spring(0.32, 0.86)`, контент `contentIn` з затримкою 50 мс.\n- Вуха: перехід `IslandMotion.ears` — ростуть від камери (scale x 0.4→1) з blur 10.\n- Відкритий контент: scale 0.9 від верху, blur 10; рядки огляду по черзі через 40 мс (`IslandMotion.Stagger`).\n- Значок вуха перелітає в іконки відкритого рядка (`matchedGeometryEffect`).\n- Числа таймерів котяться (`compatNumericText`, macOS 14+).\n- Тінь під відкритим островом.\n- Свайп: сторінки йдуть за пальцями з опором (до 48 pt, `dragOffset`), потім пружина.\n- Хаптика `.alignment` на відкриття і перемикання сторінки.\n- Вкладки в вікні: вибраний фон ковзає між вкладками (`matchedGeometryEffect`), нові ростуть, закриті зменшуються (`OrcMotion.tab`).\n- Дозвіл бекенду апки тепер питає острів (`IslandService.ask`) і чекає відповіді: Allow / Don’t Allow / Details… (Details або вимкнений острів — звичайне вікно macOS)."
+              "source": "- `IslandShape`: анімуються радіус і плечі разом (`AnimatablePair`); радіуси 10 / 15 / 20 / 24, плечі 6 → 12 відкрито.\n- `IslandMotion`: open `spring(0.42, 0.8)` з малим відскоком, close `spring(0.36, 1)`, між закритими станами `state` `spring(0.32, 0.86)`, контент `contentIn` з затримкою 50 мс.\n- Вуха: перехід `IslandMotion.ears` — ростуть від камери (scale x 0.4→1) з blur 10.\n- Відкритий контент: scale 0.9 від верху, blur 10; рядки огляду по черзі через 40 мс (`IslandMotion.Stagger`).\n- Значок вуха перелітає в іконки відкритого рядка (`matchedGeometryEffect`).\n- Числа таймерів котяться (`compatNumericText`, macOS 14+).\n- Тінь під відкритим островом.\n- Свайп: сторінки йдуть за пальцями з опором (до 48 pt, `dragOffset`), потім пружина.\n- Хаптика `.alignment` на відкриття і перемикання сторінки.\n- Вкладки в вікні: вибраний фон ковзає між вкладками (`matchedGeometryEffect`), нові ростуть, закриті зменшуються (`OrcMotion.tab`).\n- Дозвіл бекенду апки тепер питає острів (`IslandService.ask`) і чекає відповіді: Allow / Don’t Allow / Details… (Details або вимкнений острів — звичайне вікно macOS).\n\n**Політ таску в нотч (Notes):** новий bridge `orc.island.fly(element|rect)` (`surfaceFly`, обробляється в координаторі `RuntimeWebAppHostView`, бо потрібен web view). `IslandFlight.swift`: знімок частини сторінки → прозора click-through панель над островом у координатах екрана → підйом зі збільшенням 1.06, крива вгору в нотч знизу, стискання в пігулку, затемнення до чорного, нахил; при посадці біле кільце від нотча. Reduce Motion → просто згасання. Пропускає, якщо острів вимкнено або вікно сховане/перекрите. Notes: `js/island-fly.js` обгортає `A.timer.toggle` і запускає політ рядка, коли тудушка стартує або відновлюється (лише верхні 64 px рядка, обрізано до viewport).\n\n**Політ синхронізовано з островом:** `fly` викликається до старту таймера; `IslandService.holdForFlight` тримає оновлення апки (update/end) до посадки (макс. 2 с), `flightLanding` прогнозує форму: банер-анонс, закритий острів з вухами нового статусу або острів як є. Картка в кінці стає чорним тілом острова точно цього розміру й радіуса (`IslandService.radius(for:)`), острів відпускається за 0.3 с до посадки і росте під карткою, картка тане за 0.22 с. Кільце прибрано.\n\n**Морф на ходу + звук:** раніше розмір анімувався лише на зовнішньому шарі, внутрішні лишались одного розміру — виправлено (анімація розміру на кожному шарі). Тепер прямокутник рядка → пігулка → острів; посередині знімок рядка змінюється на вигляд статусу острова (`IslandFlightFace` в `IslandView.swift`, ImageRenderer: банер або закритий рядок). Звук `IslandFlightSound.swift`: синтезоване «всмоктування» + м'який глухий удар у мить посадки, вимикається разом із системними звуками інтерфейсу.\n\n**Анонс при зміні таску + музика:** політ завжди сідає як банер-анонс, навіть коли статус лише змінився (інший таск при запущеному таймері, нова пісня) — `releaseFlight` викликає `announce`. `orc.island.fly(el, status)` приймає статус посадки (музика передає `playing: true`, бо плеєр ще вантажиться). Light Music: `js/features/island-fly.js` обгортає `playAt`: летить рядок/картка, по якій клікнули, або панель плеєра (next/prev). Notes: попап Work intervals більше не виходить за вікно (відкривається вгору, якщо внизу мало місця; список скролиться), кнопка Clear timer прилипла знизу."
             }
           },
           {
@@ -298,12 +298,119 @@
             "title": "Як перевірити",
             "type": "markdown",
             "data": {
-              "source": "- Навести на нотч: відкриття з легким відскоком, контент з'являється з розмиття, рядки по черзі, плечі розширюються.\n- Відвести курсор: закриття без відскоку; повернути курсор посеред закриття — розвертається плавно.\n- Запустити таймер: вуха ростуть від камери; секунди котяться.\n- Свайп двома пальцями в відкритому острові: сторінка трохи йде за пальцями.\n- Перемикати вкладки в вікні: фон вкладки ковзає.\n- Змінити файл мініапки з бекендом і відкрити її: запит у нотчі, чекає відповіді."
+              "source": "- Навести на нотч: відкриття з легким відскоком, контент з'являється з розмиття, рядки по черзі, плечі розширюються.\n- Відвести курсор: закриття без відскоку; повернути курсор посеред закриття — розвертається плавно.\n- Запустити таймер: вуха ростуть від камери; секунди котяться.\n- Свайп двома пальцями в відкритому острові: сторінка трохи йде за пальцями.\n- Перемикати вкладки в вікні: фон вкладки ковзає.\n- Змінити файл мініапки з бекендом і відкрити її: запит у нотчі, чекає відповіді.\n\n**Політ таску:** відкрити Notes, запустити тудушку ▶ — рядок летить у нотч і зникає в ньому з кільцем. Перетягнути вікно Orc в інший куток / на інший екран — летить звідти. Запуск з острова, коли Orc схований — без польоту.\n\n**Зміна таску / музика / Clear timer:** при запущеному таску запустити інший — сідає банер з назвою. Light Music: клік по пісні або Next — пісня летить у нотч у банер. Notes: таск з багатьма інтервалами, відкрити час — попап у межах вікна, Clear timer видно внизу."
             }
           }
         ],
-        "result": "Зроблено всі 10 змін анімацій + запит дозволу бекенду в нотчі. Збірка і 214 тестів ок; вживу не перевірено.",
+        "result": "Зроблено всі 10 змін анімацій + запит дозволу бекенду в нотчі. Збірка і 214 тестів ок; вживу не перевірено. + політ таску з Notes у нотч (`orc.island.fly`) з морфом у сповіщення і звуком посадки: користувач перевірив вживу, подобається.",
         "chatId": "7449e16f-1f74-4059-b6ca-99085441068b"
+      },
+      {
+        "id": "tnotesschedule",
+        "title": "Notes: заплановані тудушки в нотчі, сповіщення, іконки тудушок і генерація іконок",
+        "done": true,
+        "chatId": "7449e16f-1f74-4059-b6ca-99085441068b",
+        "note": "Заплановані задачі мають з'являтися в нотчі як «скоро» (за замовчуванням за 10 хв до початку, налаштовується на задачі), плюс сповіщення (налаштовується на задачі). Іконки для тудушок, видно і в нотчі; генерація іконок моделлю.",
+        "result": "Замість раннього сповіщення: «Next» у нотчі з відліком, на початку — будильник (острів відкривається, світиться, дзвонить звук). Звуки: 6 вбудованих + свої файли. Питання (дозвіл бекенду) тепер повний рядок з підписаними кнопками. Логіку перевірено в Node, діалог — у браузері-імітації; вживу не перевірено.",
+        "sections": [
+          {
+            "id": "changes",
+            "title": "Що змінено",
+            "type": "markdown",
+            "data": {
+              "source": "- `js/schedule.js` (main і island.html): головна сторінка публікує заплановані тудушки в `localStorage` `notes.schedule.items`; нагадування веде сторінка острова (вона живе без вкладки), інакше головна. Стан `notes.schedule.state` (sent / snooze / dismissed) спільний, без дублів.\n- У нотчі: активність `soon-<id>` рівня attention за `lead` хв: назва, «Starts at 14:30 · сторінка», відлік `endsAt`, іконка тудушки; дії Start (відкриває Notes і запускає таймер) і «In 5 min». Після початку червона «Was due», зникає через 15 хв або коли таймер пішов.\n- Сповіщення `orc.notify` один раз за `notifyLead` хв.\n- `js/todo-extras.js`: у контекстному меню тудушки «Schedule…» та «Icon…»; діалог розкладу (дата, час, хв до нотча, сповіщення вкл/викл і хв); рядок під тудушкою «⏰ Today 14:30 · 🔔», клік відкриває розклад.\n- Іконка: 16 іконок (SVG у Notes, SF Symbol у нотчі) або згенерована `orc.ai.generateImage` (64 px PNG data URL); показ ліворуч від тексту; у нотчі як знак таймера.\n- Маніфест: дозволи `imageGeneration`, `notifications`; налаштування `scheduleLeadMinutes` (10), `scheduleNotify` (так), `scheduleNotifyMinutes` (10).\n- `island.js`: на `pagehide` закінчує лише `main`, не всі активності."
+            }
+          },
+          {
+            "id": "how-to-verify",
+            "title": "Як перевірити",
+            "type": "markdown",
+            "data": {
+              "source": "- Settings → Apps → Reload Apps (Orc спитає дозвіл бекенду в нотчі — файли змінились).\n- Правий клік на тудушці → Schedule… → час через 12 хв, Save. Рядок «⏰ Today …» під нею.\n- За 10 хв: тудушка в нотчі (Waiting), сповіщення. «In 5 min» ховає на 5 хв; Start відкриває Notes і запускає таймер.\n- Правий клік → Icon… → вибрати іконку або Generate; іконка біля тексту і в нотчі, коли таймер іде."
+            }
+          },
+          {
+            "id": "risks",
+            "title": "Ризики",
+            "type": "markdown",
+            "data": {
+              "source": "- Нагадування без відкритої вкладки працюють лише з увімкненим островом (живе island.html); інакше потрібна відкрита вкладка Notes.\n- Повтори розкладу (щодня тощо) не зроблено.\n- Положення іконки біля тексту у вкладених тудушках не перевірено візуально."
+            }
+          },
+          {
+            "id": "changes2",
+            "title": "Будильник і звуки (2026-11-10)",
+            "type": "markdown",
+            "data": {
+              "source": "- `js/schedule.js`: за `lead` хв — жива активність «Next at 14:30 · сторінка» з відліком і «Start now»; на початку — `level: attention`, `alarm: true`, дії Start / In 5 min / Silence; звук до 1 хв; сповіщення лише в момент початку (вимикається на задачі).\n- `js/sounds.js`: Chime, Bell, Digital, Marimba, Rise, Soft pulse (Web Audio), свої файли до 1.5 MB у `localStorage` `notes.sounds.custom`; у діалозі Schedule — вибір, ▶ прослухати, додати файл.\n- Маніфест: `scheduleSound` (choice), `scheduleNotify` = сповіщення на початку; `scheduleNotifyMinutes` прибрано.\n- Orc: `IslandContent.alarm`; `IslandService.raiseAlarm` відкриває й пришпилює острів до відповіді, червоне пульсування `IslandAlarmGlow`; рядок будильника/питання повний (`alarmRow` 116 pt, підписані кнопки); `ask()` теж alarm; вебвʼю мініапок грають звук без кліку (`mediaTypesRequiringUserActionForPlayback = []`)."
+            }
+          },
+          {
+            "id": "changes3",
+            "title": "Іконки і звуки, раунд 3",
+            "type": "markdown",
+            "data": {
+              "source": "- `js/icon-picker.js`: один вибір іконок для тудушок і сторінок; згенеровані іконки йдуть у бібліотеку `localStorage` `notes.icons.custom` і показуються в загальному списку; на кожній ↻ (нова версія, замінює всюди) і × (видалити, знімає всюди).\n- Генерація: вставити (⌘V) або перетягнути картинку як референс, вона йде в `generateImage({images})`.\n- Сторінки: іконка над заголовком (кнопка «Add icon» при наведенні, клік змінює), у сайдбарі перед назвою (`page.pageIcon`).\n- Свій звук: окрема кнопка «Add your own sound…» з прихованим input, файл приймається і за розширенням (m4a без MIME), помилки в рядку статусу; свій звук можна видалити в діалозі.\n- Перевірено в браузері-імітації: генерація → бібліотека → тудушка і сторінка, іконка в сайдбарі й над заголовком, додавання звуку m4a."
+            }
+          }
+        ]
+      },
+      {
+        "id": "ttaskstracker",
+        "title": "Трекер дня в нотчі Orc: таски підвʼязуються, Untitled час з логом",
+        "done": true,
+        "chatId": "b8efea62-4921-4939-81ad-f34abc55e2ce",
+        "note": "Таймер має завжди йти в нотчі, коли запущений (як тайм-трекер). Запущені таски підвʼязуються до нього; коли жодна не запущена — Untitled. Бачити, скільки було Untitled і коли.",
+        "result": "Трекер у самому Orc (не в мініапці). Іде весь день, підхоплює таймер таски в нотчі (Notes to-do, таймер Productive), без таски — Untitled. Один рядок у нотчі. Лог у вікні Time log. Тести проходять, збірка є; вживу перевірено лише автостарт від таймера Productive.",
+        "sections": [
+          {
+            "id": "changes",
+            "title": "Що змінено",
+            "type": "markdown",
+            "data": {
+              "source": "- Перша спроба (трекер в апці Tasks) прибрана повністю: користувач не користується Tasks.\n- `Sources/Orc/Services/DayTracker.swift`: `DayTrackerLog` (відрізки, on/off, `seen`, дні з поділом опівночі) і `DayTracker` (стежить за `IslandService.$activities`, файл `OrcPM/DayTracker.json`, рядок Untitled з `startedAt`, вікно Time log `DayTrackerLogView`).\n- Таска = активність мініапки з `startedAt` або `playing: true`, не на паузі, не media/ambient/attention; не зовнішні програми (Claude Code) і не рядки Orc.\n- `IslandService`: `DayTracker.sourceID` як у notices — дії, dismiss, prune, клік по рядку відкриває Time log, без анонсу.\n- `IslandSettingsView`: рядок Day tracker (On/Off, Time log). `OrcApp`: `DayTracker.shared.start()`.\n- `docs/surfaces.md`: розділ Day tracker. Тести `Tests/OrcTests/DayTrackerTests.swift` (7)."
+            }
+          },
+          {
+            "id": "decisions",
+            "title": "Рішення",
+            "type": "markdown",
+            "data": {
+              "source": "- Трекер живе в Orc, не в мініапці: лише хост бачить таймери всіх апок.\n- Старт таймера таски вмикає трекер; Stop трекера не зупиняє таску, і той самий таймер не вмикає його знову.\n- Один годинник у нотчі: поки йде таска, видно її рядок; рядок трекера тільки для Untitled."
+            }
+          },
+          {
+            "id": "tests",
+            "title": "Тести",
+            "type": "markdown",
+            "data": {
+              "source": "- `./script/test.sh --filter DayTrackerTests`: 7 пройдено.\n- Збірка `./script/build_and_run.sh` ок."
+            }
+          },
+          {
+            "id": "how-to-verify",
+            "title": "Як перевірити",
+            "type": "markdown",
+            "data": {
+              "source": "- Відкрий нотч → шестерня → Day tracker: On / Time log.\n- Зупини таймер таски: у нотчі рядок Untitled (помаранчевий), час іде від зупинки, підпис «Day … · untitled today …».\n- Запусти таску в Notes: рядок Untitled зникає, лишається рядок таски.\n- Time log: дні, відрізки з часом початку й кінця, Untitled помаранчевим, фільтр Untitled only."
+            }
+          },
+          {
+            "id": "open-questions",
+            "title": "Відкриті питання",
+            "type": "markdown",
+            "data": {
+              "source": "- Віддавати Untitled відрізок тасці (у Productive як time entry)?\n- Кнопка старту трекера на виду (лаунчер +), а не лише в шестерні."
+            }
+          }
+        ]
+      },
+      {
+        "id": "tsysnotices",
+        "title": "Сповіщення інших апок (macOS банери) в нотчі",
+        "done": true,
+        "chatId": "724387d6-0fe4-4ed2-ace8-14c3740a61d6",
+        "note": "Ask: усі системні сповіщення показувати в нотчі.\nЗроблено: Sources/Orc/Services/SystemNotifications.swift читає банери з процесу com.apple.notificationcenterui через Accessibility (AXObserver + опитування 1.5 с), бере назву апки/заголовок/текст, показує як notice в острові (іконка апки як image, Open натискає банер або активує апку). Режим «Other apps» в налаштуваннях острова: Off / Island (банер macOS закривається, зникає і з Notification Center) / Island + macOS; AppSettings.islandSystemNotices, nil = island. IslandService.notifyExternal. Власні сповіщення Orc уже йшли в острів раніше.\nПеревірено 2026-11-11: банер Claude з'явився в острові (назва апки + текст, іконка). Accessibility треба видаляти (−) і додавати знову після кожної збірки (ad-hoc підпис). ORC_DEBUG_NOTICES=1 пише дерево Notification Center в ~/Library/Logs/Orc/orc.log."
       }
     ],
     "links": [
@@ -355,6 +462,21 @@
       {
         "label": "Chat: connectors, Productive in Notes and the island",
         "url": "vscode://anthropic.claude-code/open?session=7449e16f-1f74-4059-b6ca-99085441068b",
+        "kind": "chat"
+      },
+      {
+        "label": "Chat: Tasks — трекер дня в нотчі, Untitled час",
+        "url": "vscode://anthropic.claude-code/open?session=b8efea62-4921-4939-81ad-f34abc55e2ce",
+        "kind": "chat"
+      },
+      {
+        "label": "Chat: системні сповіщення в нотчі",
+        "url": "vscode://anthropic.claude-code/open?session=724387d6-0fe4-4ed2-ace8-14c3740a61d6",
+        "kind": "chat"
+      },
+      {
+        "label": "Chat: політ таску з Notes у нотч",
+        "url": "vscode://anthropic.claude-code/open?session=05cebce9-f113-4544-b01f-8899ef1131dd",
         "kind": "chat"
       }
     ],

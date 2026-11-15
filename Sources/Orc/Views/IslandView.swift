@@ -17,7 +17,7 @@ struct IslandView: View {
     private var page: IslandService.Page? { service.displayedPage(in: store) }
     /// The closed island's ears may differ in width, which moves its centre off the notch's.
     private var shift: CGFloat { service.centerShift(in: store) }
-    private var radius: CGFloat { phase == .open ? 24 : phase == .banner ? 20 : phase == .preview ? 15 : phase == .idle ? 12 : 10 }
+    private var radius: CGFloat { IslandService.radius(for: phase) }
     /// The shoulders into the menu bar widen as the island grows, so the top morphs with the body.
     private var shoulder: CGFloat { phase == .open || phase == .banner ? IslandGeometry.flare : phase == .preview ? 9 : phase == .idle ? 0 : 6 }
     /// Nothing to show on a Mac without a notch: the island is shrunk away.
@@ -1237,3 +1237,71 @@ extension Color {
     }
 }
 
+/// What the card flying into the notch turns into on the way (`IslandFlight`): the status it lands as, drawn once into
+/// an image, laid out like `IslandBanner` or the closed island's row. `top` is the card's part above the island (past
+/// the screen's top edge), plain black.
+struct IslandFlightFace: View {
+    let activity: IslandService.Activity
+    let banner: Bool
+    let size: CGSize
+    let notch: CGSize
+    let top: CGFloat
+
+    private var content: IslandContent { activity.content }
+    private var app: MiniAppDefinition? { AppStore.shared.allMiniApps.first { $0.id == activity.appID } }
+    private var symbol: String { content.icon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed") }
+    private var tint: Color { activity.waits ? .orange : Color(islandHex: content.tint) ?? .white }
+    private var trailing: String? { content.trailingText(at: Date()) ?? content.trailing }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.black.frame(height: top)
+            if banner {
+                Color.black.frame(height: notch.height)
+                bannerRow.frame(width: size.width, height: size.height - notch.height, alignment: .top)
+            } else {
+                compactRow
+            }
+        }
+        .frame(width: size.width, height: top + size.height, alignment: .top)
+        .background(Color.black)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var bannerRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(tint)
+                .frame(width: 34, height: 34)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.08)))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(content.title.isEmpty ? app?.name ?? "" : content.title)
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                Text(content.subtitle ?? app?.name ?? "")
+                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            if let trailing {
+                Text(trailing).font(.system(size: 14, weight: .semibold).monospacedDigit()).foregroundStyle(.white).fixedSize()
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: IslandGeometry.bannerHeight - 6, alignment: .center)
+    }
+
+    private var compactRow: some View {
+        let ears = IslandService.ears(for: content)
+        return HStack(spacing: 0) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(tint)
+                .padding(.leading, IslandGeometry.earPadding)
+                .frame(width: ears.left, alignment: .leading)
+            Color.clear.frame(width: notch.width)
+            Text(trailing ?? "").font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
+                .lineLimit(1).fixedSize()
+                .padding(.trailing, IslandGeometry.earPadding)
+                .frame(width: ears.right, alignment: .trailing)
+        }
+        .frame(width: size.width, height: notch.height)
+    }
+}

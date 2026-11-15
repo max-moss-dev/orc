@@ -469,6 +469,8 @@ final class IslandService: ObservableObject {
     func update(appID: UUID, key: String = "main", content: IslandContent) {
         // An app switched off for the island keeps running, but its status stays out.
         guard isShown(appID, in: AppStore.shared) else { return }
+        // Something of the app is flying into the notch: its status arrives when the flight lands.
+        if flightHolds[appID] != nil { heldUpdates[appID, default: []].append((key, content)); return }
         var activity = Activity(appID: appID, key: key, content: content, updatedAt: Date())
         let index = activities.firstIndex { $0.appID == appID && $0.key == key }
         if activity.waits { closedIDs.remove(activity.id) }
@@ -550,6 +552,11 @@ final class IslandService: ObservableObject {
 
     /// Ends one activity of the app, or all of them when `key` is nil.
     func end(appID: UUID, key: String? = nil) {
+        if flightHolds[appID] != nil {
+            heldUpdates[appID, default: []].removeAll { key == nil || $0.key == key }
+            heldEnds[appID, default: []].append(key)
+            return
+        }
         let matches: (Activity) -> Bool = { $0.appID == appID && (key == nil || $0.key == key) }
         if activities.contains(where: matches) { activities.removeAll(where: matches) }
         settleAlarm()
@@ -735,6 +742,100 @@ final class IslandService: ObservableObject {
         announcing = nil
     }
 
+    // MARK: Flights
+
+    /// `orc.island.fly`: while part of an app's page flies into the notch, the app's updates wait here, so its status
+    /// appears exactly as the flight lands (see `IslandFlight`).
+    private var flightHolds: [UUID: UUID] = [:]
+    private var heldUpdates: [UUID: [(key: String, content: IslandContent)]] = [:]
+    private var heldEnds: [UUID: [String?]] = [:]
+
+    /// Holds the app's updates until `releaseFlight`, or two seconds at most. Returns the hold's token.
+    @discardableResult
+    func holdForFlight(_ appID: UUID, landing: (key: String, content: IslandContent)? = nil) -> UUID {
+        let token = UUID()
+        // A second flight before the first landed keeps what the first one holds.
+        if flightHolds[appID] == nil { heldUpdates[appID] = []; heldEnds[appID] = [] }
+        flightHolds[appID] = token
+        if let landing { heldUpdates[appID, default: []].append(landing) }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            self?.releaseFlight(appID, token: token)
+        }
+        return token
+    }
+
+    /// Applies what the app sent during the flight. A later hold of the same app is left alone.
+    func releaseFlight(_ appID: UUID, token: UUID? = nil) {
+        guard let current = flightHolds[appID], token == nil || token == current else { return }
+        flightHolds[appID] = nil
+        let ends = heldEnds.removeValue(forKey: appID) ?? []
+        let updates = heldUpdates.removeValue(forKey: appID) ?? []
+        for key in ends { end(appID: appID, key: key) }
+        for (key, content) in updates { update(appID: appID, key: key, content: content) }
+        // What flew in is announced even when it only changed (another task started while one ran): the card lands
+        // as the announcement, which then settles into the closed island.
+        if let last = updates.last, mayAnnounce(appID, in: AppStore.shared),
+           let shown = activities.first(where: { $0.appID == appID && $0.key == last.key }), isShown(shown), !shown.content.alarm {
+            // Again when it is already up (it started a moment ago): its few seconds start over with the new status.
+            announce(shown)
+        }
+    }
+
+    /// Waits until the app has sent a status during the hold (it usually follows the fly call within a few
+    /// milliseconds), at most `timeout` seconds.
+    func waitForHeldUpdate(_ appID: UUID, timeout: TimeInterval) async {
+        let until = Date().addingTimeInterval(timeout)
+        while heldUpdates[appID]?.isEmpty ?? true, flightHolds[appID] != nil, Date() < until {
+            try? await Task.sleep(nanoseconds: 15_000_000)
+        }
+    }
+
+    /// Where the island will be, and its bottom corner radius, once the held status of the app is applied: the
+    /// announcement of a process that starts, the closed island with the new status, or the island as it is.
+    struct FlightLanding {
+        var rect: NSRect
+        var radius: CGFloat
+        /// The status the card turns into on the way; nil when the island stays as it is.
+        var activity: Activity?
+        var banner = false
+    }
+
+    func flightLanding(for appID: UUID, in store: AppStore) -> FlightLanding {
+        let current = phase(in: store)
+        let now = FlightLanding(rect: islandRect(in: store), radius: Self.radius(for: current))
+        guard current == .idle || current == .compact || current == .banner,
+              let held = heldUpdates[appID]?.last else { return now }
+        let activity = Activity(appID: appID, key: held.key, content: held.content, updatedAt: Date())
+        // A flight always lands as the announcement (see `releaseFlight`), whether the process starts or only changes.
+        if isShown(activity), !activity.content.alarm, mayAnnounce(appID, in: store), announceSeconds(in: store) > 0, !isRevealing {
+            return FlightLanding(rect: geometry.screenRect(for: bannerSize), radius: Self.radius(for: .banner), activity: activity, banner: true)
+        }
+        // The closed island shows it when nothing else holds it, or it already did.
+        let holder = compactActivity
+        guard current != .banner, isShown(activity), holder == nil || holder?.appID == appID else { return now }
+        let ears = Self.ears(for: held.content)
+        let size = CGSize(width: geometry.notch.width + ears.left + ears.right, height: geometry.notch.height)
+        return FlightLanding(rect: geometry.screenRect(for: size).offsetBy(dx: (ears.right - ears.left) / 2, dy: 0),
+                             radius: Self.radius(for: .compact), activity: activity)
+    }
+
+    /// The island's bottom corner radius in each phase (`IslandView` draws with it).
+    static func radius(for phase: Phase) -> CGFloat {
+        switch phase {
+        case .open: 24
+        case .banner: 20
+        case .preview: 15
+        case .idle: 12
+        case .compact, .hud: 10
+        }
+    }
+
+    var bannerSize: CGSize {
+        CGSize(width: max(IslandGeometry.bannerWidth, geometry.notch.width + IslandGeometry.earWidth * 2),
+               height: geometry.notch.height + IslandGeometry.bannerHeight)
+    }
+
     func resize(_ app: MiniAppDefinition, height: CGFloat) {
         pageHeights[app.id] = min(max(height.rounded(), 60), IslandGeometry.maxBodyHeight)
     }
@@ -845,6 +946,10 @@ final class IslandService: ObservableObject {
     /// the activity's mark left of the camera, its value right of it.
     func compactEars(in store: AppStore) -> (left: CGFloat, right: CGFloat) {
         guard let content = compactActivity?.content else { return (IslandGeometry.earWidth, IslandGeometry.earWidth) }
+        return Self.ears(for: content)
+    }
+
+    static func ears(for content: IslandContent) -> (left: CGFloat, right: CGFloat) {
         let pad = IslandGeometry.earPadding, gap = IslandGeometry.notchGap
         let left = pad + Self.glyphWidth(content) + gap
         let right = gap + Self.valueWidth(content) + pad
@@ -882,8 +987,7 @@ final class IslandService: ObservableObject {
             let ear = previewEar(in: store)
             return CGSize(width: notch.width + ear * 2, height: notch.height + IslandGeometry.previewLine)
         case .banner:
-            return CGSize(width: max(IslandGeometry.bannerWidth, notch.width + IslandGeometry.earWidth * 2),
-                          height: notch.height + IslandGeometry.bannerHeight)
+            return bannerSize
         case .open:
             return CGSize(width: max(IslandGeometry.openWidth, notch.width + IslandGeometry.earWidth * 2),
                           height: notch.height + (showingSettings ? IslandGeometry.settingsHeight : bodyHeight(for: displayedPage(in: store), in: store)))

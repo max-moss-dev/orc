@@ -193,13 +193,20 @@ island.on('action', ({ id, activity }) => {})   // activity: which one the butto
 await orc.app.open()             // the same from any page
 await island.end()
 await island.resize(120)         // island page height
+await island.fly(element, status?) // or a {x, y, width, height} rect in page pixels: that part of the page flies into the notch
+                                 //   status (same fields as update) is what it lands as, unless a newer update arrives first.
+                                 //   It always lands as the announcement, also when only the status changed (another task, song).
+                                 //   (drawn in screen space, any window position; false when the page is hidden or the island is off)
+                                 //   Call it before the update it belongs to: Orc holds the app's updates during the flight and the
+                                 //   card turns into that status (the announcement or the closed island) as it lands.
 island.on('action', ({ id }) => {})
 island.on('open', () => {}); island.on('close', () => {})
 island.on('message', ({ data }) => {})   // posted by the island page
 ```
 
 Bridge methods: `getSurfaces`, `surfaceUpdate`, `surfaceEnd`, `surfaceResize`, `surfacePost`
-(`Sources/Orc/Services/RuntimeBridgeDispatcher.swift`). They are not relayed from remote devices: a phone
+(`Sources/Orc/Services/RuntimeBridgeDispatcher.swift`). `surfaceFly` is handled in `RuntimeWebAppHostView`'s coordinator, since it needs the page's
+web view (`Sources/Orc/Services/IslandFlight.swift`). They are not relayed from remote devices: a phone
 gets its own native island when the iOS player lands.
 
 ## Adding a zone or a device

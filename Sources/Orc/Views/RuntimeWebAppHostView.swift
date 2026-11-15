@@ -335,6 +335,10 @@ private struct RuntimeWebView: NSViewRepresentable {
                             end(id) { return orc.invoke('surfaceEnd', id == null ? { zone } : { zone, id: String(id) }); },
                             tracked() { return orc.invoke('surfaceTracked', { zone }).then(r => !!(r && r.tracked)); },
                             resize(size) { return orc.invoke('surfaceResize', Object.assign({}, typeof size === 'number' ? { height: size } : (size || {}), { zone })); },
+                            fly(rect, content) {
+                                const r = rect && typeof rect.getBoundingClientRect === 'function' ? rect.getBoundingClientRect() : (rect || {});
+                                return orc.invoke('surfaceFly', { zone, x: r.left ?? r.x, y: r.top ?? r.y, width: r.width, height: r.height, content: content || null }).then(r => !!(r && r.flew));
+                            },
                             post(data) { return orc.surfaces.post(data, zone); },
                             on(type, callback) {
                                 return orc.surfaces.on(event => { if (event.type === type && (event.data || {}).zone === zone) callback(event.data || {}); });
@@ -531,6 +535,25 @@ private struct RuntimeWebView: NSViewRepresentable {
                         }
 
                         let params = body["params"] as? [String: Any] ?? [:]
+                        // Needs the page's own web view, so it is handled here rather than in the dispatcher.
+                        if method == "surfaceFly" {
+                                let webView = message.webView
+                                let declared = miniApp.runtimeWebManifest?.surface(.island) != nil
+                                let number = { (key: String) in (params[key] as? NSNumber)?.doubleValue ?? 0 }
+                                let rect = CGRect(x: number("x"), y: number("y"), width: number("width"), height: number("height"))
+                                let appID = miniApp.id
+                                guard declared, let webView else { replyHandler(["flew": false], nil); return }
+                                // Held right away, before the status the page sends next is handled: it shows as the card lands.
+                                // A status given with the call is what the card lands as, unless the app sends a newer one.
+                                let landing = (params["content"] as? [String: Any]).flatMap { content in
+                                        (try? IslandContent(params: content)).map { (IslandContent.key(from: content), $0) }
+                                }
+                                MainActor.assumeIsolated { _ = IslandService.shared.holdForFlight(appID, landing: landing) }
+                                Task { @MainActor in
+                                        replyHandler(["flew": await IslandFlight.fly(from: webView, appID: appID, pageRect: rect)], nil)
+                                }
+                                return
+                        }
                         Task { @MainActor in
                                 do {
                                         replyHandler(try await RuntimeBridgeDispatcher.call(method: method, params: params, miniApp: miniApp, store: store), nil)
