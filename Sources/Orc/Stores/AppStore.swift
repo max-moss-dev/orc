@@ -183,7 +183,7 @@ final class AppStore: ObservableObject {
         } else {
             let folders = (try? FileManager.default.contentsOfDirectory(atPath: appsRootURL.path)) ?? []
             let taken = Set(folders).union(allMiniApps.compactMap(\.runtimeID)).union(Self.reservedRuntimeIDs)
-            runtimeID = AppFolderName.slug(for: artifact.name, avoiding: taken)
+            runtimeID = AppFolderName.slug(for: artifact.name ?? "", avoiding: taken)
             folder = appsRootURL.appendingPathComponent(runtimeID, isDirectory: true)
         }
         let root = appsRootURL.resolvingSymlinksInPath().path + "/"
@@ -197,7 +197,9 @@ final class AppStore: ObservableObject {
             throw ChatMiniAppArtifact.ArtifactError.invalid("The app requested an unsupported new native capability.")
         }
         let permissions = existing.union(requested).sorted { $0.rawValue < $1.rawValue }
-        let manifest = RuntimeWebAppManifest(id: runtimeID, name: artifact.name,
+        let appName = artifact.name.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 } ?? target?.name ?? ""
+        guard !appName.isEmpty else { throw ChatMiniAppArtifact.ArtifactError.invalid("The generated app needs a name.") }
+        let manifest = RuntimeWebAppManifest(id: runtimeID, name: appName,
             details: artifact.details ?? target?.details ?? "Created in Chat", icon: artifact.icon ?? target?.icon ?? "app.dashed",
             projectPath: target?.projectPath ?? "", permissions: permissions,
             backend: artifact.backend ?? target?.runtimeWebManifest?.backend,
@@ -470,6 +472,12 @@ final class AppStore: ObservableObject {
     func setIslandNotificationsAlsoMacOS(_ also: Bool) {
         var updated = settings
         updated.islandNotificationsAlsoMacOS = also ? true : nil
+        if updated != settings { settings = updated }
+    }
+
+    func setIslandSystemNotices(_ mode: IslandSystemNoticeMode) {
+        var updated = settings
+        updated.islandSystemNotices = mode == .island ? nil : mode.rawValue
         if updated != settings { settings = updated }
     }
 

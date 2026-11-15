@@ -53,6 +53,15 @@ import Testing
         #expect(!result.visibleText.contains("```"))
     }
 
+    @Test func anUpdateMayLeaveTheNameOut() throws {
+        let id = UUID().uuidString
+        let update = try #require(try ChatMiniAppArtifact.extract(from: "```orc-miniapp\n{\"operation\":\"update\",\"targetAppID\":\"\(id)\",\"html\":\"<p>x</p>\"}\n```"))
+        #expect(update.artifact.name == nil)
+        #expect(throws: ChatMiniAppArtifact.ArtifactError.self) {
+            try ChatMiniAppArtifact.extract(from: "```orc-miniapp\n{\"operation\":\"create\",\"html\":\"<p>x</p>\"}\n```")
+        }
+    }
+
     @Test func incompleteArtifactIsReported() {
         #expect(throws: ChatMiniAppArtifact.ArtifactError.self) {
             try ChatMiniAppArtifact.extract(from: "```orc-miniapp\n{\"name\":\"A\",\"html\":\"<p>")
@@ -85,7 +94,7 @@ import Testing
             _ = try ChatMiniAppArtifact.extract(from: "```orc-miniapp\n{\"html\":\"<p>hi</p>\"}\n```")
             Issue.record("expected an error")
         } catch {
-            #expect(error.localizedDescription.contains("missing name"))
+            #expect(error.localizedDescription.contains("needs a name"))
         }
     }
 }

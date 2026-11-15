@@ -725,6 +725,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     var islandCloseDelay: Double?
     /// Nil or false: while the island is on, Orc's notifications show there and not as macOS banners. True: both.
     var islandNotificationsAlsoMacOS: Bool?
+    /// `IslandSystemNoticeMode` raw value: how other apps' macOS notifications show while the island is on. Nil means `island`.
+    var islandSystemNotices: String?
     /// `IslandTitleMode` raw value: what the closed island shows of an app's title. Nil means `short`.
     var islandTitleMode: String?
     /// `IslandOpenMode` raw value: what opens the full island view. Nil means `delayed`. Closing is always on leaving.

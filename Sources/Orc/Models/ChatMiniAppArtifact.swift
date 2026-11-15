@@ -2,7 +2,8 @@ import Foundation
 
 /// A chat-generated app is data until the host validates and installs it.
 struct ChatMiniAppArtifact: Decodable {
-    let name: String
+    /// Required to create an app; an update may leave it out and keeps the app's current name.
+    let name: String?
     let details: String?
     let icon: String?
     let html: String
@@ -65,8 +66,10 @@ struct ChatMiniAppArtifact: Decodable {
             }
             artifact = repaired
         }
-        guard !artifact.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              artifact.name.count <= 80, !artifact.html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let name = artifact.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let updating = artifact.operation == "update" || (artifact.operation == nil && artifact.targetAppID != nil)
+        guard name.count <= 80, !artifact.html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !name.isEmpty || updating else {
             throw ArtifactError.invalid("The generated app needs a name and HTML content.")
         }
         guard artifact.operation == nil || ["create", "update"].contains(artifact.operation!) else {

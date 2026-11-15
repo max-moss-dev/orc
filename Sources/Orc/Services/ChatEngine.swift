@@ -295,7 +295,11 @@ extension WorkerKind {
     /// source), which needs `-p=` with an empty value. Chat may read files but not run commands or write, like the Claude chat.
     /// Headless Antigravity ends the turn with no answer when a tool needs a permission it cannot ask for; an explicit deny rule
     /// instead tells the model "no", and it answers without that tool.
-    static let antigravityChatSettings = #"{"permissions":{"deny":["command(*)","write_file(*)"]}}"#
+    ///
+    /// Reads are allowed outright: a read outside the working tree otherwise ended the whole turn with "a tool required the
+    /// read_file permission that headless mode cannot prompt for". The macOS sandbox around the process (see `AppSandbox`)
+    /// still limits what can be read, so a file outside it fails for that one call and the model carries on.
+    static let antigravityChatSettings = #"{"permissions":{"allow":["read_file(*)","view_file(*)","list_dir(*)","find_by_name(*)","grep_search(*)"],"deny":["command(*)","write_file(*)"]}}"#
 
     static func antigravityChatArguments(model: String, imageDirectories: [String]) -> [String] {
         [

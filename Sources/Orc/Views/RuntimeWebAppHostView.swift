@@ -62,6 +62,8 @@ private struct RuntimeWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = Self.dataStore(for: miniApp)
+        // Pages may play sound without a click first (an alarm from an island page, a player resuming).
+        configuration.mediaTypesRequiringUserActionForPlayback = []
         // A minimised or covered window would otherwise throttle the page's timers to about one tick in two seconds
         // (or suspend them), which stalls live status such as a timer in the island. 2 = never throttle or suspend.
         if configuration.responds(to: NSSelectorFromString("_setInactiveSchedulingPolicy:")) {

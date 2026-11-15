@@ -17,9 +17,11 @@ struct IslandView: View {
     private var page: IslandService.Page? { service.displayedPage(in: store) }
     /// The closed island's ears may differ in width, which moves its centre off the notch's.
     private var shift: CGFloat { service.centerShift(in: store) }
-    private var radius: CGFloat { phase == .open ? 24 : phase == .banner ? 20 : phase == .preview ? 15 : 10 }
+    private var radius: CGFloat { phase == .open ? 24 : phase == .banner ? 20 : phase == .preview ? 15 : phase == .idle ? 12 : 10 }
     /// The shoulders into the menu bar widen as the island grows, so the top morphs with the body.
-    private var shoulder: CGFloat { phase == .open || phase == .banner ? IslandGeometry.flare : phase == .preview ? 9 : 6 }
+    private var shoulder: CGFloat { phase == .open || phase == .banner ? IslandGeometry.flare : phase == .preview ? 9 : phase == .idle ? 0 : 6 }
+    /// Nothing to show on a Mac without a notch: the island is shrunk away.
+    private var hidden: Bool { phase == .idle && !geometry.hasNotch }
     private var lifted: Bool { phase == .open || phase == .banner }
     /// The animation for a change is the one for where it is going: open and the announcement spring out with a bounce,
     /// settling into the closed island is gentle, going away is fast.
@@ -34,15 +36,17 @@ struct IslandView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            if phase != .idle || !geometry.hasNotch {
-                IslandShape(radius: radius, flare: IslandGeometry.flare, shoulder: shoulder, minimum: geometry.hasNotch ? geometry.notch : .zero)
+            // Always there: going away it shrinks back into the camera notch (where black on black hides it) instead
+            // of fading; without a notch it shrinks to a point at the top centre.
+            IslandShape(radius: radius, flare: IslandGeometry.flare, shoulder: shoulder, minimum: geometry.hasNotch ? geometry.notch : .zero)
                     .fill(Color.black)
                     .frame(width: size.width + IslandGeometry.flare * 2, height: size.height)
+                    .scaleEffect(x: hidden ? 0.2 : 1, y: hidden ? 0.1 : 1, anchor: .top)
                     // Open, the island floats a little over what is below it.
                     .shadow(color: .black.opacity(lifted ? 0.45 : 0), radius: lifted ? 14 : 0, y: lifted ? 6 : 0)
+                    .overlay { if service.hasAlarm { IslandAlarmGlow(radius: radius, shoulder: shoulder) } }
                     .offset(x: shift)
-                    .opacity(phase == .idle ? 0 : 1)
-            }
+                    .opacity(hidden ? 0 : 1)
             VStack(spacing: 0) {
                 topStrip.frame(width: size.width, height: geometry.notch.height)
                 ZStack(alignment: .top) {
@@ -628,9 +632,50 @@ private struct IslandActivityRow: View {
     @State private var revealed = false
 
     var body: some View {
+        if activity.content.alarm { alarmBody } else { rowBody }
+    }
+
+    /// An alarm or a question is never cut short: full title and text, and buttons that say what they do.
+    private var alarmBody: some View {
         let content = activity.content
         let tint = Color(islandHex: content.tint) ?? .white
-        VStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                leading(content, tint: tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(content.title.isEmpty ? app?.name ?? "" : content.title)
+                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    Text(content.subtitle ?? app?.name ?? "")
+                        .font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                IslandLiveText(content: content) { text in
+                    Text(text).font(.system(size: 13, weight: .bold).monospacedDigit()).foregroundStyle(tint).lineLimit(1).fixedSize()
+                }
+            }
+            HStack(spacing: 6) {
+                ForEach(Array(content.actions.enumerated()), id: \.element.id) { index, action in
+                    IslandAlarmButton(icon: action.icon, title: action.title, primary: index == 0, tint: tint) {
+                        service.sendAction(action, to: activity.appID, key: activity.key, store: store)
+                    }
+                }
+                Spacer(minLength: 0)
+                IslandRowButton(icon: "xmark", title: "Dismiss", small: true) {
+                    withAnimation(OrcMotion.snappy) { service.dismiss(activity) }
+                }
+            }
+            .padding(.leading, 42)
+        }
+        .frame(height: IslandGeometry.alarmRow, alignment: .top)
+        .padding(.top, 4)
+    }
+
+    private var rowBody: some View {
+        let content = activity.content
+        let tint = Color(islandHex: content.tint) ?? .white
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 leading(content, tint: tint)
                 VStack(alignment: .leading, spacing: 1) {
@@ -748,6 +793,33 @@ private struct IslandRightClick: NSViewRepresentable {
 }
 
 /// A small control in an overview row: the symbol alone, a soft circle under the pointer; the title when there is no icon.
+/// A labelled button of an alarm row; the first one is filled in the alarm's colour.
+private struct IslandAlarmButton: View {
+    let icon: String?
+    let title: String
+    let primary: Bool
+    let tint: Color
+    let perform: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: perform) {
+            HStack(spacing: 5) {
+                if let icon { Image(systemName: icon).font(.system(size: 10.5, weight: .bold)) }
+                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
+            }
+            .foregroundStyle(primary ? Color.black : .white)
+            .padding(.horizontal, 11).frame(height: 28)
+            .background(Capsule().fill(primary ? tint.opacity(hovering ? 1 : 0.9) : Color.white.opacity(hovering ? 0.2 : 0.12)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+}
+
 private struct IslandRowButton: View {
     let icon: String?
     let title: String
@@ -1105,6 +1177,21 @@ private struct IslandRing: View {
     }
 }
 
+/// A pulsing red edge around the island while an alarm waits for the user.
+private struct IslandAlarmGlow: View {
+    let radius: CGFloat
+    let shoulder: CGFloat
+    @State private var bright = false
+
+    var body: some View {
+        IslandShape(radius: radius, flare: IslandGeometry.flare, shoulder: shoulder)
+            .stroke(Color(red: 0.89, green: 0.3, blue: 0.26).opacity(bright ? 0.95 : 0.3), lineWidth: bright ? 2.5 : 1.5)
+            .shadow(color: Color(red: 0.89, green: 0.3, blue: 0.26).opacity(bright ? 0.8 : 0.2), radius: bright ? 14 : 4)
+            .allowsHitTesting(false)
+            .onAppear { withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { bright = true } }
+    }
+}
+
 /// Flat top, rounded bottom corners, like the notch it grows out of. With `flare`, the top corners curve outwards into
 /// the menu bar the way the notch's own shoulders do; the body is then `flare` narrower on each side than the rect.
 struct IslandShape: Shape {
@@ -1149,3 +1236,4 @@ extension Color {
         self.init(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
     }
 }
+

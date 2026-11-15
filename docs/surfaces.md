@@ -131,6 +131,21 @@ without the app's tab being open. They are ~380 px wide on black; height via `re
   wait in the island (announced, with Open) instead of macOS banners; Notices → "Island + macOS" sends both
   (`islandNotificationsAlsoMacOS`). The newest few are kept.
 
+## Day tracker
+
+`DayTracker.swift`. Once switched on (island gear → Day tracker, or the Time log window), the tracker counts the whole
+day. It follows the task timers apps run in the island: the newest live activity of a mini app with `startedAt` or
+`playing: true` (a Notes to-do, a Productive timer shown by Notes) that is not paused, playback, waiting or ambient.
+Outside programs and Orc's own rows do not count. Time with no task timer running is **Untitled**.
+
+- A task timer that starts switches the tracker on; Stop does not stop the task, and the tracker stays off while that
+  same timer keeps running.
+- One clock at a time: while a task runs, its own row is what the island shows; the tracker's row (Untitled, live time
+  of the Untitled stretch, today's totals) shows only when no task runs. It never announces itself.
+- The log is in `~/Library/Application Support/OrcPM/DayTracker.json` (120 days). The Time log window (row click, the
+  row's Time log button, the gear) lists every stretch per day with start and end, and the day's Untitled total.
+- Logic and tests: `DayTrackerLog`, `Tests/OrcTests/DayTrackerTests.swift`.
+
 ## Outside programs (no mini app)
 
 Scripts and agents can show processes too, through `~/Library/Application Support/OrcPM/island.sock` (mode 0600, only

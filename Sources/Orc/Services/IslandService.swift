@@ -135,10 +135,12 @@ struct IslandGeometry: Equatable {
     static let overviewProgress: CGFloat = 8
     static let overviewSpacing: CGFloat = 6
     static func overviewHeight(_ rows: [IslandContent]) -> CGFloat {
-        let list = rows.reduce(CGFloat(0)) { $0 + overviewRow + ($1.progress == nil ? 0 : overviewProgress) }
+        let list = rows.reduce(CGFloat(0)) { $0 + ($1.alarm ? alarmRow + 4 : overviewRow + ($1.progress == nil ? 0 : overviewProgress)) }
             + overviewSpacing * CGFloat(max(0, rows.count - 1))
         return 6 + list + 10
     }
+    /// An alarm or question row: up to two lines of title, three of text and a row of labelled buttons.
+    static let alarmRow: CGFloat = 116
     static let openWidth: CGFloat = 380
     /// How far outside the open (or previewing) island the pointer may go before it closes: each side, and below.
     static let keepOpenMargin: CGFloat = 18
@@ -302,7 +304,8 @@ final class IslandService: ObservableObject {
 
     /// Whether something of the app that starts waiting may open the island for a moment.
     func mayAnnounce(_ appID: UUID, in store: AppStore) -> Bool {
-        !(store.settings.islandQuietApps ?? []).contains(appID.uuidString)
+        // The day tracker's Untitled row comes back every time a task stops: it never announces itself.
+        appID != DayTracker.sourceID && !(store.settings.islandQuietApps ?? []).contains(appID.uuidString)
     }
 
     func isShown(_ appID: UUID, in store: AppStore) -> Bool {
@@ -405,6 +408,8 @@ final class IslandService: ObservableObject {
     /// The list, or the only running app when exactly one thing is active; nil when nothing is.
     func homePage(in store: AppStore) -> Page? {
         guard !overviewActivities.isEmpty else { return nil }
+        // An alarm shows as its own row with its buttons, even when its app is the only thing running.
+        if hasAlarm { return .overview }
         let running = islandApps(in: store).filter { activity(for: $0.id) != nil }
         if running.count == 1, overviewActivities.count == 1 { return .app(running[0].id) }
         return .overview
@@ -417,6 +422,8 @@ final class IslandService: ObservableObject {
     /// Opens an app in the island (a row, a launcher tile): its page or card, where it can be used or started. A process
     /// of it that was closed comes back.
     func launch(_ appID: UUID, store: AppStore) {
+        // The day tracker has no page: its row opens the Time log.
+        if appID == DayTracker.sourceID { DayTracker.shared.showLog(); return }
         unhide(appID)
         openedAppID = appID
         showingLauncher = false
@@ -472,13 +479,54 @@ final class IslandService: ObservableObject {
             // A changed value does not move the process to the front; only starting does.
             activity.updatedAt = activities[index].updatedAt
             activities[index] = activity
+            settleAlarm()
             return
         }
         // The closed island keeps the process it holds; a process that starts takes it only when it is free.
         if !activity.waits { miniID = miniActivity?.id ?? activity.id }
         if let index { activities.remove(at: index) }
         activities.insert(activity, at: 0)
-        if starts, mayAnnounce(appID, in: AppStore.shared) { announce(activity) }
+        if starts, activity.content.alarm { raiseAlarm() }
+        else if starts, mayAnnounce(appID, in: AppStore.shared) { announce(activity) }
+        settleAlarm()
+    }
+
+    // MARK: Alarms
+
+    /// An alarm is live: the island glows while one is.
+    var hasAlarm: Bool { activities.contains { $0.content.alarm && isShown($0) } }
+    /// The island was opened and pinned by an alarm, so it lets go once no alarm is left.
+    private var alarmPinned = false
+
+    private func raiseAlarm() {
+        let store = AppStore.shared
+        AppLog.info("Island alarm raised", source: "island")
+        // Right after launch the island may not be on screen yet: try again shortly while the alarm is still up.
+        guard IslandController.shared.isShowing else {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if let self, self.hasAlarm, !self.isOpen { self.raiseAlarm() }
+            }
+            return
+        }
+        stopAnnouncing()
+        nextOpenPage = .overview
+        openedAppID = nil
+        showingLauncher = false
+        alarmPinned = !pinned || alarmPinned
+        withAnimation(IslandMotion.open) {
+            if isOpen { select(.overview, store: store) }
+            setPinned(true, store: store)
+            if !isOpen { setOpen(true, store: store) }
+        }
+        IslandController.shared.acceptPointer()
+        IslandMotion.tap()
+    }
+
+    private func settleAlarm() {
+        guard alarmPinned, !hasAlarm else { return }
+        alarmPinned = false
+        withAnimation(IslandMotion.close) { setPinned(false, store: AppStore.shared) }
     }
 
     private func keepAwake(_ needed: Bool) {
@@ -504,6 +552,7 @@ final class IslandService: ObservableObject {
     func end(appID: UUID, key: String? = nil) {
         let matches: (Activity) -> Bool = { $0.appID == appID && (key == nil || $0.key == key) }
         if activities.contains(where: matches) { activities.removeAll(where: matches) }
+        settleAlarm()
         // A question taken away without an answer does not leave its caller waiting: it falls back to an alert.
         if appID == Self.noticesID {
             for gone in questions.keys where key == nil || gone == key { questions.removeValue(forKey: gone)?.resume(returning: nil) }
@@ -517,7 +566,7 @@ final class IslandService: ObservableObject {
     /// The close button on an overview row. Something waiting goes away; something running is hidden until it ends or
     /// warns (see `closedIDs`). Either way the app hears it as the action "dismiss".
     func dismiss(_ activity: Activity) {
-        if activity.waits { end(appID: activity.appID, key: activity.key) } else { closedIDs.insert(activity.id) }
+        if activity.waits { end(appID: activity.appID, key: activity.key) } else { closedIDs.insert(activity.id); settleAlarm() }
         // Closed means gone from the island: its page does not stay open or come back on the next open.
         if openedAppID == activity.appID, !activity.waits || self.activity(for: activity.appID) == nil { openedAppID = nil }
         // Closing what was added with + takes it off the list too, so it does not come straight back.
@@ -526,7 +575,8 @@ final class IslandService: ObservableObject {
             IslandIngress.shared.action(nil, source: activity.appID, key: activity.key)
             return
         }
-        if activity.appID == Self.noticesID { noticeTargets[activity.key] = nil; _ = answer(activity.key, with: "dismiss"); return }
+        if activity.appID == DayTracker.sourceID { return }
+        if activity.appID == Self.noticesID { noticeTargets[activity.key] = nil; noticeOpeners[activity.key] = nil; _ = answer(activity.key, with: "dismiss"); return }
         SurfacePages.emit(appID: activity.appID, type: "action",
                           data: ["zone": SurfaceZone.island.rawValue, "id": "dismiss", "activity": activity.key])
     }
@@ -583,6 +633,27 @@ final class IslandService: ObservableObject {
         return true
     }
 
+    /// What "Open" does on a notice from another app (`SystemNotifications`), by notice key.
+    private var noticeOpeners: [String: (String) -> Void] = [:]
+
+    /// Shows another app's notification (read from its macOS banner) in the island; false when the island is off.
+    func notifyExternal(title: String, body: String, appName: String?, image: String?, actions: [IslandContent.Action],
+                        perform: @escaping (String) -> Void) -> Bool {
+        let store = AppStore.shared
+        guard store.settings.islandEnabled ?? true, IslandController.shared.isShowing else { return false }
+        let key = "system-\(UUID().uuidString)"
+        var content = IslandContent(icon: "app.badge.fill", title: title,
+                                    subtitle: [appName, body.isEmpty ? nil : body].compactMap { $0 }.joined(separator: " — "),
+                                    actions: [.init(id: "open", title: "Open", icon: "arrow.up.forward.app")] + actions)
+        content.image = image
+        content.level = .attention
+        noticeOpeners[key] = perform
+        let old = activities.filter { $0.appID == Self.noticesID && questions[$0.key] == nil }.dropFirst(5)
+        for notice in old { end(appID: Self.noticesID, key: notice.key) }
+        update(appID: Self.noticesID, key: key, content: content)
+        return true
+    }
+
     /// Questions waiting in the island for the user's answer (see `ask`), by notice key.
     private var questions: [String: CheckedContinuation<String?, Never>] = [:]
 
@@ -595,6 +666,8 @@ final class IslandService: ObservableObject {
         var content = IslandContent(icon: icon, title: title, subtitle: body, actions: Array(actions.prefix(3)))
         content.level = .attention
         content.tint = "#E8952F"
+        // A question must be read whole: it opens the island and stays until answered.
+        content.alarm = true
         return await withCheckedContinuation { continuation in
             questions[key] = continuation
             update(appID: Self.noticesID, key: key, content: content)
@@ -608,10 +681,11 @@ final class IslandService: ObservableObject {
         return true
     }
 
-    private func openNotice(_ key: String, store: AppStore) {
+    private func openNotice(_ key: String, action: String = "open", store: AppStore) {
         let target = noticeTargets.removeValue(forKey: key)
         end(appID: Self.noticesID, key: key)
         withAnimation(IslandMotion.close) { setOpen(false, store: store) }
+        if let perform = noticeOpeners.removeValue(forKey: key) { perform(action); return }
         FloatingPanelController.shared.show(store: store)
         if let target { store.requestedMiniAppID = target }
     }
@@ -668,7 +742,7 @@ final class IslandService: ObservableObject {
     /// Drops activities of apps that were deleted or no longer declare the island.
     func prune(in store: AppStore) {
         // Outside sources (`IslandIngress`) are not apps; their processes stay.
-        let ids = Set(islandApps(in: store).map(\.id)).union(IslandIngress.shared.sourceIDs).union([Self.noticesID])
+        let ids = Set(islandApps(in: store).map(\.id)).union(IslandIngress.shared.sourceIDs).union([Self.noticesID, DayTracker.sourceID])
         if activities.contains(where: { !ids.contains($0.appID) }) { activities.removeAll { !ids.contains($0.appID) } }
         if let id = selectedAppID, !ids.contains(id) { selectedAppID = nil }
     }
@@ -676,9 +750,10 @@ final class IslandService: ObservableObject {
     /// `key` names which of the app's activities the button was on; the page gets it as `activity`.
     func sendAction(_ action: IslandContent.Action, to appID: UUID, key: String = "main", store: AppStore) {
         focus(appID, explicit: true)
+        if appID == DayTracker.sourceID { DayTracker.shared.perform(action.id); return }
         if appID == Self.noticesID {
             if answer(key, with: action.id) { return }
-            openNotice(key, store: store)
+            openNotice(key, action: action.id, store: store)
             return
         }
         if IslandIngress.shared.handles(appID) {
@@ -944,6 +1019,9 @@ final class IslandController {
     static let shared = IslandController()
 
     private var panel: IslandPanel?
+
+    /// Something opened the island by itself (an alarm): its buttons take clicks before the pointer arrives.
+    func acceptPointer() { panel?.ignoresMouseEvents = false }
     /// The island is on screen (it may still be only the notch).
     var isShowing: Bool { panel != nil }
     var panelWindow: NSWindow? { panel }

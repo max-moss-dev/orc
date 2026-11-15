@@ -322,7 +322,7 @@ final class MiniAppBackendService {
         var allowed: Bool?
         let answer = await IslandService.shared.ask(
             title: "Allow “\(app.name)” to run its backend?",
-            body: "Sandboxed local program with network access · \((command as NSString).lastPathComponent)",
+            body: "Runs \(backend.entry) with \((executable as NSString).lastPathComponent) in a sandbox: it reads its own folder, writes its data folder and can use the network. Orc asks again when the app's files change.",
             icon: "lock.shield.fill", appID: app.id,
             actions: [.init(id: "allow", title: "Allow", icon: "checkmark"),
                       .init(id: "deny", title: "Don’t Allow", icon: "xmark"),

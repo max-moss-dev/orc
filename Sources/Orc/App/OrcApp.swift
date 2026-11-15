@@ -48,7 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             IslandController.shared.install(store: .shared)
             IslandIngress.shared.start()
+            DayTracker.shared.start()
             SystemHUD.shared.start()
+            SystemNotifications.shared.start()
             MenuBarOverflow.shared.start()
         }
 

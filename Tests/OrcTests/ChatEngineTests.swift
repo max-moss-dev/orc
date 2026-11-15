@@ -325,6 +325,11 @@ struct ClaudeSandboxTests {
         #expect(arguments.contains("stream-json"))
         #expect(arguments.suffix(2) == ["--add-dir", "/tmp/images"])
         #expect(arguments.contains(WorkerKind.antigravityChatSettings))
+        // Reads are allowed (the sandbox confines them); commands and writes are denied.
+        let settings = try #require(try JSONSerialization.jsonObject(with: Data(WorkerKind.antigravityChatSettings.utf8)) as? [String: Any])
+        let permissions = try #require(settings["permissions"] as? [String: [String]])
+        #expect(permissions["allow"]?.contains("read_file(*)") == true)
+        #expect(permissions["deny"]?.contains("command(*)") == true)
         let line = WorkerKind.antigravityInput("Say \"hi\"\nplease")
         #expect(line.hasSuffix("\n"))
         let object = try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])

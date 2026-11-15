@@ -1,3 +1,4 @@
+import ApplicationServices
 import SwiftUI
 
 /// The island's settings, shown inside the open island in place of the app (the gear in its corner): which apps the
@@ -5,7 +6,9 @@ import SwiftUI
 struct IslandSettingsView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var service: IslandService
+    @ObservedObject private var tracker = DayTracker.shared
     @State private var claudeConnected = ClaudeCodeHooks.isConnected()
+    @State private var axTrusted = AXIsProcessTrusted()
 
     var body: some View {
         let apps = service.islandCapableApps(in: store)
@@ -39,6 +42,17 @@ struct IslandSettingsView: View {
                     }
                 }
             }
+            row("Day tracker") {
+                chips {
+                    IslandChip(title: tracker.isOn ? "On" : "Off", icon: tracker.isOn ? "clock.fill" : "clock", on: tracker.isOn, check: true) {
+                        withAnimation(OrcMotion.snappy) { tracker.setOn(!tracker.isOn) }
+                    }
+                    .help(tracker.isOn ? "Tracks your day: task timers in the island, Untitled when none runs. Click to stop"
+                                       : "Click to track your day. Starting a task timer also switches it on")
+                    IslandChip(title: "Time log", icon: "list.bullet.rectangle", on: false) { tracker.showLog() }
+                        .help("Every tracked stretch per day, with how much was Untitled and when")
+                }
+            }
             row("System") {
                 chips {
                     ForEach(IslandHUD.Kind.allCases) { kind in
@@ -57,6 +71,23 @@ struct IslandSettingsView: View {
                         .help("Orc's notifications show in the island only")
                     IslandChip(title: "Island + macOS", on: also) { withAnimation(OrcMotion.snappy) { store.setIslandNotificationsAlsoMacOS(true) } }
                         .help("Orc's notifications show in the island and as macOS banners")
+                }
+            }
+            row("Other apps") {
+                chips {
+                    let current = IslandSystemNoticeMode.current(in: store)
+                    ForEach(IslandSystemNoticeMode.allCases) { mode in
+                        IslandChip(title: mode.title, on: current == mode) {
+                            withAnimation(OrcMotion.snappy) { store.setIslandSystemNotices(mode) }
+                        }
+                        .help(mode.help)
+                    }
+                    if current != .off && !axTrusted {
+                        IslandChip(title: "Allow Accessibility", icon: "lock.open", on: false) {
+                            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+                        }
+                        .help("Reading other apps' banners needs Accessibility access for Orc (System Settings › Privacy & Security › Accessibility)")
+                    }
                 }
             }
             row("Outside") {

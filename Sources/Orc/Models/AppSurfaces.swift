@@ -171,6 +171,9 @@ struct IslandContent: Equatable, Sendable {
     /// "#RRGGBB" accent for the icon and progress.
     var tint: String?
     var actions: [Action]
+    /// An alarm (only with level `attention`): the island opens and stays open, glowing, until the activity ends or
+    /// the user acts on it. For things that must not be missed, such as a scheduled task starting now.
+    var alarm = false
 
     init(icon: String? = nil, title: String = "", subtitle: String? = nil, trailing: String? = nil,
          progress: Double? = nil, tint: String? = nil, actions: [Action] = []) {
@@ -207,6 +210,7 @@ struct IslandContent: Equatable, Sendable {
         subtitle = text("subtitle", 160)
         trailing = text("trailing", 12)
         progress = (params["progress"] as? NSNumber).map { min(max($0.doubleValue, 0), 1) }
+        alarm = params["alarm"] as? Bool == true && level == .attention
         tint = text("tint", 9).flatMap { $0.range(of: "^#[0-9A-Fa-f]{6}$", options: .regularExpression) != nil ? $0 : nil }
         actions = ((params["actions"] as? [[String: Any]]) ?? []).prefix(3).compactMap { item in
             guard let id = item["id"] as? String, !id.isEmpty, let title = item["title"] as? String, !title.isEmpty else { return nil }
