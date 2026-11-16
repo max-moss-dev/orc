@@ -1142,7 +1142,7 @@ final class IslandController {
     /// Starts the island and keeps it in step with the setting and the installed apps.
     func install(store: AppStore) {
         sync(store: store)
-        storeObserver = store.$settings.combineLatest(store.$runtimeWebApps)
+        storeObserver = store.$settings.combineLatest(store.$runtimeWebApps, RivalNotchApps.shared.$running)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.sync(store: store) } }
     }
@@ -1150,7 +1150,8 @@ final class IslandController {
     /// Shows or hides the island to match the setting. Safe to call again whenever settings or apps change.
     func sync(store: AppStore) {
         service.prune(in: store)
-        let enabled = store.settings.islandEnabled ?? true
+        // Off in Settings, or giving way to another notch app that runs (NotchApps): Orc keeps working, only the drawing stops.
+        let enabled = (store.settings.islandEnabled ?? true) && !RivalNotchApps.shared.isYielding(in: store)
         if enabled, panel == nil { start(store: store) }
         if !enabled, panel != nil { stop() }
         if enabled, let panel {

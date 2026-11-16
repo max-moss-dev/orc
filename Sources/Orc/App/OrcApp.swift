@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             IslandController.shared.install(store: .shared)
             IslandIngress.shared.start()
             DayTracker.shared.start()
+            RivalNotchApps.shared.start()
             SystemHUD.shared.start()
             SystemNotifications.shared.start()
             MenuBarOverflow.shared.start()

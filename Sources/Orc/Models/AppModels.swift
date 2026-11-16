@@ -714,6 +714,10 @@ struct AppSettings: Codable, Equatable, Sendable {
     var islandKeepPausedMedia: Bool?
     /// Nil or true: the process last opened in the island takes the closed island. False: it keeps what it shows.
     var islandMiniFollowsOpened: Bool?
+    /// Whose notch is drawn when several notch apps run (NotchApps, Orc, NotchNook...): the app's lowercased name, nil until
+    /// chosen. NotchApps and Orc send the choice to each other (`RivalNotchApps`); `islandNotchOwnerAt` says which is newer.
+    var islandNotchOwner: String?
+    var islandNotchOwnerAt: Double?
     /// Programs outside Orc that asked to show in the island (`orc-island`, agent hooks), with the user's answer.
     var islandSources: [IslandSource]?
     /// `IslandHUD.Kind` raw values the island does not show (volume, brightness, keyboard, battery). Nil shows all.
