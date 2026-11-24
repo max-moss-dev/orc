@@ -51,6 +51,10 @@ final class IslandIngress {
     /// Every outside source the island may hold processes for (allowed ones, and those waiting for an answer).
     var sourceIDs: Set<UUID> { Set(sources.filter(\.allowed).map(\.id)).union(pending.values.map(\.source.id)) }
 
+    var agentSourceIDs: Set<UUID> {
+        Set(sources.filter { $0.allowed && ["claude-code", "codex"].contains($0.key) }.map(\.id))
+    }
+
     func handles(_ id: UUID) -> Bool { sourceIDs.contains(id) || sources.contains { $0.id == id } }
 
     func source(_ id: UUID) -> IslandSource? { sources.first { $0.id == id } ?? pending.values.first { $0.source.id == id }?.source }
@@ -99,8 +103,9 @@ final class IslandIngress {
             let answer = await ask(source: source, key: key, content: content, timeout: timeout)
             return Self.reply(["action": answer ?? NSNull()])
         case "hook":
-            guard let payload = message["payload"] as? [String: Any] else { return "" }
-            return await claude.handle(payload, source: source)
+            guard ["claude-code", "codex"].contains(source.key), let payload = message["payload"] as? [String: Any] else { return "" }
+            let result = await claude.handle(payload, source: source)
+            return source.key == "codex" ? "{}" : result
         default:
             return Self.reply(error: "unknown op \(op)")
         }

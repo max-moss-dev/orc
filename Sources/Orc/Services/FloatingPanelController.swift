@@ -57,6 +57,9 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     private static let frameName = "OrcWorkspaceWindow"
 
     private var panel: WorkspaceWindow?
+    var visibleMiniAppID: UUID?
+
+    func showsMiniApp(_ id: UUID) -> Bool { isFrontmost && visibleMiniAppID == id }
 
     private override init() {}
 

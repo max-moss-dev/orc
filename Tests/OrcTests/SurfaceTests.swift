@@ -53,6 +53,25 @@ import Testing
         #expect(SurfaceZone.island.support(on: .tv) == .none)
     }
 
+    @Test func launcherHeightIncludesRowsAndStopsAtThePageLimit() {
+        #expect(IslandGeometry.launcherHeight(0) == IslandGeometry.emptyHeight)
+        #expect(IslandGeometry.launcherHeight(4) == IslandGeometry.launcherHeight(1))
+        #expect(IslandGeometry.launcherHeight(5) > IslandGeometry.launcherHeight(4))
+        #expect(IslandGeometry.launcherHeight(100) == IslandGeometry.maxPageHeight)
+    }
+
+    @Test @MainActor func aSupersededFlightCannotReleaseTheNewerHold() {
+        let service = IslandService.shared
+        let appID = UUID()
+        let old = service.holdForFlight(appID)
+        let current = service.holdForFlight(appID)
+
+        #expect(!service.releaseFlight(appID, token: old))
+        #expect(service.isCurrentFlight(appID, token: current))
+        #expect(service.releaseFlight(appID, token: current))
+        #expect(!service.releaseFlight(appID, token: current))
+    }
+
     @Test func islandContentIsValidatedAndCut() throws {
         let content = try IslandContent(params: [
             "title": "  Focus  ", "trailing": "12:34:56:78:90", "progress": 1.7, "tint": "#ff8800",

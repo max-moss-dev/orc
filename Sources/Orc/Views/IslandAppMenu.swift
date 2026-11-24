@@ -29,12 +29,11 @@ enum IslandAppMenu {
             close.append(Item(title: running.waits ? "Dismiss" : "Close", icon: "xmark.circle") {
                 withAnimation(IslandMotion.close) {
                     service.dismiss(running)
-                    if service.isOpen, service.pages(in: store).isEmpty { service.setOpen(false, store: store) }
                 }
             })
         }
         let open = [Item(title: "Open in Orc", icon: "arrow.up.forward.app") {
-            withAnimation(IslandMotion.close) { service.setOpen(false, store: store) }
+            IslandController.shared.close(store: store)
             service.openApp(appID, store: store)
         }]
         return [open, island, close].filter { !$0.isEmpty }

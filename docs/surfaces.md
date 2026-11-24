@@ -63,36 +63,30 @@ Google, Telegram) are preferred over anything we host: see the board task `tplac
 A borderless panel over the notch (or a pill at the top centre of a screen without one), above the menu bar,
 on every Space and over full-screen apps. Settings → Apps turns it off.
 
-- **Idle**: nothing drawn; hovering the notch opens the island when at least one app declares it.
-- **Compact**: an app called `update()`. The shape widens into two ears: icon left of the camera, trailing text or a
-  progress ring right of it. It shows the app last viewed in the open island while that app has something
-  running, else the newest activity.
-- **Pages**: home (the list of everything active, or the only running app itself when exactly one thing is active) and
-  the app opened from a row, a header icon or a launcher tile. The **launcher** (idle island apps as tiles) opens only
-  with +. A sideways swipe only goes back, from an app (or the launcher) to the list. Nothing running: a click on the
-  notch opens the launcher. The island reopens where it was left. Island pages of idle apps stay loaded out of sight.
-- **Header**: left, on an app (or the launcher) with a list behind it, a back arrow with "N running"; on the list, the
-  running apps' icons. Right: + (launcher); on an app's page also pin and ✕ (close it in the island) in place of the
-  gear; on the list and the launcher the gear.
-- **Close** (✕, the row's red ✕ after a right-click, the menu): the process leaves the island completely, its page too,
-  until it starts again or the app is opened again (from the launcher, or its tab in Orc), which brings it back.
+- **Idle**: the physical notch stays black. On a display without a notch, a small handle marks the entry point when
+  a mini-app supports the island. Opening by hover starts on Activity, according to the selected open mode.
+- **Compact**: an app called `update()`. The shape widens into two ears, with icon or artwork on the left and the
+  live value, progress ring or equalizer on the right. Click the compact activity or its announcement to open its
+  controls. Items needing a response open Activity.
+- **Navigation**: the left ear shows the current page and its Back button. The right ear holds Apps or Open in Orc,
+  Pin and Settings. Activity puts items needing attention first and gives the first activity more room.
+  Apps shows enabled mini-apps in a grid with running and pinned indicators. Swipe sideways between Activity and
+  Apps. Inside a mini-app, the back arrow or rightward swipe returns to where it was opened.
 - **Keep in the island** (right-click menu): the app hears `await orc.island.tracked()` and
   `orc.island.on('track', ({ tracked }) => …)` and keeps its status up (Memory & CPU does); Remove from the island the
   same way (`islandTrackedApps`).
-- **Right-click** (an overview row, a header icon, a launcher tile, an app's island page or card, the notch row): one
+- **Right-click** (a launcher tile, an app's island page or card, the notch row): one
   menu for that app with icons (`IslandAppMenu`): its name, Open in Orc, Reload (web pages), Show in the notch, Keep in /
   Remove from the island, Close (hides its process until it starts again; Dismiss for something waiting). A page that
   handles `contextmenu` with `preventDefault` shows its own menu instead.
-- **Click outside**: closes the open island at once, in every open mode (the pin keeps it open).
+- **Click outside** closes the panel unless it is pinned. Esc closes it and releases the pin while the panel
+  has keyboard focus.
 - **Closing**: the island (and the hover preview) stays a moment after the pointer leaves it and its margin, 0.4 s by
   default (Settings in the island → Closes: At once / 0.4 / 0.8 / 1.5 s, `islandCloseDelay`).
-- **Overview**: the open island starts on one page with everything active, so nothing needs a swipe: waiting items
-  first (orange mark, close button), then what runs, one row each with cover or icon, title, live time or equalizer,
-  the app's buttons as icons and a thin progress line. A row opens its app's page (back with the chevron top left).
 - **Closed layout**: one activity: its mark (cover or icon) left of the camera, its value (equalizer, ring, live time,
   `trailing`) right of it. No title (the title setting is ignored for now). Each ear is only as wide as its content, so
   the two sides may differ and the island's centre moves off the notch's (`compactEars`, `centerShift`, `islandRect`).
-- **Closing**: every overview row has a close button (under the pointer for running things, always for waiting ones).
+- **Closing**: waiting rows have a Dismiss button. Right-click a running row to hide its activity.
   Something waiting goes away; something running stays hidden however often the app updates it, until the app ends it
   or sends it as `level: 'attention'`. The app gets the action `dismiss` either way. Apps should send a warning under
   its own `id` (for example `'warning'`), so a closed status stays closed after the warning passes.
@@ -111,11 +105,9 @@ on every Space and over full-screen apps. Settings → Apps turns it off.
   the wider one) and adds one line below: the process's symbol and "title · subtitle", sliding when long (phase
   `preview`, `IslandPreviewLine`). A click opens the island fully. Open or previewing, the pointer may stray
   18 pt to the sides and 28 pt below before it closes (`keepOpenMargin`). Other modes: Hover, Hover after a pause, Click.
-- **Open**: on hover. Shows the app's island page if it has one, else a native card (title, subtitle, progress,
-  up to 3 action buttons). Several island apps get a switcher in the top-left ear and page dots in the top-right
-  one; a sideways two-finger swipe over the open island (or a sideways mouse wheel) moves to the next or previous
-  app, one per gesture, stopping at the first and the last app. Mostly vertical scrolls stay with the island page. The pages get `close` and
-  `open` events as they swipe out and in. Clicking the native card opens the app in Orc.
+- **Mini-app panels** show the app's island page when it provides one, or a native card with its status, progress
+  and up to three actions. Vertical scrolling is available to the page. Switching destinations sends the relevant
+  island web page its `close` or `open` event. The settings overlay keeps the web view mounted.
 
 Island pages are loaded while the island is on (like widgets), so they can keep the compact island up to date
 without the app's tab being open. They are ~380 px wide on black; height via `resize`, 60–480 px, default 150.
@@ -195,10 +187,10 @@ await island.end()
 await island.resize(120)         // island page height
 await island.fly(element, status?) // or a {x, y, width, height} rect in page pixels: that part of the page flies into the notch
                                  //   status (same fields as update) is what it lands as, unless a newer update arrives first.
-                                 //   It always lands as the announcement, also when only the status changed (another task, song).
-                                 //   (drawn in screen space, any window position; false when the page is hidden or the island is off)
-                                 //   Call it before the update it belongs to: Orc holds the app's updates during the flight and the
-                                 //   card turns into that status (the announcement or the closed island) as it lands.
+                                 //   The card morphs into the announcement or compact activity when that view is available.
+                                 //   With the panel open it docks at the notch and leaves the current page visible.
+                                 //   Call before the associated update so it arrives during the landing.
+                                 //   Returns false if no flight is drawn (including Reduce Motion). The status still updates.
 island.on('action', ({ id }) => {})
 island.on('open', () => {}); island.on('close', () => {})
 island.on('message', ({ data }) => {})   // posted by the island page

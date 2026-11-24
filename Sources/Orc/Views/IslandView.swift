@@ -7,21 +7,19 @@ import SwiftUI
 struct IslandView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var service: IslandService
-    @ObservedObject private var artwork = IslandArtworkStore.shared
-    @Namespace private var glyphs
 
     private var geometry: IslandGeometry { service.geometry }
     private var phase: IslandService.Phase { service.phase(in: store) }
     private var size: CGSize { service.size(in: store) }
-    private var displayed: MiniAppDefinition? { service.displayedApp(in: store) }
-    private var page: IslandService.Page? { service.displayedPage(in: store) }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var page: IslandService.Page { service.displayedPage(in: store) }
     /// The closed island's ears may differ in width, which moves its centre off the notch's.
     private var shift: CGFloat { service.centerShift(in: store) }
     private var radius: CGFloat { IslandService.radius(for: phase) }
     /// The shoulders into the menu bar widen as the island grows, so the top morphs with the body.
     private var shoulder: CGFloat { phase == .open || phase == .banner ? IslandGeometry.flare : phase == .preview ? 9 : phase == .idle ? 0 : 6 }
-    /// Nothing to show on a Mac without a notch: the island is shrunk away.
-    private var hidden: Bool { phase == .idle && !geometry.hasNotch }
+    private var showsHandle: Bool { phase == .idle && service.showsIdleHandle(in: store) }
+    private var hidden: Bool { phase == .idle && !geometry.hasNotch && !showsHandle }
     private var lifted: Bool { phase == .open || phase == .banner }
     /// The animation for a change is the one for where it is going: open and the announcement spring out with a bounce,
     /// settling into the closed island is gentle, going away is fast.
@@ -39,36 +37,45 @@ struct IslandView: View {
             // Always there: going away it shrinks back into the camera notch (where black on black hides it) instead
             // of fading; without a notch it shrinks to a point at the top centre.
             IslandShape(radius: radius, flare: IslandGeometry.flare, shoulder: shoulder, minimum: geometry.hasNotch ? geometry.notch : .zero)
-                    .fill(Color.black)
+                    .fill(.black)
                     .frame(width: size.width + IslandGeometry.flare * 2, height: size.height)
                     .scaleEffect(x: hidden ? 0.2 : 1, y: hidden ? 0.1 : 1, anchor: .top)
                     // Open, the island floats a little over what is below it.
                     .shadow(color: .black.opacity(lifted ? 0.45 : 0), radius: lifted ? 14 : 0, y: lifted ? 6 : 0)
-                    .overlay { if service.hasAlarm { IslandAlarmGlow(radius: radius, shoulder: shoulder) } }
+                    .overlay {
+                        if lifted && (service.hasLitActivity || service.waveArrival != nil) {
+                            IslandShape(radius: radius, flare: IslandGeometry.flare, shoulder: shoulder, drawsTopEdge: false)
+                                .stroke(LinearGradient(colors: [.cyan.opacity(0.48), .clear],
+                                                       startPoint: .top, endPoint: .center), lineWidth: 1)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .offset(x: shift)
                     .opacity(hidden ? 0 : 1)
             VStack(spacing: 0) {
-                topStrip.frame(width: size.width, height: geometry.notch.height)
+                topStrip.frame(width: size.width, height: min(size.height, geometry.notch.height))
                 ZStack(alignment: .top) {
+                    carousel
                     if service.showingSettings && phase == .open {
-                        IslandSettingsView(store: store, service: service).transition(OrcMotion.arrive)
-                    } else {
-                        carousel
+                        ScrollView {
+                            IslandSettingsView(store: store, service: service)
+                        }
+                        .transition(.opacity)
                     }
                     if phase == .preview, let shown = service.compactActivity {
                         IslandPreviewLine(activity: shown, app: store.allMiniApps.first { $0.id == shown.appID })
                             .transition(OrcMotion.arrive)
                             .contentShape(Rectangle())
-                            .onTapGesture { withAnimation(IslandMotion.open) { service.setOpen(true, store: store) } }
+                            .onTapGesture { openPanel(for: shown) }
                     } else if phase == .banner, let shown = service.announcedActivity {
-                        IslandBanner(activity: shown, app: store.allMiniApps.first { $0.id == shown.appID }, service: service, store: store)
+                        IslandBanner(activity: shown, app: store.miniApp(with: shown.appID))
                             .id(shown.id)
                             .transition(OrcMotion.arrive)
                             .contentShape(Rectangle())
-                            .onTapGesture { withAnimation(IslandMotion.open) { service.setOpen(true, store: store) } }
+                            .onTapGesture { openPanel(for: shown) }
                     }
                 }
-                .frame(width: size.width, height: max(0, size.height - geometry.notch.height), alignment: .top)
+                .frame(width: size.width, height: contentHeight, alignment: .top)
                 .clipped()
             }
             .frame(width: size.width, height: size.height, alignment: .top)
@@ -80,18 +87,28 @@ struct IslandView: View {
         // The animation for a change is the one for where it is going: open springs out with a bounce, closing settles fast.
         .animation(motion, value: phase)
         .animation(motion, value: size)
+        .transaction { if reduceMotion { $0.animation = nil; $0.disablesAnimations = true } }
     }
 
-    /// The row level with the notch: ears when closed; open, the way back to the overview, the pin and the settings. The middle is the camera.
+    private var contentHeight: CGFloat {
+        max(0, size.height - geometry.notch.height)
+    }
+
+    /// The row level with the camera, reserved for compact activity and system HUDs.
     @ViewBuilder private var topStrip: some View {
         Group {
-            if phase == .hud, let hud = service.hud { hudRow(hud) }
-            else if phase == .compact || phase == .preview, let first = service.compactActivity { compactRow(first) } else { openRow }
+            if phase == .open {
+                navigation.transition(.opacity)
+            } else if showsHandle {
+                Capsule().fill(.white.opacity(0.42)).frame(width: 20, height: 2)
+                    .accessibilityLabel("Open Orc notch")
+            } else if phase == .hud, let hud = service.hud { hudRow(hud) }
+            else if phase == .compact || phase == .preview, let first = service.compactActivity { compactRow(first) } else { Color.clear }
         }
         .modifier(IslandStripTaps(behindContent: phase == .open,
-                                  single: { withAnimation(IslandMotion.open) { service.setOpen(true, store: store) } }))
+                                  single: { openPanel(for: service.announcedActivity ?? service.compactActivity) }))
         .contextMenu {
-            if let id = (phase == .open ? page?.appID : service.compactActivity?.appID) {
+            if let id = (phase == .open ? page.appID : service.compactActivity?.appID) {
                 IslandAppContextMenu(appID: id, store: store)
                 Divider()
             }
@@ -99,49 +116,82 @@ struct IslandView: View {
         }
     }
 
-    private var openRow: some View {
-        HStack(spacing: 0) {
-            Group {
-                if phase == .open, service.showingSettings {
-                    Text("Island").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.85)).transition(OrcMotion.arrive)
-                } else if phase == .open { openLeading.transition(OrcMotion.arrive) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Color.clear.frame(width: geometry.notch.width)
-            HStack(spacing: 8) {
-                if phase == .open {
-                    // An app's page: + to start something, pin, and ✕ (close it in the island) where the gear would be.
-                    // The list and the launcher: + and the island's settings.
-                    addButton
-                    if page?.appID != nil, !service.showingSettings {
-                        pinButton
-                        closeButton
-                    } else {
-                        settingsButton
+    private func openPanel(for activity: IslandService.Activity?) {
+        withAnimation(IslandMotion.open) { service.openFromActivity(activity, store: store) }
+    }
+
+    private var navigation: some View {
+        let settings = service.showingSettings
+        let id = settings ? nil : page.appID
+        let app = id.flatMap { store.miniApp(with: $0) }
+        let title = settings ? "Settings" : app?.name ?? (page == .sessions ? "Agent Sessions" : page == .launcher ? "Apps" : "Activity")
+        return HStack(spacing: 0) {
+            HStack(spacing: 2) {
+                if settings || page != .overview {
+                    IslandHeaderButton(title: "Back", icon: "chevron.left") {
+                        if settings {
+                            withAnimation(IslandMotion.swipe) { service.showingSettings = false }
+                        } else {
+                            go(page == .sessions ? .launcher : page == .launcher ? .overview : service.appBackPage)
+                        }
                     }
                 }
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.72))
+                    .lineLimit(1)
+                    .help(title)
+                    .accessibilityAddTraits(.isHeader)
+                if page == .overview, !settings, !service.waiting.isEmpty {
+                    Circle()
+                        .fill(.orange)
+                        .frame(width: 5, height: 5)
+                        .padding(.leading, 4)
+                        .accessibilityLabel("\(service.waiting.count) need attention")
+                }
             }
+            .padding(.leading, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Color.clear.frame(width: geometry.notch.width).allowsHitTesting(false)
+
+            HStack(spacing: 0) {
+                if let id {
+                    IslandHeaderButton(title: "Open in Orc", icon: "arrow.up.right") {
+                        IslandController.shared.close(store: store)
+                        service.openApp(id, store: store)
+                    }
+                } else if page == .overview, !settings {
+                    IslandHeaderButton(title: "Browse apps", icon: "square.grid.2x2") { go(.launcher) }
+                }
+                IslandHeaderButton(title: service.pinned ? "Unpin panel" : "Pin panel",
+                                   icon: service.pinned ? "pin.fill" : "pin", selected: service.pinned) {
+                    withAnimation(IslandMotion.swipe) { service.setPinned(!service.pinned, store: store) }
+                }
+                IslandHeaderButton(title: settings ? "Close settings" : "Notch settings",
+                                   icon: settings ? "xmark" : "gearshape") {
+                    withAnimation(IslandMotion.swipe) { service.showingSettings.toggle() }
+                }
+            }
+            .padding(.trailing, 11)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.horizontal, 14)
+    }
+
+    private func go(_ page: IslandService.Page) {
+        withAnimation(IslandMotion.swipe) {
+            service.showingSettings = false
+            service.select(page, store: store)
+        }
     }
 
     /// Closed: one activity, its mark left of the camera and its value right of it. Each ear is only as wide as what it holds.
     private func compactRow(_ shown: IslandService.Activity) -> some View {
         // The preview keeps the row, with both ears as wide as the wider one (the island stays centred on the notch).
         let ears = phase == .preview ? { let ear = service.previewEar(in: store); return (left: ear, right: ear) }() : service.compactEars(in: store)
-        return HStack(spacing: 0) {
-            glyph(shown)
-                .matchedGeometryEffect(id: "glyph-\(shown.appID)", in: glyphs)
-                .padding(.leading, IslandGeometry.earPadding)
-                .frame(width: ears.left, alignment: .leading)
-            Color.clear.frame(width: geometry.notch.width)
-            value(shown.content)
-                .padding(.trailing, IslandGeometry.earPadding)
-                .frame(width: ears.right, alignment: .trailing)
-        }
-        .id(shown.id)
-        .transition(IslandMotion.ears)
+        return IslandCompactFace(activity: shown, app: store.miniApp(with: shown.appID), notch: geometry.notch, ears: ears)
+            .id(shown.id)
+            .transition(IslandMotion.ears)
     }
 
     /// A system change in the notch row itself, like the macOS overlay moved into the notch: symbol and name left of
@@ -176,230 +226,85 @@ struct IslandView: View {
         .transition(IslandMotion.ears)
     }
 
-    /// An activity's mark: its cover, else its icon in its tint.
-    @ViewBuilder private func glyph(_ activity: IslandService.Activity) -> some View {
-        let app = store.allMiniApps.first { $0.id == activity.appID }
-        if let image = activity.content.image {
-            IslandArtwork(source: image, size: IslandGeometry.compactArtwork, radius: 6)
-        } else {
-            Image(systemName: activity.content.icon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color(islandHex: activity.content.tint) ?? .white)
-                .frame(width: 15)
-        }
-    }
-
-    /// An activity's value: a moving equalizer for media (how far into a song matters less than that it plays), else
-    /// the ring and the live time or text.
-    @ViewBuilder private func value(_ content: IslandContent) -> some View {
-        if content.style == .media {
-            IslandEqualizer(playing: content.playing ?? true, tint: artwork.tint(for: content))
-        } else {
-            HStack(spacing: IslandGeometry.chipSpacing) {
-                if let progress = content.progress {
-                    IslandRing(progress: progress, tint: Color(islandHex: content.tint) ?? .white).frame(width: 14, height: 14)
-                }
-                IslandLiveText(content: content) { text in
-                    Text(text).font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundStyle(.white).lineLimit(1).fixedSize()
-                }
-            }
-        }
-    }
-
-    /// Left of the camera when open: on an app's page, the way back to the overview with the app's name; on the
-    /// overview, how many things are active.
-    /// Left of the camera when open. On an app (or the launcher) with a list behind it: a back arrow and how many
-    /// things run. On the list: each running app's icon, a click opens it.
-    @ViewBuilder private var openLeading: some View {
-        let home = service.homePage(in: store)
-        if let page, page != .overview, home == .overview || page == .launcher {
-            Button {
-                withAnimation(IslandMotion.swipe) {
-                    if let home { service.select(home, store: store) } else { service.setOpen(false, store: store) }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left").font(.system(size: 10, weight: .bold))
-                    Text(backTitle).font(.system(size: 11, weight: .semibold)).lineLimit(1).fixedSize()
-                }
-                .foregroundStyle(.white.opacity(0.75))
-                .padding(.horizontal, 9).frame(height: 22)
-                .background(Capsule().fill(Color.white.opacity(0.08)))
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .focusable(false)
-            .help("Back")
-        } else if page == .overview {
-            let apps = service.pages(in: store).compactMap(\.appID)
-                .filter { id in service.activity(for: id) != nil }
-            let running = service.islandApps(in: store).filter { service.activity(for: $0.id) != nil }.map(\.id)
-            let items = Array((running + apps.filter { !running.contains($0) }).prefix(3))
-            HStack(spacing: 4) {
-                ForEach(items, id: \.self) { id in
-                    Button { withAnimation(IslandMotion.swipe) { service.launch(id, store: store) } } label: {
-                        Image(systemName: icon(for: .app(id)))
-                            .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
-                            // The ear's mark flies here when the island opens.
-                            .matchedGeometryEffect(id: "glyph-\(id)", in: glyphs)
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(Color.white.opacity(0.06)))
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .focusable(false)
-                    .help(store.miniApp(with: id)?.name ?? "")
-                    .contextMenu { IslandAppContextMenu(appID: id, store: store) }
-                }
-            }
-        }
-    }
-
-    /// The back arrow's text: how many things run, or "Back" when nothing does.
-    private var backTitle: String {
-        let count = service.overviewActivities.count
-        return count == 0 ? "Back" : "\(count) running"
-    }
-
-    private func open(_ item: IslandService.Page) {
-        if let id = item.appID, item != service.homePage(in: store) { service.launch(id, store: store) } else { service.select(item, store: store) }
-    }
-
-    private func icon(for item: IslandService.Page) -> String {
-        switch item {
-        case .overview: "list.bullet"
-        case .launcher: "plus"
-        case .app(let id): store.miniApp(with: id).map { $0.icon.isEmpty ? "app.dashed" : $0.icon } ?? "app.dashed"
-        }
-    }
-
-    /// On an app's page: takes that app's process out of the island (the row's right-click menu does the same on the
-    /// overview). The island closes when nothing is left to show.
-    @ViewBuilder private var closeButton: some View {
-        if !service.showingSettings, let id = page?.appID, let shown = service.activity(for: id) {
-            let tracked = service.isTracked(id, in: store)
-            Button {
-                withAnimation(IslandMotion.close) {
-                    service.dismiss(shown)
-                    if service.pages(in: store).isEmpty { service.setOpen(false, store: store) }
-                }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(Color.white.opacity(0.08)))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .focusable(false)
-            .help(tracked ? "Remove from the island" : "Hide until it starts again")
-        }
-    }
-
-    /// Opens the launcher, and back.
-    private var addButton: some View {
-        let onLauncher = page == .launcher
-        return Button {
-            withAnimation(IslandMotion.swipe) {
-                if onLauncher, let home = service.homePage(in: store) { service.select(home, store: store) }
-                else if onLauncher { service.setOpen(false, store: store) }
-                else { service.select(.launcher, store: store) }
-            }
-        } label: {
-            Image(systemName: onLauncher ? "xmark" : "plus")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.white.opacity(onLauncher ? 0.95 : 0.55))
-                .frame(width: 22, height: 22)
-                .background(Circle().fill(Color.white.opacity(onLauncher ? 0.18 : 0.08)))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .help(onLauncher ? "Back" : "Apps: start something new (or swipe left)")
-    }
-
-    /// Opens the island's own settings in place of the app, and back.
-    private var settingsButton: some View {
-        Button { withAnimation(OrcMotion.snappy) { service.showingSettings.toggle() } } label: {
-            Image(systemName: service.showingSettings ? "xmark" : "gearshape.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(service.showingSettings ? 0.95 : 0.55))
-                .frame(width: 22, height: 22)
-                .background(Circle().fill(Color.white.opacity(service.showingSettings ? 0.18 : 0.08)))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .help(service.showingSettings ? "Back to the app" : "Island settings")
-    }
-
-    /// Keeps the full view open, wherever the pointer goes, until it is pressed again.
-    private var pinButton: some View {
-        Button { withAnimation(OrcMotion.snappy) { service.setPinned(!service.pinned, store: store) } } label: {
-            Image(systemName: service.pinned ? "pin.fill" : "pin")
-                .font(.system(size: 11, weight: .semibold))
-                .rotationEffect(.degrees(service.pinned ? 0 : 45))
-                .foregroundStyle(.white.opacity(service.pinned ? 0.95 : 0.55))
-                .frame(width: 22, height: 22)
-                .background(Circle().fill(Color.white.opacity(service.pinned ? 0.18 : 0.08)))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .help(service.pinned ? "Unpin: the island closes when the pointer leaves again" : "Pin: keep the island open")
-    }
-
     /// Every island app's content (its page, or the native card) sits in one row; a swipe slides the row so the shown app
     /// leaves one way while the next comes in from the other. Opening the island lowers all of it the same short way.
     /// Pages stay loaded while the island is on, so they can keep the closed island up to date.
     private var carousel: some View {
-        // The launcher sits to the right of the pages for the slide, though only + reaches it.
-        let pages = service.pages(in: store) + [.launcher]
+        // Activity, Apps and the selected mini-app are ordered left to right.
+        let pages = service.pages(in: store)
         let shownIndex = pages.firstIndex { $0 == page } ?? 0
-        let width = max(IslandGeometry.openWidth, geometry.notch.width + IslandGeometry.earWidth * 2)
+        let width = geometry.expandedWidth
         let open = phase == .open
         // One slot per island app for as long as the app is in the island, whether it runs something or not: an island
         // page must not reload when its app starts or stops (a reload ends its status, which would hide it again).
         // Slots not among the pages stay loaded out of sight, so their pages can start a status by themselves.
-        let slots: [IslandService.Page] = [.overview] + service.islandApps(in: store).map { .app($0.id) } + [.launcher]
+        let slots: [IslandService.Page] = [.overview] + service.islandApps(in: store).map { .app($0.id) } + [.launcher, .sessions]
         return ZStack(alignment: .top) {
             ForEach(slots, id: \.self) { item in
                 let index = pages.firstIndex(of: item)
-                let visible = open && index == shownIndex
-                slot(for: item, visible: visible, width: width)
+                let visible = open && !service.showingSettings && index == shownIndex
+                let offset = max(-1, min(1, (index ?? shownIndex) - shownIndex))
+                slot(for: item, visible: visible)
                     .frame(width: width)
-                    .offset(x: CGFloat((index ?? shownIndex) - shownIndex) * width + service.dragOffset, y: open ? 0 : -IslandMotion.appearOffset)
+                    .offset(x: CGFloat(offset) * width + service.dragOffset, y: open ? 0 : -IslandMotion.appearOffset)
                     .scaleEffect(open ? 1 : 0.9, anchor: .top)
                     .blur(radius: open ? min(abs(service.dragOffset) / 10, 4) : 10)
                     .opacity(visible ? 1 : 0)
                     .animation(open ? IslandMotion.contentIn : IslandMotion.contentOut, value: open)
                     .allowsHitTesting(visible)
+                    .accessibilityHidden(!visible)
             }
         }
         .frame(width: width, alignment: .top)
         .animation(IslandMotion.swipe, value: shownIndex)
-        .frame(width: size.width, height: max(0, size.height - geometry.notch.height), alignment: .top)
+        .frame(width: size.width, height: contentHeight, alignment: .top)
         .clipped()
     }
 
-    @ViewBuilder private func slot(for item: IslandService.Page, visible: Bool, width: CGFloat) -> some View {
+    @ViewBuilder private func slot(for item: IslandService.Page, visible: Bool) -> some View {
         if item == .overview {
             IslandOverview(service: service, store: store, shown: visible)
+        } else if item == .sessions {
+            IslandOverview(service: service, store: store, shown: visible, sessionsOnly: true)
         } else if item == .launcher {
             IslandLauncher(service: service, store: store)
         } else if let app = item.appID.flatMap({ id in store.allMiniApps.first { $0.id == id } }) {
-            appSlot(for: app, visible: visible, width: width)
+            appSlot(for: app, visible: visible)
         }
     }
 
-    @ViewBuilder private func appSlot(for app: MiniAppDefinition, visible: Bool, width: CGFloat) -> some View {
+    @ViewBuilder private func appSlot(for app: MiniAppDefinition, visible: Bool) -> some View {
         if app.runtimeWebManifest?.entry(for: .island) != nil {
             RuntimeWebAppHostView(store: store, miniApp: app, isActive: visible, surface: .island)
-                .frame(width: width, height: service.pageHeights[app.id] ?? IslandGeometry.defaultPageHeight)
+                .frame(width: max(IslandGeometry.webWidth, geometry.notch.width + IslandGeometry.earWidth * 2),
+                       height: service.pageHeights[app.id] ?? IslandGeometry.defaultPageHeight)
         } else {
             NativeIslandCard(app: app, content: service.activity(for: app.id)?.content, service: service, store: store)
         }
+    }
+}
+
+private struct IslandHeaderButton: View {
+    let title: String
+    let icon: String
+    var selected = false
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(hovering || selected ? 1 : 0.62))
+                .frame(width: 23, height: 23)
+                .background(Circle().fill(.white.opacity(hovering || selected ? 0.12 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -541,57 +446,105 @@ private struct IslandOverview: View {
     @ObservedObject var service: IslandService
     @ObservedObject var store: AppStore
     var shown = true
+    var sessionsOnly = false
 
     var body: some View {
-        let rows = service.overviewActivities
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: IslandGeometry.overviewSpacing) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, activity in
-                    IslandActivityRow(activity: activity, app: store.allMiniApps.first { $0.id == activity.appID },
-                                      service: service, store: store)
-                        .modifier(IslandMotion.Stagger(index: index, shown: shown))
-                        .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity))
-                }
+        let rows = sessionsOnly ? service.sessionActivities : service.overviewActivities
+        if rows.isEmpty, sessionsOnly {
+            IslandEmptyState(title: "No agent sessions", action: "Connect agents") {
+                withAnimation(IslandMotion.swipe) { service.showingSettings = true }
             }
-            .animation(OrcMotion.snappy, value: rows.map(\.id))
+        } else if rows.isEmpty {
+            IslandEmptyState(title: "No live activity", action: "Browse apps") {
+                withAnimation(IslandMotion.swipe) { service.select(.launcher, store: store) }
+            }
+        } else if IslandGeometry.overviewHeight(rows.map(\.content)) > IslandGeometry.maxPageHeight {
+            ScrollView { activityList(rows) }
+        } else {
+            activityList(rows)
         }
-        .scrollDisabled(IslandGeometry.overviewHeight(rows.map(\.content)) <= IslandGeometry.maxBodyHeight)
-        .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 10)
+    }
+
+    private func activityList(_ rows: [IslandService.Activity]) -> some View {
+        VStack(alignment: .leading, spacing: IslandGeometry.overviewSpacing) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, activity in
+                IslandActivityRow(activity: activity, app: store.miniApp(with: activity.appID), service: service,
+                                  store: store, prominent: index == 0)
+                    .overlay(alignment: .bottom) {
+                        if index < rows.count - 1 {
+                            Rectangle().fill(.white.opacity(0.08)).frame(height: 1)
+                                .offset(y: IslandGeometry.overviewSpacing / 2)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .modifier(IslandMotion.Stagger(index: index, shown: shown))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, IslandGeometry.overviewPadding)
+        .animation(OrcMotion.snappy, value: rows.map(\.id))
     }
 }
 
-/// The launcher behind + in the open island: every island app as a tile. A tile opens the app's island page (or card)
-/// right here, to start something. Apps already running something are not offered.
-/// Right-click a tile: Keep in the island / Remove from the island (the app hears `orc.island.tracked()` / `track`).
+private struct IslandEmptyState: View {
+    let title: String
+    let action: String
+    let perform: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.55))
+            Spacer(minLength: 0)
+            Button(action: perform) {
+                Label(action, systemImage: "chevron.right")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 18)
+        .frame(height: IslandGeometry.emptyHeight)
+    }
+}
+
 private struct IslandLauncher: View {
     @ObservedObject var service: IslandService
     @ObservedObject var store: AppStore
 
     var body: some View {
         let apps = service.launcherApps(in: store)
-        Group {
-            if apps.isEmpty {
-                Text("Every app is running something")
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.45))
-                    .frame(maxWidth: .infinity, minHeight: IslandGeometry.launcherTile)
-            } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: IslandGeometry.launcherColumns), spacing: 6) {
-                    ForEach(apps, id: \.id) { app in
-                        let tracked = service.isTracked(app.id, in: store)
-                        IslandLauncherTile(app: app, running: false, tracked: tracked) {
-                            withAnimation(IslandMotion.swipe) { service.launch(app.id, store: store) }
-                        }
-                        .contextMenu { IslandAppContextMenu(appID: app.id, store: store) }
-                    }
+        if IslandGeometry.unclampedLauncherHeight(apps.count + 1) > IslandGeometry.maxPageHeight {
+            ScrollView { appGrid(apps) }
+        } else {
+            appGrid(apps)
+        }
+    }
+
+    private func appGrid(_ apps: [MiniAppDefinition]) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: IslandGeometry.launcherColumns), spacing: 6) {
+            IslandLauncherTile(name: "Agent Sessions", icon: "terminal.fill",
+                               running: service.sessionActivities.contains { !$0.waits }) {
+                withAnimation(IslandMotion.swipe) { service.select(.sessions, store: store) }
+            }
+            ForEach(apps, id: \.id) { app in
+                IslandLauncherTile(name: app.name, icon: app.icon, running: service.activity(for: app.id) != nil,
+                                   tracked: service.isTracked(app.id, in: store)) {
+                    withAnimation(IslandMotion.swipe) { service.launch(app.id, store: store) }
                 }
+                .contextMenu { IslandAppContextMenu(appID: app.id, store: store) }
             }
         }
-        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
     }
 }
 
 private struct IslandLauncherTile: View {
-    let app: MiniAppDefinition
+    let name: String
+    let icon: String
     let running: Bool
     var tracked = false
     let perform: () -> Void
@@ -600,22 +553,27 @@ private struct IslandLauncherTile: View {
     var body: some View {
         Button(action: perform) {
             VStack(spacing: 6) {
-                Image(systemName: app.icon.isEmpty ? "app.dashed" : app.icon)
+                Image(systemName: icon.isEmpty ? "app.dashed" : icon)
                     .font(.system(size: 16, weight: .semibold)).foregroundStyle(.white.opacity(0.9))
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(Color.white.opacity(hovering ? 0.16 : 0.09)))
+                    .frame(width: 26, height: 26)
                     .overlay(alignment: .bottomTrailing) {
                         if running { Circle().fill(Color.green).frame(width: 8, height: 8).overlay(Circle().stroke(Color.black, lineWidth: 1.5)) }
                     }
 
-                Text(app.name).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                HStack(spacing: 3) {
+                    if tracked { Image(systemName: "pin.fill").font(.system(size: 8)) }
+                    Text(name).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                }
+                .foregroundStyle(.white.opacity(0.78))
             }
             .frame(maxWidth: .infinity, minHeight: IslandGeometry.launcherTile)
+            .background(RoundedRectangle(cornerRadius: 9).fill(.white.opacity(hovering ? 0.10 : 0)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .help("Open \(app.name)")
+        .help("Open \(name)")
+        .accessibilityValue(running ? "Running" : tracked ? "Kept in notch" : "")
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
     }
@@ -628,11 +586,14 @@ private struct IslandActivityRow: View {
     let app: MiniAppDefinition?
     @ObservedObject var service: IslandService
     @ObservedObject var store: AppStore
+    var prominent = false
     @State private var hovering = false
-    @State private var revealed = false
 
     var body: some View {
-        if activity.content.alarm { alarmBody } else { rowBody }
+        Group {
+            if activity.content.alarm { alarmBody } else { rowBody }
+        }
+        .padding(.horizontal, 2)
     }
 
     /// An alarm or a question is never cut short: full title and text, and buttons that say what they do.
@@ -666,7 +627,6 @@ private struct IslandActivityRow: View {
                     withAnimation(OrcMotion.snappy) { service.dismiss(activity) }
                 }
             }
-            .padding(.leading, 42)
         }
         .frame(height: IslandGeometry.alarmRow, alignment: .top)
         .padding(.top, 4)
@@ -680,9 +640,12 @@ private struct IslandActivityRow: View {
                 leading(content, tint: tint)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(content.title.isEmpty ? app?.name ?? "" : content.title)
-                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
-                    Text(content.subtitle ?? app?.name ?? "")
-                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
+                        .font(.system(size: prominent ? 16 : 12, weight: .semibold))
+                        .foregroundStyle(.white).lineLimit(1)
+                    if let detail = content.subtitle ?? app?.name {
+                        Text(detail)
+                            .font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                    }
                 }
                 .layoutPriority(1)
                 Spacer(minLength: 4)
@@ -690,7 +653,9 @@ private struct IslandActivityRow: View {
                     IslandEqualizer(playing: content.playing ?? true, tint: IslandArtworkStore.shared.tint(for: content))
                 } else {
                     IslandLiveText(content: content) { text in
-                        Text(text).font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.85))
+                        Text(text)
+                            .font(.system(size: prominent ? 16 : 12, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(activity.waits ? .orange : .white.opacity(0.86))
                             .lineLimit(1).fixedSize()
                     }
                 }
@@ -700,28 +665,14 @@ private struct IslandActivityRow: View {
                             service.sendAction(action, to: activity.appID, key: activity.key, store: store)
                         }
                     }
-                    // Something waiting always has its close button; something running shows a remove button after a
-                    // right-click on its row.
                     if activity.waits {
                         IslandRowButton(icon: "xmark", title: "Dismiss", small: true) {
                             withAnimation(OrcMotion.snappy) { service.dismiss(activity) }
                         }
-                        .transition(.opacity)
-                    } else if revealed {
-                        Button { withAnimation(OrcMotion.snappy) { service.dismiss(activity) } } label: {
-                            Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
-                                .frame(width: 24, height: 24)
-                                .background(Circle().fill(Color.red.opacity(0.85)))
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .focusable(false)
-                        .help(service.isTracked(activity.appID, in: store) ? "Remove from the island" : "Close: hide until it starts again")
-                        .transition(.scale(scale: 0.6).combined(with: .opacity))
                     }
                 }
             }
-            .frame(height: IslandGeometry.overviewRow)
+            .frame(height: prominent ? IslandGeometry.leadRow : IslandGeometry.overviewRow)
             if let progress = content.progress {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
@@ -730,65 +681,50 @@ private struct IslandActivityRow: View {
                     }
                 }
                 .frame(height: 2)
-                .padding(.leading, 42)
+                .padding(.leading, prominent ? 50 : 42)
                 .padding(.bottom, IslandGeometry.overviewProgress - 2)
                 .animation(.linear(duration: 1), value: progress)
             }
         }
         // A soft highlight under the pointer says the row can be clicked (it opens the app's page).
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(hovering ? 0.06 : 0)).padding(.horizontal, -6))
+        .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(hovering ? 0.07 : 0)).padding(.horizontal, -8))
         .contentShape(Rectangle())
         .onTapGesture {
             service.focus(activity.appID, explicit: true)
             withAnimation(IslandMotion.swipe) { service.launch(activity.appID, store: store) }
         }
-        // Closing a running process is rare and should not sit under the pointer: a right-click reveals its button.
-        .overlay { IslandRightClick { withAnimation(OrcMotion.snappy) { revealed.toggle() } } }
-        .onHover { hovering = $0; if !$0 { withAnimation(OrcMotion.snappy) { revealed = false } } }
+        .contextMenu {
+            if !activity.waits {
+                Button {
+                    withAnimation(OrcMotion.snappy) { service.dismiss(activity) }
+                } label: {
+                    Label("Hide activity", systemImage: "eye.slash")
+                }
+            }
+        }
+        .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
     }
 
     @ViewBuilder private func leading(_ content: IslandContent, tint: Color) -> some View {
+        let size: CGFloat = prominent && !content.alarm ? 40 : 32
         Group {
             if let image = content.image {
-                IslandArtwork(source: image, size: 32, radius: 8)
+                IslandArtwork(source: image, size: size, radius: 8)
             } else {
                 Image(systemName: content.icon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(tint)
-                    .frame(width: 32, height: 32)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.08)))
+                    .font(.system(size: prominent && !content.alarm ? 18 : 13, weight: .medium))
+                    .foregroundStyle(activity.waits && !content.alarm ? .orange : tint)
+                    .frame(width: size, height: size)
+                    .background(RoundedRectangle(cornerRadius: 9).fill(tint.opacity(0.11)))
             }
         }
         .overlay(alignment: .topTrailing) {
-            if activity.waits {
+            if activity.waits && !content.alarm {
                 Circle().fill(Color.orange).frame(width: 8, height: 8)
                     .overlay(Circle().stroke(Color.black, lineWidth: 1.5)).offset(x: 3, y: -3)
             }
         }
-    }
-}
-
-/// Catches right-clicks only: every other click passes through to the views under it.
-private struct IslandRightClick: NSViewRepresentable {
-    let action: () -> Void
-
-    func makeNSView(context: Context) -> CatcherView { CatcherView(action: action) }
-    func updateNSView(_ view: CatcherView, context: Context) { view.action = action }
-
-    final class CatcherView: NSView {
-        var action: () -> Void
-        init(action: @escaping () -> Void) {
-            self.action = action
-            super.init(frame: .zero)
-        }
-        required init?(coder: NSCoder) { nil }
-
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            guard let event = NSApp.currentEvent, event.type == .rightMouseDown || event.type == .rightMouseUp else { return nil }
-            return super.hitTest(point)
-        }
-        override func rightMouseDown(with event: NSEvent) { action() }
-        override func menu(for event: NSEvent) -> NSMenu? { nil }
     }
 }
 
@@ -806,7 +742,7 @@ private struct IslandAlarmButton: View {
         Button(action: perform) {
             HStack(spacing: 5) {
                 if let icon { Image(systemName: icon).font(.system(size: 10.5, weight: .bold)) }
-                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
+                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             }
             .foregroundStyle(primary ? Color.black : .white)
             .padding(.horizontal, 11).frame(height: 28)
@@ -814,7 +750,7 @@ private struct IslandAlarmButton: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .focusable(false)
+        .help(title)
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
     }
@@ -852,43 +788,106 @@ private struct IslandRowButton: View {
 
 /// A process that just started (or started waiting), announced for a few seconds below the notch: its mark, title,
 /// subtitle and value, larger than the closed island shows them. Hovering opens the island as usual.
-private struct IslandBanner: View {
+private struct IslandCompactFace: View {
     let activity: IslandService.Activity
     let app: MiniAppDefinition?
-    @ObservedObject var service: IslandService
-    @ObservedObject var store: AppStore
+    let notch: CGSize
+    let ears: (left: CGFloat, right: CGFloat)
+    var frozen = false
+
+    @ObservedObject private var artwork = IslandArtworkStore.shared
 
     var body: some View {
         let content = activity.content
-        let tint = Color(islandHex: content.tint) ?? .white
-        HStack(spacing: 12) {
+        let tint = activity.waits ? Color.orange : Color(islandHex: content.tint) ?? .white
+        HStack(spacing: 0) {
             Group {
                 if let image = content.image {
-                    IslandArtwork(source: image, size: 34, radius: 8)
+                    IslandArtwork(source: image, size: IslandGeometry.compactArtwork, radius: 6)
                 } else {
                     Image(systemName: content.icon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
-                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(activity.waits ? .orange : tint)
-                        .frame(width: 34, height: 34)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.08)))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 15)
                 }
             }
-            VStack(alignment: .leading, spacing: 1) {
+            .padding(.leading, IslandGeometry.earPadding)
+            .frame(width: ears.left, alignment: .leading)
+            Color.clear.frame(width: notch.width)
+            Group {
+                if content.style == .media {
+                    IslandEqualizer(playing: content.playing ?? true, tint: artwork.tint(for: content), frozen: frozen)
+                } else {
+                    HStack(spacing: IslandGeometry.chipSpacing) {
+                        if let progress = content.progress {
+                            IslandRing(progress: progress, tint: tint).frame(width: 14, height: 14)
+                        }
+                        if frozen {
+                            if let text = content.trailingText(at: Date()) { timeLabel(text) }
+                        } else {
+                            IslandLiveText(content: content) { timeLabel($0) }
+                        }
+                    }
+                }
+            }
+            .padding(.trailing, IslandGeometry.earPadding)
+            .frame(width: ears.right, alignment: .trailing)
+        }
+        .frame(height: notch.height)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(content.title.isEmpty ? app?.name ?? "Activity" : content.title)
+    }
+
+    private func timeLabel(_ value: String) -> some View {
+        Text(value).font(.system(size: 12, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white).lineLimit(1).fixedSize()
+    }
+}
+
+private struct IslandBanner: View {
+    let activity: IslandService.Activity
+    let app: MiniAppDefinition?
+    var frozen = false
+
+    @ObservedObject private var artwork = IslandArtworkStore.shared
+
+    var body: some View {
+        let content = activity.content
+        let tint = activity.waits ? Color.orange : artwork.tint(for: content)
+        HStack(spacing: 11) {
+            if let image = content.image {
+                IslandArtwork(source: image, size: 36, radius: 8)
+            } else {
+                Image(systemName: content.icon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(tint)
+                    .frame(width: 36, height: 36)
+                    .background(RoundedRectangle(cornerRadius: 9).fill(tint.opacity(0.11)))
+            }
+            VStack(alignment: .leading, spacing: 3) {
                 Text(content.title.isEmpty ? app?.name ?? "" : content.title)
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
-                Text(content.subtitle ?? app?.name ?? "")
-                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                if let subtitle = content.subtitle ?? app?.name {
+                    Text(subtitle).font(.system(size: 11)).foregroundStyle(.white.opacity(0.61)).lineLimit(1)
+                }
             }
             Spacer(minLength: 6)
             if content.style == .media {
-                IslandEqualizer(playing: content.playing ?? true, tint: IslandArtworkStore.shared.tint(for: content))
+                IslandEqualizer(playing: content.playing ?? true, tint: tint, frozen: frozen)
+            } else if frozen {
+                if let text = content.trailingText(at: Date()) { valueLabel(text, tint: tint) }
             } else {
-                IslandLiveText(content: content) { text in
-                    Text(text).font(.system(size: 14, weight: .semibold).monospacedDigit()).foregroundStyle(.white).fixedSize()
-                }
+                IslandLiveText(content: content) { valueLabel($0, tint: tint) }
             }
         }
         .padding(.horizontal, 16)
-        .frame(height: IslandGeometry.bannerHeight - 6, alignment: .center)
+        .padding(.bottom, 7)
+        .frame(height: IslandGeometry.bannerHeight)
+    }
+
+    private func valueLabel(_ text: String, tint: Color) -> some View {
+        Text(text).font(.system(size: 12, weight: .bold).monospacedDigit())
+            .foregroundStyle(activity.waits ? tint : .white.opacity(0.86))
+            .lineLimit(1).fixedSize()
     }
 }
 
@@ -916,13 +915,14 @@ private struct IslandPreviewLine: View {
 private struct IslandMarquee: View {
     let text: String
     @State private var shift: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { proxy in
             let natural = IslandService.textWidth(text, .systemFont(ofSize: 12, weight: .semibold))
             let label = Text(text).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
             Group {
-                if natural > proxy.size.width {
+                if !reduceMotion && natural > proxy.size.width {
                     label.fixedSize().offset(x: shift)
                         .task(id: text) { await run(distance: natural - proxy.size.width) }
                 } else {
@@ -1126,6 +1126,7 @@ final class IslandArtworkStore: ObservableObject {
 private struct IslandEqualizer: View {
     let playing: Bool
     let tint: Color
+    var frozen = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Each bar's own pair of waves (speeds and offsets) and how much it moves: the middle bars reach highest, the outer
@@ -1134,7 +1135,7 @@ private struct IslandEqualizer: View {
         [(2.3, 5.1, 0.7, 0.55), (3.4, 6.7, 1.9, 0.8), (2.9, 7.9, 3.1, 1), (3.8, 6.1, 4.4, 0.8), (2.6, 5.6, 5.3, 0.55)]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 40, paused: !playing || reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 40, paused: !playing || reduceMotion || frozen)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             // A slow swell over all the bars, so loud and quiet passages take turns.
             let swell = 0.75 + 0.25 * sin(time * 0.9)
@@ -1155,7 +1156,7 @@ private struct IslandEqualizer: View {
         // Paused: all bars the same short height, so it reads as a calm line rather than broken bars.
         guard playing else { return 3 }
         let bar = Self.bars[index]
-        guard !reduceMotion else { return 3 + CGFloat(bar.reach) * 9 }
+        guard !reduceMotion && !frozen else { return 3 + CGFloat(bar.reach) * 9 }
         // Three waves per bar: a slow body, a quicker flutter and a sharp kick that only shows on its peaks.
         let body = sin(time * bar.a + bar.c) * 0.5 + 0.5
         let flutter = sin(time * bar.b + bar.c * 1.7) * 0.5 + 0.5
@@ -1177,21 +1178,6 @@ private struct IslandRing: View {
     }
 }
 
-/// A pulsing red edge around the island while an alarm waits for the user.
-private struct IslandAlarmGlow: View {
-    let radius: CGFloat
-    let shoulder: CGFloat
-    @State private var bright = false
-
-    var body: some View {
-        IslandShape(radius: radius, flare: IslandGeometry.flare, shoulder: shoulder)
-            .stroke(Color(red: 0.89, green: 0.3, blue: 0.26).opacity(bright ? 0.95 : 0.3), lineWidth: bright ? 2.5 : 1.5)
-            .shadow(color: Color(red: 0.89, green: 0.3, blue: 0.26).opacity(bright ? 0.8 : 0.2), radius: bright ? 14 : 4)
-            .allowsHitTesting(false)
-            .onAppear { withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { bright = true } }
-    }
-}
-
 /// Flat top, rounded bottom corners, like the notch it grows out of. With `flare`, the top corners curve outwards into
 /// the menu bar the way the notch's own shoulders do; the body is then `flare` narrower on each side than the rect.
 struct IslandShape: Shape {
@@ -1202,6 +1188,7 @@ struct IslandShape: Shape {
     var shoulder: CGFloat?
     /// The body never draws smaller than this (the physical notch), so a spring settling inwards cannot uncover it.
     var minimum: CGSize = .zero
+    var drawsTopEdge = true
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(radius, shoulder ?? flare) }
@@ -1216,8 +1203,12 @@ struct IslandShape: Shape {
         let r = min(radius, rect.height / 2, (right - left) / 2)
         let f = max(0, min(shoulder ?? flare, flare, rect.height / 2))
         var path = Path()
-        path.move(to: CGPoint(x: left - f, y: rect.minY))
-        path.addLine(to: CGPoint(x: right + f, y: rect.minY))
+        if drawsTopEdge {
+            path.move(to: CGPoint(x: left - f, y: rect.minY))
+            path.addLine(to: CGPoint(x: right + f, y: rect.minY))
+        } else {
+            path.move(to: CGPoint(x: right + f, y: rect.minY))
+        }
         if f > 0 { path.addQuadCurve(to: CGPoint(x: right, y: rect.minY + f), control: CGPoint(x: right, y: rect.minY)) }
         path.addLine(to: CGPoint(x: right, y: rect.maxY - r))
         path.addQuadCurve(to: CGPoint(x: right - r, y: rect.maxY), control: CGPoint(x: right, y: rect.maxY))
@@ -1225,7 +1216,7 @@ struct IslandShape: Shape {
         path.addQuadCurve(to: CGPoint(x: left, y: rect.maxY - r), control: CGPoint(x: left, y: rect.maxY))
         path.addLine(to: CGPoint(x: left, y: rect.minY + f))
         if f > 0 { path.addQuadCurve(to: CGPoint(x: left - f, y: rect.minY), control: CGPoint(x: left, y: rect.minY)) }
-        path.closeSubpath()
+        if drawsTopEdge { path.closeSubpath() }
         return path
     }
 }
@@ -1247,61 +1238,20 @@ struct IslandFlightFace: View {
     let notch: CGSize
     let top: CGFloat
 
-    private var content: IslandContent { activity.content }
-    private var app: MiniAppDefinition? { AppStore.shared.allMiniApps.first { $0.id == activity.appID } }
-    private var symbol: String { content.icon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed") }
-    private var tint: Color { activity.waits ? .orange : Color(islandHex: content.tint) ?? .white }
-    private var trailing: String? { content.trailingText(at: Date()) ?? content.trailing }
-
     var body: some View {
+        let app = AppStore.shared.miniApp(with: activity.appID)
         VStack(spacing: 0) {
             Color.black.frame(height: top)
             if banner {
                 Color.black.frame(height: notch.height)
-                bannerRow.frame(width: size.width, height: size.height - notch.height, alignment: .top)
+                IslandBanner(activity: activity, app: app, frozen: true)
             } else {
-                compactRow
+                IslandCompactFace(activity: activity, app: app, notch: notch,
+                                  ears: IslandService.ears(for: activity.content), frozen: true)
             }
         }
         .frame(width: size.width, height: top + size.height, alignment: .top)
         .background(Color.black)
         .environment(\.colorScheme, .dark)
-    }
-
-    private var bannerRow: some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(tint)
-                .frame(width: 34, height: 34)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.08)))
-            VStack(alignment: .leading, spacing: 1) {
-                Text(content.title.isEmpty ? app?.name ?? "" : content.title)
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
-                Text(content.subtitle ?? app?.name ?? "")
-                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
-            }
-            Spacer(minLength: 6)
-            if let trailing {
-                Text(trailing).font(.system(size: 14, weight: .semibold).monospacedDigit()).foregroundStyle(.white).fixedSize()
-            }
-        }
-        .padding(.horizontal, 16)
-        .frame(height: IslandGeometry.bannerHeight - 6, alignment: .center)
-    }
-
-    private var compactRow: some View {
-        let ears = IslandService.ears(for: content)
-        return HStack(spacing: 0) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold)).foregroundStyle(tint)
-                .padding(.leading, IslandGeometry.earPadding)
-                .frame(width: ears.left, alignment: .leading)
-            Color.clear.frame(width: notch.width)
-            Text(trailing ?? "").font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
-                .lineLimit(1).fixedSize()
-                .padding(.trailing, IslandGeometry.earPadding)
-                .frame(width: ears.right, alignment: .trailing)
-        }
-        .frame(width: size.width, height: notch.height)
     }
 }

@@ -548,9 +548,9 @@ private struct RuntimeWebView: NSViewRepresentable {
                                 let landing = (params["content"] as? [String: Any]).flatMap { content in
                                         (try? IslandContent(params: content)).map { (IslandContent.key(from: content), $0) }
                                 }
-                                MainActor.assumeIsolated { _ = IslandService.shared.holdForFlight(appID, landing: landing) }
+                                let token = MainActor.assumeIsolated { IslandService.shared.holdForFlight(appID, landing: landing) }
                                 Task { @MainActor in
-                                        replyHandler(["flew": await IslandFlight.fly(from: webView, appID: appID, pageRect: rect)], nil)
+                                        replyHandler(["flew": await IslandFlight.fly(from: webView, appID: appID, token: token, pageRect: rect)], nil)
                                 }
                                 return
                         }

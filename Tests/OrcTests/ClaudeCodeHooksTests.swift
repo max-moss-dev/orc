@@ -42,6 +42,20 @@ struct ClaudeCodeHooksTests {
         #expect(!ClaudeCodeHooks.isConnected(settingsURL: url))
     }
 
+    @Test func codexHooksPreserveExistingLifecycleCommands() throws {
+        let url = try tempSettings(#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#)
+        let command = ClaudeCodeHooks.codexCommand
+        let events = ClaudeCodeHooks.codexEvents
+        try ClaudeCodeHooks.setConnected(true, settingsURL: url, command: command, events: events)
+        #expect(ClaudeCodeHooks.isConnected(settingsURL: url, command: command))
+        let hooks = try #require(try read(url)["hooks"] as? [String: Any])
+        #expect(hooks["Interrupt"] != nil)
+        try ClaudeCodeHooks.setConnected(false, settingsURL: url, command: command, events: events)
+        let remaining = try #require(try read(url)["hooks"] as? [String: Any])
+        #expect(remaining.keys.sorted() == ["Stop"])
+        #expect(!ClaudeCodeHooks.isConnected(settingsURL: url, command: command))
+    }
+
     @Test func brokenSettingsAreLeftAlone() throws {
         let url = try tempSettings("{ not json")
         #expect(throws: (any Error).self) { try ClaudeCodeHooks.setConnected(true, settingsURL: url) }

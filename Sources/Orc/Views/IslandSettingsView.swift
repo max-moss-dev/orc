@@ -8,6 +8,8 @@ struct IslandSettingsView: View {
     @ObservedObject var service: IslandService
     @ObservedObject private var tracker = DayTracker.shared
     @State private var claudeConnected = ClaudeCodeHooks.isConnected()
+    @State private var codexConnected = ClaudeCodeHooks.isConnected(
+        settingsURL: ClaudeCodeHooks.codexURL, command: ClaudeCodeHooks.codexCommand)
     @State private var axTrusted = AXIsProcessTrusted()
 
     var body: some View {
@@ -104,6 +106,17 @@ struct IslandSettingsView: View {
                     }
                     .help(claudeConnected ? "Claude Code reports its sessions here (hooks in ~/.claude/settings.json). Click to remove the hooks"
                                           : "Adds Orc's hooks to ~/.claude/settings.json (a backup is kept), so Claude Code shows work, questions and Allow / Deny here")
+                    IslandChip(title: codexConnected ? "Codex hooks" : "Connect Codex", icon: "terminal", on: codexConnected, check: true) {
+                        do {
+                            try ClaudeCodeHooks.setConnected(!codexConnected, settingsURL: ClaudeCodeHooks.codexURL,
+                                                            command: ClaudeCodeHooks.codexCommand, events: ClaudeCodeHooks.codexEvents)
+                            codexConnected.toggle()
+                            if codexConnected { IslandIngress.shared.allow(key: "codex") }
+                        } catch {
+                            AppLog.error("Codex hooks: \(error.localizedDescription)", source: "island")
+                        }
+                    }
+                    .help("Shows Codex activity in the island after you trust Orc's hooks in Codex")
                     ForEach(store.settings.islandSources ?? [], id: \.id) { source in
                         IslandChip(title: source.name, icon: source.icon, on: source.allowed, check: true) {
                             withAnimation(OrcMotion.snappy) { IslandIngress.shared.setAllowed(source, !source.allowed) }

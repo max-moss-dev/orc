@@ -47,6 +47,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DeliveryServer.shared.startIfEnabled()
         Task { @MainActor in
             IslandController.shared.install(store: .shared)
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--preview-island-alert") {
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    _ = await IslandService.shared.ask(
+                        title: "Test alert", body: "Preview the menu bar wave and chime.",
+                        icon: "sparkles", appID: nil,
+                        actions: [.init(id: "done", title: "Done", icon: "checkmark")]
+                    )
+                }
+            }
+            if ProcessInfo.processInfo.arguments.contains("--preview-agent-session") {
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    let island = IslandService.shared
+                    let key = IslandService.sessionPreviewKey
+                    var working = IslandContent(icon: "terminal.fill", title: "Codex · Sample session",
+                                                subtitle: "Preview in progress", tint: "#83DCF6")
+                    working.startedAt = Date()
+                    island.update(appID: IslandService.noticesID, key: key, content: working)
+                    island.setOpen(true, store: .shared, at: .sessions)
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    var completed = IslandContent(icon: "checkmark.circle.fill", title: "Codex · Sample session complete",
+                                                  trailing: "0:08", tint: "#83DCF6")
+                    completed.level = .attention
+                    island.update(appID: IslandService.noticesID, key: key, content: completed)
+                }
+            }
+            #endif
             IslandIngress.shared.start()
             DayTracker.shared.start()
             RivalNotchApps.shared.start()

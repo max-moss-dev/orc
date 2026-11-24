@@ -288,12 +288,14 @@ struct FloatingPanelView: View {
         .onAppear {
             if OrcSettings.pending { openSettings() } else { searchFocused = true }
             restoreWorkspace()
+            FloatingPanelController.shared.visibleMiniAppID = selectedApp?.id
             versionControl.startMonitoring(apps: { store.allMiniApps }, reload: { app in store.reloadRuntimeMiniApps(announceInChat: false); store.reloadPage(of: app) })
         }
         .onChangeCompat(of: query) { _ in highlighted = 0 }
         .onChangeCompat(of: workspace) { _ in saveWorkspace() }
         .onReceive(NotificationCenter.default.publisher(for: .orcChatSelectionChanged)) { _ in saveWorkspace() }
         .onChangeCompat(of: selectedID) { _ in
+            FloatingPanelController.shared.visibleMiniAppID = selectedApp?.id
             if let app = selectedApp { Task { await versionControl.refresh(app) } }
             // The app opened last in Orc is what the closed island shows while it runs something.
             IslandService.shared.focus(selectedApp?.id)

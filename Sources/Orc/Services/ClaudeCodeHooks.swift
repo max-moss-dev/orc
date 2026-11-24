@@ -1,6 +1,6 @@
 import Foundation
 
-/// Claude Code's hook events (forwarded by `orc-island hook claude-code`) as island processes, one set per session:
+/// Claude Code and Codex hook events as island activities, one set per session:
 ///
 /// - `UserPromptSubmit`: the session works; a live process with the project, the prompt and a running time.
 /// - `PreToolUse`: the same process says which tool runs.
@@ -8,7 +8,7 @@ import Foundation
 ///   no answer within `answerSeconds` the hook prints nothing and Claude Code asks in the terminal as usual.
 /// - `Notification` (`idle_prompt`, `permission_prompt`, `agent_needs_input`): waits for the user in the terminal.
 /// - `Stop`: the turn ended; the work process ends and "Done" waits until it is dismissed or the next prompt.
-/// - `SessionEnd`: everything of the session goes.
+/// - `Interrupt` and `SessionEnd`: stop the active timer and show the final status.
 ///
 /// Event fields after https://code.claude.com/docs/en/hooks.md (checked 2026-11-08).
 @MainActor
@@ -23,25 +23,35 @@ final class ClaudeCodeHooks {
     func handle(_ payload: [String: Any], source: IslandSource) async -> String {
         guard let event = payload["hook_event_name"] as? String, let session = payload["session_id"] as? String, !session.isEmpty else { return "" }
         let island = IslandService.shared
+        let codex = source.key == "codex"
+        let tint = codex ? "#83DCF6" : Self.tint
+        let timerKey = "\(source.key)/\(session)"
         let project = (payload["cwd"] as? String).map { URL(fileURLWithPath: $0).lastPathComponent } ?? source.name
         let work = "work-\(session)", done = "done-\(session)", wait = "wait-\(session)", ask = "ask-\(session)"
         switch event {
         case "UserPromptSubmit":
-            started[session] = Date()
+            started[timerKey] = Date()
             island.end(appID: source.id, key: done)
             island.end(appID: source.id, key: wait)
-            let prompt = Self.oneLine(payload["prompt"] as? String) ?? "Working"
-            island.update(appID: source.id, key: work, content: working(project: project, detail: prompt, session: session))
+            let detail = codex ? "Working" : Self.oneLine(payload["prompt"] as? String) ?? "Working"
+            island.update(appID: source.id, key: work, content: working(source: source, project: project, detail: detail, timerKey: timerKey, tint: tint))
         case "PreToolUse":
             island.end(appID: source.id, key: wait)
             let tool = payload["tool_name"] as? String ?? "a tool"
             let detail = Self.describe(tool: tool, input: payload["tool_input"] as? [String: Any])
-            island.update(appID: source.id, key: work, content: working(project: project, detail: detail, session: session))
+            island.update(appID: source.id, key: work, content: working(source: source, project: project, detail: detail, timerKey: timerKey, tint: tint))
+        case "PostToolUse" where codex:
+            island.end(appID: source.id, key: wait)
+        case "PermissionRequest" where codex:
+            var waiting = IslandContent(icon: "hand.raised.fill", title: "Codex · \(project) needs approval",
+                                        subtitle: "Review the request in Codex", tint: tint)
+            waiting.level = .attention
+            island.update(appID: source.id, key: wait, content: waiting)
         case "PermissionRequest":
             let tool = payload["tool_name"] as? String ?? "a tool"
-            var question = IslandContent(icon: "hand.raised.fill", title: "\(project): allow \(tool)?",
+            var question = IslandContent(icon: "hand.raised.fill", title: "\(source.name) · \(project): allow \(tool)?",
                                          subtitle: Self.describe(tool: tool, input: payload["tool_input"] as? [String: Any]),
-                                         tint: Self.tint,
+                                         tint: tint,
                                          actions: [.init(id: "allow", title: "Allow", icon: "checkmark"), .init(id: "deny", title: "Deny", icon: "xmark")])
             question.level = .attention
             let answer = await IslandIngress.shared.ask(source: source, key: ask, content: question, timeout: Self.answerSeconds)
@@ -53,33 +63,35 @@ final class ClaudeCodeHooks {
         case "Notification":
             let type = payload["notification_type"] as? String ?? ""
             guard ["idle_prompt", "permission_prompt", "agent_needs_input", "elicitation_dialog"].contains(type) else { return "" }
-            var waiting = IslandContent(icon: "terminal.fill", title: "\(project) needs you",
-                                        subtitle: Self.oneLine(payload["message"] as? String) ?? "Waiting in the terminal", tint: Self.tint)
+            var waiting = IslandContent(icon: "terminal.fill", title: "\(source.name) · \(project) needs you",
+                                        subtitle: Self.oneLine(payload["message"] as? String) ?? "Waiting in the terminal", tint: tint)
             waiting.level = .attention
             island.update(appID: source.id, key: wait, content: waiting)
-        case "Stop":
-            // A stop hook that makes Claude carry on fires Stop again; only the real end of the turn counts.
-            guard payload["stop_hook_active"] as? Bool != true else { return "" }
+        case "Stop", "Interrupt", "SessionEnd":
+            // A stop hook that makes the agent carry on fires Stop again.
+            guard event != "Stop" || payload["stop_hook_active"] as? Bool != true else { return "" }
             island.end(appID: source.id, key: work)
             island.end(appID: source.id, key: ask)
-            let took = started.removeValue(forKey: session).map { IslandContent.clock(Date().timeIntervalSince($0), roundingUp: false) }
-            var finished = IslandContent(icon: "checkmark.circle.fill", title: "\(project): done",
-                                         subtitle: Self.oneLine(payload["last_assistant_message"] as? String) ?? "Claude finished", trailing: took,
-                                         tint: Self.tint)
+            island.end(appID: source.id, key: wait)
+            let start = started.removeValue(forKey: timerKey)
+            guard event != "SessionEnd" || start != nil else { return "" }
+            let took = start.map { IslandContent.clock(Date().timeIntervalSince($0), roundingUp: false) }
+            let status = event == "Interrupt" ? "Interrupted" : event == "SessionEnd" ? "Session ended" : "Done"
+            let detail = codex ? nil : Self.oneLine(payload["last_assistant_message"] as? String)
+            var finished = IslandContent(icon: event == "Interrupt" ? "stop.circle.fill" : "checkmark.circle.fill",
+                                         title: "\(source.name) · \(project): \(status)", subtitle: detail, trailing: took, tint: tint)
             finished.level = .attention
             island.update(appID: source.id, key: done, content: finished)
-        case "SessionEnd":
-            started[session] = nil
-            for key in [work, done, wait, ask] { island.end(appID: source.id, key: key) }
         default:
             break
         }
         return ""
     }
 
-    private func working(project: String, detail: String, session: String) -> IslandContent {
-        var content = IslandContent(icon: "sparkle", title: project, subtitle: detail, tint: Self.tint)
-        content.startedAt = started[session] ?? Date()
+    private func working(source: IslandSource, project: String, detail: String, timerKey: String, tint: String) -> IslandContent {
+        var content = IslandContent(icon: source.icon, title: "\(source.name) · \(project)", subtitle: detail, tint: tint)
+        if started[timerKey] == nil { started[timerKey] = Date() }
+        content.startedAt = started[timerKey]
         return content
     }
 
@@ -119,24 +131,39 @@ final class ClaudeCodeHooks {
         ("Notification", true, 10), ("Stop", false, 10), ("SessionEnd", true, 10),
     ]
 
-    /// Whether `~/.claude/settings.json` already runs Orc's hook.
-    nonisolated static func isConnected(settingsURL: URL = settingsURL) -> Bool {
+    nonisolated static var codexURL: URL {
+        let home = ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+        return home.appendingPathComponent("hooks.json")
+    }
+
+    nonisolated static let codexCommand = "\"$HOME/Library/Application Support/OrcPM/bin/orc-island\" hook codex"
+    nonisolated static let codexEvents: [(name: String, matcher: Bool, timeout: Int)] = [
+        ("UserPromptSubmit", false, 3), ("PreToolUse", false, 3), ("PostToolUse", false, 3),
+        ("PermissionRequest", false, 3), ("Stop", false, 3), ("Interrupt", false, 3), ("SessionEnd", false, 3),
+    ]
+
+    /// Whether the settings file already runs Orc's hook.
+    nonisolated static func isConnected(settingsURL: URL = settingsURL, command: String = command) -> Bool {
         guard let text = try? String(contentsOf: settingsURL, encoding: .utf8) else { return false }
-        return text.contains("orc-island")
+        return text.contains(command.replacingOccurrences(of: "\"", with: "\\\""))
     }
 
     nonisolated enum ConnectError: LocalizedError {
-        case unreadable
-        var errorDescription: String? { "~/.claude/settings.json is not valid JSON; fix it or add the hooks by hand." }
+        case unreadable(URL)
+        var errorDescription: String? {
+            if case .unreadable(let url) = self { return "Invalid hook configuration at \(url.path)." }
+            return nil
+        }
     }
 
-    /// Adds Orc's hook to every event in `~/.claude/settings.json`, keeping everything else (a copy of the old file is
-    /// saved next to it as settings.json.orc-backup). Removes it again with `connect: false`.
-    nonisolated static func setConnected(_ connect: Bool, settingsURL: URL = settingsURL) throws {
+    /// Installs or removes Orc’s hooks and backs up the existing settings file alongside it.
+    nonisolated static func setConnected(_ connect: Bool, settingsURL: URL = settingsURL, command: String = command,
+                                         events: [(name: String, matcher: Bool, timeout: Int)] = events) throws {
         let manager = FileManager.default
         var root: [String: Any] = [:]
         if let data = try? Data(contentsOf: settingsURL), !data.isEmpty {
-            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ConnectError.unreadable }
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ConnectError.unreadable(settingsURL) }
             root = object
             let backup = settingsURL.appendingPathExtension("orc-backup")
             try? manager.removeItem(at: backup)
@@ -147,7 +174,7 @@ final class ClaudeCodeHooks {
             // Drop Orc's own entries first, so connecting twice never doubles them.
             var groups = (hooks[event.name] as? [[String: Any]] ?? []).compactMap { group -> [String: Any]? in
                 var group = group
-                let handlers = (group["hooks"] as? [[String: Any]] ?? []).filter { !(($0["command"] as? String) ?? "").contains("orc-island") }
+                let handlers = (group["hooks"] as? [[String: Any]] ?? []).filter { ($0["command"] as? String) != command }
                 if handlers.isEmpty { return nil }
                 group["hooks"] = handlers
                 return group

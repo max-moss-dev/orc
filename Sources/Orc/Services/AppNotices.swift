@@ -14,9 +14,12 @@ struct OrcNotice: Identifiable, Equatable {
 /// The notification centre for Orc: used by apps (`window.orc.notify`) and by Orc itself (an app was created or updated).
 @MainActor
 final class AppNotices: ObservableObject {
-    static let shared = AppNotices { notice in
+    static let shared = AppNotices(sendSystem: { notice in
         NotificationService.shared.send(title: notice.title, body: notice.body, enabled: AppStore.shared.settings.notificationsEnabled, appID: notice.appID)
-    }
+    }, sendIslandFallback: { notice in
+        guard AppStore.shared.settings.notificationsEnabled else { return false }
+        return IslandService.shared.notify(title: notice.title, body: notice.body, appID: notice.appID)
+    })
 
     static let maxTitleLength = 120
     static let maxBodyLength = 500
@@ -30,11 +33,19 @@ final class AppNotices: ObservableObject {
 
     private var sent: [String: [Date]] = [:]
     private let sendSystem: (OrcNotice) -> Void
+    private let sendIslandFallback: (OrcNotice) -> Bool
     /// Whether a macOS notification can be shown (allowed in Orc's settings and in System Settings); injectable for tests.
     var systemAvailable: () -> Bool = { AppStore.shared.settings.notificationsEnabled && NotificationService.shared.canShowBanners }
     var log: (String) -> Void = { LogStore.shared.record(.info, source: "host", $0) }
 
-    init(sendSystem: @escaping (OrcNotice) -> Void) { self.sendSystem = sendSystem }
+    convenience init(sendSystem: @escaping (OrcNotice) -> Void) {
+        self.init(sendSystem: sendSystem, sendIslandFallback: { _ in false })
+    }
+
+    private init(sendSystem: @escaping (OrcNotice) -> Void, sendIslandFallback: @escaping (OrcNotice) -> Bool) {
+        self.sendSystem = sendSystem
+        self.sendIslandFallback = sendIslandFallback
+    }
 
     /// Shows a notice. `fromApp` notices are rate limited per app; returns false when one was dropped for that.
     @discardableResult
@@ -55,6 +66,7 @@ final class AppNotices: ObservableObject {
             sendSystem(notice)
             return true
         }
+        if sendIslandFallback(notice) { return true }
         notices.append(notice)
         if notices.count > Self.visibleLimit { notices.removeFirst(notices.count - Self.visibleLimit) }
         let id = notice.id
