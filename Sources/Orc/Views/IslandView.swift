@@ -827,7 +827,7 @@ private struct IslandActivityRow: View {
             if let image = content.image {
                 IslandArtwork(source: image, size: size, radius: 8)
             } else {
-                Image(systemName: content.displayIcon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
+                AppIconImage(name: content.displayIcon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
                     .font(.system(size: prominent && !content.alarm ? 18 : 13, weight: .medium))
                     .foregroundStyle(tint)
                     .frame(width: size, height: size)

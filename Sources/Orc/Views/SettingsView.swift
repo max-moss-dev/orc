@@ -308,7 +308,7 @@ struct SettingsView: View {
                     } else {
                         ForEach(apps) { app in
                             HStack(spacing: 8) {
-                                Image(systemName: app.icon).frame(width: 18).foregroundStyle(.secondary)
+                                AppIconImage(name: app.icon).frame(width: 18).foregroundStyle(.secondary)
                                 Text(app.name).font(.system(size: 13))
                             }
                         }

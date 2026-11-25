@@ -68,7 +68,7 @@ struct TestsOverviewPage: View {
                     ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
                         if index > 0 { Divider() }
                         HStack(spacing: 10) {
-                            Image(systemName: app.icon.isEmpty ? "app.dashed" : app.icon).frame(width: 18).foregroundStyle(.secondary)
+                            AppIconImage(name: app.icon.isEmpty ? "app.dashed" : app.icon).frame(width: 18).foregroundStyle(.secondary)
                             Button { openApp(app) } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(app.name).font(.system(size: 13, weight: .medium))

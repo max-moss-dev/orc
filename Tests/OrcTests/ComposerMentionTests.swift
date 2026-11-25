@@ -57,6 +57,7 @@ import Testing
         #expect(text.contains(AgentInstructions.island))
         #expect(text.contains(AgentInstructions.shortcuts))
         #expect(text.contains(AgentInstructions.appSettings))
+        #expect(text.contains(AgentInstructions.icon))
         #expect(text.contains("orc-miniapp"))
     }
 

@@ -660,7 +660,7 @@ struct FloatingPanelView: View {
                 if filteredApps.isEmpty {
                     CompatEmptyState(title: store.allMiniApps.isEmpty ? "No apps yet" : "No matching apps", systemImage: "square.grid.2x2", description: store.allMiniApps.isEmpty ? "Open the apps folder to add an app." : "Try another name.")
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 20)], spacing: 16) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 116, maximum: 140), spacing: 22)], spacing: 22) {
                         ForEach(filteredApps) { app in
                             LauncherCard(app: app, highlighted: app.id == highlightedApp?.id) { open(app, forceNew: app.kind == "chat") }
                                 .id(app.id)
@@ -967,13 +967,13 @@ private struct WorkspaceTab: View {
             }
             .background {
                 if selected {
-                    RoundedRectangle(cornerRadius: 8).fill(AppTint.color(for: app?.runtimeID ?? app?.name ?? "").opacity(0.2))
+                    RoundedRectangle(cornerRadius: 8).fill(AppTint.color(for: app?.tintKey ?? "").opacity(0.2))
                 }
             }
             .overlay {
                 // The border hugs the icon tile itself.
                 RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(selected ? AppTint.color(for: app?.runtimeID ?? app?.name ?? "").opacity(0.9) : Color.clear, lineWidth: 1.5)
+                    .strokeBorder(selected ? AppTint.color(for: app?.tintKey ?? "").opacity(0.9) : Color.clear, lineWidth: 1.5)
             }
             .opacity(selected || hovering ? 1 : 0.8)
             .contentShape(Rectangle())
@@ -1054,12 +1054,12 @@ private struct LauncherCard: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 AppGlyph(app: app, size: 58)
                 Text(app.name).font(.system(size: 12, weight: .medium))
                     .lineLimit(1).truncationMode(.tail)
             }
-            .frame(maxWidth: .infinity).padding(.vertical, 16).padding(.horizontal, 10)
+            .frame(maxWidth: .infinity).padding(.vertical, 12).padding(.horizontal, 6)
             .background(Color.primary.opacity(highlighted ? 0.08 : hovering ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.primary.opacity(highlighted ? 0.18 : 0), lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: 18))
@@ -1070,11 +1070,38 @@ private struct LauncherCard: View {
     }
 }
 
+/// An app's icon: an SF Symbol name, or (when it is not one) the text itself, such as an emoji.
+struct AppIconImage: View {
+    let name: String
+    var body: some View {
+        if NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil { Image(systemName: name) } else { Text(name) }
+    }
+}
+
+extension MiniAppDefinition {
+    /// What an app's colour is keyed by: its folder name, else its runtime id, else its name.
+    var tintKey: String {
+        if let folder = runtimeFolderPath, !folder.isEmpty { return (folder as NSString).lastPathComponent }
+        return runtimeID ?? name
+    }
+}
+
 /// A stable colour per app, from a fixed set of hues (no purples), so the same app looks the same on every Mac.
 enum AppTint {
+    /// A hue chosen by hand for each installed app (keyed by its folder name), so neighbours in the launcher never look alike.
+    /// Apps without an entry fall back to a hash.
+    private static let assigned: [String: CGFloat] = [
+        "clipboard-history": 0.63, "contrast-checker": 0.91, "docker-manager": 0.55, "heavy-process": 0.00,
+        "image-minifier": 0.39, "instagram-video": 0.94, "light-music": 0.47, "montazh": 0.06, "mov-to-mp4": 0.09,
+        "notes": 0.12, "photo-editor": 0.97, "pomodoro": 0.03, "running-apps": 0.31, "storage": 0.59,
+        "token-usage": 0.66, "varta": 0.35, "work-timer": 0.43, "youtube-downloader": 0.51, "zapis-ekrana": 0.00,
+        "zmiyka": 0.91,
+    ]
+
     private static let hues: [CGFloat] = [0.01, 0.07, 0.12, 0.17, 0.30, 0.40, 0.47, 0.53, 0.58, 0.63, 0.90, 0.95]
 
     static func hue(for key: String) -> CGFloat {
+        if let hue = assigned[key] { return hue }
         var hash: UInt64 = 14_695_981_039_346_656_037
         for byte in key.utf8 { hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211 }
         return hues[Int(hash % UInt64(hues.count))]
@@ -1090,17 +1117,37 @@ enum AppTint {
     }
 }
 
+/// An app's own icon: `icon.svg` or `icon.png` in its folder (tile included), drawn as it is.
+private enum AppIconArtwork {
+    private static var cache: [String: NSImage] = [:]
+    static func image(folder: String?) -> NSImage? {
+        guard let folder else { return nil }
+        let svg = (folder as NSString).appendingPathComponent("icon.svg")
+        let path = FileManager.default.fileExists(atPath: svg) ? svg : (folder as NSString).appendingPathComponent("icon.png")
+        guard let stamp = ((try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date)?.timeIntervalSince1970 else { return nil }
+        let key = "\(path)#\(stamp)"
+        if let hit = cache[key] { return hit }
+        guard let image = NSImage(contentsOfFile: path) else { return nil }
+        cache[key] = image
+        return image
+    }
+}
+
 private struct AppGlyph: View {
     let app: MiniAppDefinition
     let size: CGFloat
     var iconScale: CGFloat = 0.43
     var tile = true
-    private var tint: Color { AppTint.color(for: app.runtimeID ?? app.name) }
+    private var tint: Color { AppTint.color(for: app.tintKey) }
     var body: some View {
-        Image(systemName: app.icon.isEmpty ? "square.stack.3d.up" : app.icon)
+        if tile, let artwork = AppIconArtwork.image(folder: app.runtimeFolderPath) {
+            Image(nsImage: artwork).resizable().interpolation(.high).frame(width: size, height: size)
+        } else {
+        AppIconImage(name: app.icon.isEmpty ? "square.stack.3d.up" : app.icon)
             .font(.system(size: size * iconScale, weight: .medium))
             .foregroundStyle(tint).frame(width: size, height: size)
             .background(tint.opacity(tile ? 0.17 : 0), in: RoundedRectangle(cornerRadius: size * 0.27))
+        }
     }
 }
 

@@ -842,14 +842,14 @@ private struct OpenAppPill: View {
 
     var body: some View {
         let app = store.miniApp(with: appID)
-        let tint = AppTint.color(for: app?.runtimeID ?? app?.name ?? "")
+        let tint = AppTint.color(for: app?.tintKey ?? "")
         Button {
             // The same app twice in a row is no change for the panel, so clear a stuck request first.
             if store.requestedMiniAppID == appID { store.requestedMiniAppID = nil }
             DispatchQueue.main.async { store.requestedMiniAppID = appID }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: app?.icon.isEmpty == false ? app!.icon : "square.stack.3d.up")
+                AppIconImage(name: app?.icon.isEmpty == false ? app!.icon : "square.stack.3d.up")
                     .font(.system(size: 17, weight: .medium)).foregroundStyle(tint)
                     .frame(width: 38, height: 38)
                     .background(tint.opacity(0.17), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
