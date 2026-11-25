@@ -450,6 +450,33 @@
             }
           }
         ]
+      },
+      {
+        "id": "tmcpapps",
+        "title": "MCP-сервер Orc: додавати та міняти апки з-поза Orc (Claude Code, Codex)",
+        "note": "Ask: сесія Claude Code не знала, що таке Orc, коли попросили перенести артефакт (Fleet Dashboard) в Orc. З MCP агент знав би, що Orc є, і міг би сам створити апку.\nЗадум (не робити поки що): stdio MCP-сервер, тонка обгортка над сокетом `orc-island` (IslandIngress) і Orc-ові API. Інструменти: `create_app` / `update_app` (орк-артефакт або HTML-бандл + manifest), `list_apps`, `island_update` / `island_end`, `notify`, `ask_user`. Запис вимагає дозволу (як зараз для нового джерела в IslandIngress); читання стану безпечніше. Опис сервера має сказати агенту, що таке Orc і коли його викликати, щоб агент сам прийшов до нього.\nВідкрите: як передавати файли артефакта (шлях чи вміст), чи ставити апку одразу чи через апрув у Orc, як підключати сервер у ~/.claude.json (кнопка в Settings → Island, як хуки).",
+        "subtasks": [
+          {
+            "id": "tmcpappsa",
+            "title": "Спек: інструменти MCP, дозволи, опис для агента",
+            "done": false
+          },
+          {
+            "id": "tmcpappsb",
+            "title": "Сервер: stdio, виклики до Orc (сокет / bridge)",
+            "done": false
+          },
+          {
+            "id": "tmcpappsc",
+            "title": "create_app: артефакт чи HTML-бандл у маніфест + апрув в Orc",
+            "done": false
+          },
+          {
+            "id": "tmcpappsd",
+            "title": "Підключення з Settings (Claude Code, Codex) і тест з реальною сесією",
+            "done": false
+          }
+        ]
       }
     ],
     "links": [

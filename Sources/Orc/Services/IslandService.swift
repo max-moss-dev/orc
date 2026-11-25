@@ -145,6 +145,7 @@ struct IslandGeometry: Equatable {
             if item.element.alarm { return total + alarmRow + 4 }
             let row = item.offset == 0 ? leadRow : overviewRow
             return total + row + (item.element.progress == nil ? 0 : overviewProgress)
+                + (item.element.expanded ? replyExtra(options: !item.element.replyOptions.isEmpty) : 0)
         }
         return list + overviewSpacing * CGFloat(rows.count - 1) + overviewPadding * 2
     }
@@ -186,6 +187,8 @@ struct IslandGeometry: Equatable {
     static let idleHandle = CGSize(width: 50, height: 8)
     /// The settings view inside the open island.
     static let settingsHeight: CGFloat = 540
+    /// What an open reply adds to its row: the text, the field and, with answers offered, a row of buttons.
+    static func replyExtra(options: Bool) -> CGFloat { 236 + (options ? 42 : 0) }
     static let defaultPageHeight: CGFloat = 280
     static let webPageInset: CGFloat = 12
     static let webPageVerticalInset: CGFloat = 8
@@ -338,6 +341,18 @@ final class IslandService: ObservableObject {
 
     /// The settings view inside the open island (the gear in its corner), instead of the app.
     @Published var showingSettings = false
+
+    /// The overview row open to read an agent's reply and answer it (`Activity.id`).
+    @Published var expandedID: String?
+
+    /// The rows' contents for sizing, with the open row marked.
+    func rowContents(_ rows: [Activity]) -> [IslandContent] {
+        rows.map { row in
+            var content = row.content
+            content.expanded = row.id == expandedID && content.fullText != nil
+            return content
+        }
+    }
 
     func tokenUsageApp(in store: AppStore) -> MiniAppDefinition? {
         islandApps(in: store).first { $0.runtimeID == "token-usage" }
@@ -609,9 +624,7 @@ final class IslandService: ObservableObject {
             content.level != .ambient && isShown(activity)
                 && (!isOpen || displayedPage(in: .shared).appID != appID)
                 && !FloatingPanelController.shared.showsMiniApp(appID)
-                && ($0.content.title != content.title
-                    || !activity.waits && IslandIngress.shared.agentSourceIDs.contains(appID)
-                        && $0.content.subtitle != content.subtitle)
+                && $0.content.title != content.title
         } ?? false
         let notifyStatusChange = backgroundStatusChange
             && Date().timeIntervalSince(lastWaveAt) > 4
@@ -1019,8 +1032,11 @@ final class IslandService: ObservableObject {
     /// `key` names which of the app's activities the button was on; the page gets it as `activity`.
     func sendAction(_ action: IslandContent.Action, to appID: UUID, key: String = "main", store: AppStore) {
         if action.id == "open-agent-session",
-           let destination = activities.first(where: { $0.appID == appID && $0.key == key })?.content.sessionDestination {
+           let activity = activities.first(where: { $0.appID == appID && $0.key == key }),
+           let destination = activity.content.sessionDestination {
             openAgentSession(destination, store: store)
+            // Gone to the session: its finished or waiting notice has done its job.
+            if activity.waits { end(appID: appID, key: key, announceStop: false) }
             return
         }
         if action.id == "open-browser-activity",
@@ -1092,7 +1108,7 @@ final class IslandService: ObservableObject {
     }
 
     func overviewBodyHeight(in store: AppStore) -> CGFloat {
-        IslandGeometry.overviewHeight(overviewActivities.map(\.content))
+        IslandGeometry.overviewHeight(rowContents(overviewActivities))
             + (hasActiveAppsStrip(in: store) ? IslandGeometry.activeAppsStripHeight : 0)
     }
 
@@ -1101,7 +1117,7 @@ final class IslandService: ObservableObject {
         case .overview: return overviewBodyHeight(in: store)
         case .launcher: return IslandGeometry.launcherHeight(launcherApps(in: store).count + 1)
         case .sessions:
-            return max(88, IslandGeometry.overviewHeight(sessionActivities.map(\.content)))
+            return max(88, IslandGeometry.overviewHeight(rowContents(sessionActivities)))
                 + (tokenUsageApp(in: store) == nil ? 0 : IslandGeometry.agentTabsHeight)
         case .app(let id): return bodyHeight(for: store.allMiniApps.first { $0.id == id })
         }
@@ -1202,7 +1218,7 @@ final class IslandService: ObservableObject {
         case .banner:
             return bannerSize
         case .open:
-            let requestedHeight = showingSettings ? IslandGeometry.settingsHeight : bodyHeight(for: displayedPage(in: store), in: store)
+            let requestedHeight = showingSettings ? IslandGeometry.settingsHeight :  bodyHeight(for: displayedPage(in: store), in: store)
             let bannerHeight = openSessionBanner == nil ? 0 : IslandGeometry.bannerHeight
             let height = min(geometry.availablePageHeight, requestedHeight + bannerHeight)
             return CGSize(width: geometry.expandedWidth, height: notch.height + height)
@@ -1292,7 +1308,9 @@ final class IslandService: ObservableObject {
     /// Clicking a live activity opens its controls when the mini-app has a notch page or native card.
     func openFromActivity(_ activity: Activity?, store: AppStore) {
         guard !isOpen else { return }
-        if let activity, !activity.waits, islandApps(in: store).contains(where: { $0.id == activity.appID }) {
+        // The island opens where it was left (see `setOpen`); only a first open jumps straight to the app's controls.
+        if let activity, !activity.waits, lastPage == nil, waiting.isEmpty,
+           islandApps(in: store).contains(where: { $0.id == activity.appID }) {
             if Self.isRunningTimer(activity.content) { preferredTimerID = activity.id }
             setOpen(true, store: store, at: .app(activity.appID))
         } else {
@@ -1308,7 +1326,8 @@ final class IslandService: ObservableObject {
             let timerPage = preferredTimer.flatMap { timer in
                 islandApps(in: store).contains(where: { $0.id == timer.appID }) ? Page.app(timer.appID) : nil
             }
-            route = page ?? timerPage ?? .overview
+            // Back to the page the island was left on; a waiting notice or question takes it to the overview instead.
+            route = page ?? (waiting.isEmpty ? lastPage : .overview) ?? timerPage ?? .overview
             appBackPage = .overview
         }
         isOpen = open
@@ -1319,6 +1338,7 @@ final class IslandService: ObservableObject {
             hud = nil
         } else {
             showingSettings = false
+            expandedID = nil
         }
         previewing = false
         // The process last opened in the island takes the closed island on leaving.
@@ -1328,8 +1348,14 @@ final class IslandService: ObservableObject {
             if !open { selectedAppID = id }
             SurfacePages.emit(appID: id, type: open ? "open" : "close", data: ["zone": SurfaceZone.island.rawValue])
         }
-        if !open { route = .overview }
+        if !open {
+            lastPage = displayedPage(in: store)
+            route = .overview
+        }
     }
+
+    /// The page the island was closed on.
+    private var lastPage: Page?
 
     func refreshGeometry() {
         let settings = AppStore.shared.settings
@@ -1541,13 +1567,16 @@ final class IslandController {
         if swipeAxis == nil, max(abs(dx), abs(dy)) > 2 {
             if abs(dx) > abs(dy) * 1.2 {
                 let movesRight = (event.isDirectionInvertedFromDevice ? dx : -dx) > 0
-                swipeAxis = !overActiveApps && horizontalBack != nil && movesRight ? .horizontal : .content
+                let overReply = service.expandedID != nil && !inHeader
+                swipeAxis = !overActiveApps && !overReply && horizontalBack != nil && movesRight ? .horizontal : .content
             } else {
                 let height = page == .launcher ? IslandGeometry.unclampedLauncherHeight(service.launcherApps(in: store).count + 1)
                     : service.bodyHeight(for: page, in: store)
                 let webPage = page.appID.flatMap { store.miniApp(with: $0)?.runtimeWebManifest?.entry(for: .island) }
                 let fits = height <= service.geometry.availablePageHeight
-                let canNavigate = inHeader || (webPage == nil && fits)
+                // Over the cards the swipe scrolls them (a reply, a long list); it never jumps to the app list.
+                let overCards = page == .overview || page == .sessions
+                let canNavigate = inHeader || (webPage == nil && fits && !overCards)
                 swipeAxis = canNavigate ? .navigation : .content
             }
         }
@@ -1581,7 +1610,7 @@ final class IslandController {
     /// The island takes the pointer only over its own shape (or the notch, where hovering opens it).
     /// After the pin comes off: the island closes at once when the pointer is not on it.
     func closeIfOutside(store: AppStore) {
-        guard let panel, service.isOpen, !menuOpen else { return }
+        guard let panel, service.isOpen, !menuOpen, service.expandedID == nil else { return }
         guard !contains(NSEvent.mouseLocation, store: store) else { return }
         withAnimation(IslandMotion.close) { service.setOpen(false, store: store) }
         panel.ignoresMouseEvents = true

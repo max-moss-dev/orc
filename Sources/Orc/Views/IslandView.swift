@@ -1,6 +1,7 @@
 import ApplicationServices
 import CoreImage
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The black shape around the notch. Closed with an activity, it widens into two ears beside the camera (icon left,
 /// short value right); on hover it opens downwards into the app's island page or its native card.
@@ -514,7 +515,7 @@ private struct IslandOverview: View {
             let apps = sessionsOnly ? [] : service.activeMiniApps(in: store)
             let showAgentSessions = !sessionsOnly && service.hasRunningAgentSessions
             let showStrip = showAgentSessions || !apps.isEmpty
-            let height = IslandGeometry.overviewHeight(rows.map(\.content))
+            let height = IslandGeometry.overviewHeight(service.rowContents(rows))
                 + (showStrip ? IslandGeometry.activeAppsStripHeight : 0)
             VStack(spacing: 0) {
                 if showStrip { activeAppsStrip(apps, showAgentSessions: showAgentSessions) }
@@ -774,6 +775,23 @@ private struct IslandActivityRow: View {
                 }
             }
             .frame(height: prominent ? IslandGeometry.leadRow : IslandGeometry.overviewRow)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if content.fullText != nil {
+                    withAnimation(IslandMotion.swipe) { service.expandedID = service.expandedID == activity.id ? nil : activity.id }
+                } else if content.sessionDestination != nil {
+                    withAnimation(IslandMotion.swipe) { service.select(.sessions, store: store) }
+                } else {
+                    service.focus(activity.appID, explicit: true)
+                    withAnimation(IslandMotion.swipe) { service.launch(activity.appID, activityKey: activity.key, store: store) }
+                }
+            }
+            if service.expandedID == activity.id, content.fullText != nil {
+                IslandInlineReply(content: content, extra: IslandGeometry.replyExtra(options: !content.replyOptions.isEmpty)) {
+                    withAnimation(IslandMotion.swipe) { service.expandedID = nil }
+                }
+                .transition(.opacity)
+            }
             if let progress = content.progress {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
@@ -790,14 +808,6 @@ private struct IslandActivityRow: View {
         // A soft highlight under the pointer says the row can be clicked (it opens the app's page).
         .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(hovering ? 0.07 : 0)).padding(.horizontal, -8))
         .contentShape(Rectangle())
-        .onTapGesture {
-            if content.sessionDestination != nil {
-                withAnimation(IslandMotion.swipe) { service.select(.sessions, store: store) }
-            } else {
-                service.focus(activity.appID, explicit: true)
-                withAnimation(IslandMotion.swipe) { service.launch(activity.appID, activityKey: activity.key, store: store) }
-            }
-        }
         .contextMenu {
             if !activity.waits {
                 Button {
@@ -1377,5 +1387,176 @@ struct IslandFlightFace: View {
         .frame(width: size.width, height: top + size.height, alignment: .top)
         .background(Color.black)
         .environment(\.colorScheme, .dark)
+    }
+}
+
+
+/// The open row of a finished agent turn: its whole reply, the answers it offered as buttons, and a field to answer
+/// (text, pasted or dropped images).
+private struct IslandInlineReply: View {
+    let content: IslandContent
+    let extra: CGFloat
+    let sent: () -> Void
+    @State private var draft = ""
+    @State private var images: [URL] = []
+    @State private var failed = false
+    @State private var pasteMonitor: Any?
+
+    private var destination: AgentSessionDestination? { content.sessionDestination }
+    private var canReply: Bool { destination?.resumeCommand != nil }
+    private var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ScrollView {
+                Text(Self.markdown(content.fullText ?? ""))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 2)
+            }
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
+            if canReply {
+                if !content.replyOptions.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(Array(content.replyOptions.enumerated()), id: \.offset) { index, option in
+                            Button { send(option, withImages: false) } label: {
+                                Text(option).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                                    .padding(.horizontal, 12).frame(height: 30)
+                                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(index == 0 ? Color.white : Color.white.opacity(0.14)))
+                                    .foregroundStyle(index == 0 ? Color.black : Color.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                if !images.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(images, id: \.self) { url in
+                                ZStack(alignment: .topTrailing) {
+                                    if let image = NSImage(contentsOf: url) {
+                                        Image(nsImage: image).resizable().scaledToFill().frame(width: 40, height: 40)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    }
+                                    Button { images.removeAll { $0 == url } } label: {
+                                        Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(.white, .black.opacity(0.7))
+                                    }
+                                    .buttonStyle(.plain).offset(x: 5, y: -5)
+                                }
+                                .padding(.top, 5).padding(.trailing, 5)
+                            }
+                        }
+                    }
+                    .frame(height: 50)
+                }
+                HStack(spacing: 8) {
+                    TextField("Reply or paste an image…", text: $draft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5))
+                        .onSubmit { send(draft, withImages: true) }
+                    Button { send(draft, withImages: true) } label: {
+                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 22))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(canSend ? Color.white : Color.white.opacity(0.25))
+                    .disabled(!canSend)
+                }
+                .padding(.leading, 12).padding(.trailing, 5).frame(height: 36)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.10)))
+                .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in attach(providers); return true }
+                if failed {
+                    Text("Could not find the agent command.").font(.system(size: 11)).foregroundStyle(.red.opacity(0.9))
+                }
+            }
+        }
+        .padding(.leading, 42)
+        .padding(.trailing, 2)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+        .frame(height: extra, alignment: .top)
+        .onAppear { startPasteMonitor() }
+        .onDisappear { stopPasteMonitor() }
+    }
+
+    /// ⌘V with an image on the clipboard (and no text) attaches it; text pastes as usual.
+    private func startPasteMonitor() {
+        guard pasteMonitor == nil else { return }
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  event.charactersIgnoringModifiers == "v", event.window is IslandPanel else { return event }
+            let board = NSPasteboard.general
+            guard board.string(forType: .string) == nil else { return event }
+            var added = false
+            if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+                for url in urls where UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true {
+                    images.append(url); added = true
+                }
+            }
+            if !added, let image = (board.readObjects(forClasses: [NSImage.self]) as? [NSImage])?.first,
+               let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                let url = Self.folder().appendingPathComponent("\(UUID().uuidString).png")
+                if (try? png.write(to: url)) != nil { images.append(url); added = true }
+            }
+            return added ? nil : event
+        }
+    }
+
+    private func stopPasteMonitor() {
+        if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
+        pasteMonitor = nil
+    }
+
+    /// Bold, italics, code and links rendered; line breaks and list dashes kept as written.
+    private static func markdown(_ text: String) -> AttributedString {
+        var options = AttributedString.MarkdownParsingOptions()
+        options.interpretedSyntax = .inlineOnlyPreservingWhitespace
+        guard var result = try? AttributedString(markdown: text, options: options) else { return AttributedString(text) }
+        for run in result.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            result[run.range].font = .system(size: 11.5, design: .monospaced)
+            result[run.range].backgroundColor = .white.opacity(0.12)
+        }
+        return result
+    }
+
+    private static func folder() -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("orc-island-images", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// Pasted or dropped images (data or files) become files the agent can read.
+    private func attach(_ providers: [NSItemProvider]) {
+        for provider in providers {
+            if provider.canLoadObject(ofClass: NSImage.self) {
+                _ = provider.loadObject(ofClass: NSImage.self) { object, _ in
+                    guard let image = object as? NSImage, let tiff = image.tiffRepresentation,
+                          let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
+                    let url = Self.folder().appendingPathComponent("\(UUID().uuidString).png")
+                    guard (try? png.write(to: url)) != nil else { return }
+                    DispatchQueue.main.async { images.append(url) }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier) { item, _ in
+                    guard let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil),
+                          UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true else { return }
+                    DispatchQueue.main.async { images.append(url) }
+                }
+            }
+        }
+    }
+
+    private func send(_ text: String, withImages: Bool) {
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attached = withImages ? images : []
+        guard !typed.isEmpty || !attached.isEmpty, let destination else { return }
+        var message = typed.isEmpty ? "See the attached image." : typed
+        if !attached.isEmpty { message += "\n\n" + attached.map { "Image: \($0.path)" }.joined(separator: "\n") }
+        if destination.send(message) { sent() } else { failed = true }
     }
 }

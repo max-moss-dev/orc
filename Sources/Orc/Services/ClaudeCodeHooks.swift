@@ -35,6 +35,30 @@ struct AgentSessionDestination: Equatable, Sendable {
         }
     }
 
+    /// Sends `text` to the session as its next prompt, the way `claude -p --resume` / `codex exec resume` do. The reply
+    /// shows in the island through the same hooks as any other turn. False when the agent's command is not found.
+    @discardableResult
+    func send(_ text: String) -> Bool {
+        guard let id = UUID(uuidString: session)?.uuidString.lowercased() else { return false }
+        let tool: String, arguments: [String]
+        switch source {
+        case "claude-code": (tool, arguments) = ("claude", ["-p", text, "--resume", id])
+        case "codex": (tool, arguments) = ("codex", ["exec", "resume", id, text])
+        default: return false
+        }
+        guard let executable = CLILocator.find(tool) else { return false }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        if let directory = projectURL?.path, FileManager.default.fileExists(atPath: directory) {
+            process.currentDirectoryURL = URL(fileURLWithPath: directory)
+        }
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        return (try? process.run()) != nil
+    }
+
     var mayOpenSession: Bool { desktopURL != nil || resumeCommand != nil }
 
     @MainActor func open() {
@@ -197,6 +221,22 @@ final class ClaudeCodeHooks {
                                         subtitle: "Review the request in Codex", tint: tint)
             waiting.level = .attention
             island.update(appID: source.id, key: wait, content: waiting)
+        case "PermissionRequest" where payload["tool_name"] as? String == "AskUserQuestion":
+            // The session's own question with choices: answer it from the island when it is one question of up to 3 options.
+            let input = payload["tool_input"] as? [String: Any] ?? [:]
+            guard let questions = input["questions"] as? [[String: Any]], questions.count == 1,
+                  let question = questions[0]["question"] as? String,
+                  questions[0]["multiSelect"] as? Bool != true,
+                  let options = (questions[0]["options"] as? [[String: Any]])?.compactMap({ $0["label"] as? String }),
+                  (2...3).contains(options.count) else { return "" }
+            var dialog = IslandContent(icon: "questionmark.bubble.fill", title: "\(source.name) · \(project) asks", subtitle: question, tint: tint,
+                                    actions: options.enumerated().map { .init(id: "opt-\($0.offset)", title: $0.element) })
+            dialog.level = .attention
+            let answer = await IslandIngress.shared.ask(source: source, key: ask, content: dialog, timeout: Self.answerSeconds)
+            guard let answer, answer.hasPrefix("opt-"), let index = Int(answer.dropFirst(4)), options.indices.contains(index) else { return "" }
+            var updated = input
+            updated["answers"] = [question: options[index]]
+            return Self.decision(["behavior": "allow", "updatedInput": updated])
         case "PermissionRequest":
             let tool = payload["tool_name"] as? String ?? "a tool"
             var question = IslandContent(icon: "hand.raised.fill", title: "\(source.name) · \(project): allow \(tool)?",
@@ -246,6 +286,13 @@ final class ClaudeCodeHooks {
                                           title: "Open Session",
                                           icon: "arrow.up.right.square")]
             }
+            // The whole final reply, for when the agent offers options to choose from.
+            if let reply = (payload["last_assistant_message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
+                finished.fullText = String(reply.prefix(20_000))
+                let offered = Self.offeredReplies(transcript: payload["transcript_path"] as? String ?? run?.transcript)
+                finished.replyQuestion = offered.question
+                finished.replyOptions = Array(offered.options.prefix(4))
+            }
             // Replace the last completion for this session so a new turn always gets a new cue.
             if wasReported { island.end(appID: source.id, key: done) }
             island.update(appID: source.id, key: done, content: finished)
@@ -261,6 +308,28 @@ final class ClaudeCodeHooks {
         if runs[timerKey] == nil { runs[timerKey] = Run(startedAt: Date(), directory: destination.directory, source: source, session: destination.session) }
         content.startedAt = runs[timerKey]?.startedAt
         return content
+    }
+
+    /// The question and answer buttons the agent offered at the end of its last turn: the `actions` of a `wrap_up` tool
+    /// call in the session transcript (what the Claude app shows under a reply).
+    nonisolated static func offeredReplies(transcript path: String?) -> (question: String?, options: [String]) {
+        guard let path, let handle = FileHandle(forReadingAtPath: path) else { return (nil, []) }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: size > 400_000 ? size - 400_000 : 0)
+        let text = String(decoding: handle.readDataToEndOfFile(), as: UTF8.self)
+        for line in text.split(separator: "\n").reversed() {
+            guard let data = line.data(using: .utf8), let entry = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let message = entry["message"] as? [String: Any] else { continue }
+            let blocks = message["content"] as? [[String: Any]] ?? []
+            if entry["type"] as? String == "user", !blocks.contains(where: { $0["type"] as? String == "tool_result" }) { break }
+            for block in blocks.reversed() where block["type"] as? String == "tool_use" && (block["name"] as? String ?? "").hasSuffix("wrap_up") {
+                let input = block["input"] as? [String: Any] ?? [:]
+                let actions = (input["actions"] as? [[String: Any]] ?? []).compactMap { $0["label"] as? String }
+                return (input["ask"] as? String, actions)
+            }
+        }
+        return (nil, [])
     }
 
     /// "Bash: npm test", "Edit: AppStore.swift", or the tool's name.

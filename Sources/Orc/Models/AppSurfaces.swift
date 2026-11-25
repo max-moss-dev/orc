@@ -213,6 +213,13 @@ struct IslandContent: Equatable, Sendable {
     /// An alarm (only with level `attention`): the island opens and stays open, glowing, until the activity ends or
     /// the user acts on it. For things that must not be missed, such as a scheduled task starting now.
     var alarm = false
+    /// The whole text behind `subtitle` (an agent's final reply), read in its own window.
+    var fullText: String?
+    /// What the agent asked at the end of its turn, and the answers it offered (the buttons of its `wrap_up`).
+    var replyQuestion: String?
+    var replyOptions: [String] = []
+    /// The row is open in the overview, showing `fullText` and a field to answer.
+    var expanded = false
 
     init(icon: String? = nil, title: String = "", subtitle: String? = nil, trailing: String? = nil,
          progress: Double? = nil, tint: String? = nil, actions: [Action] = []) {
