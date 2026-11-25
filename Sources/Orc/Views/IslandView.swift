@@ -830,6 +830,26 @@ private struct IslandActivityRow: View {
                     .overlay(Circle().stroke(Color.black, lineWidth: 1.5)).offset(x: 3, y: -3)
             }
         }
+        .overlay(alignment: .bottomTrailing) { stateBadge(content).offset(x: 4, y: 4) }
+    }
+
+    /// Working, done, waiting or idle, drawn on an agent's app icon, which has no state of its own.
+    @ViewBuilder private func stateBadge(_ content: IslandContent) -> some View {
+        let state: (symbol: String, color: Color)? = {
+            guard content.image != nil else { return nil }
+            let key = activity.key
+            if key.hasPrefix("work-") || key.hasPrefix("chat-") { return ("ellipsis", Color(red: 0.95, green: 0.62, blue: 0.2)) }
+            if key.hasPrefix("done-") { return ("checkmark", Color(red: 0.3, green: 0.8, blue: 0.5)) }
+            if key.hasPrefix("wait-") || key.hasPrefix("ask-") { return ("hand.raised.fill", Color(red: 0.95, green: 0.8, blue: 0.25)) }
+            if key.hasPrefix("idle-") { return ("moon.zzz.fill", Color.gray) }
+            return nil
+        }()
+        if let state {
+            Image(systemName: state.symbol).font(.system(size: 7.5, weight: .heavy)).foregroundStyle(.black)
+                .frame(width: 15, height: 15)
+                .background(Circle().fill(state.color))
+                .overlay(Circle().stroke(Color.black, lineWidth: 1.5))
+        }
     }
 }
 
