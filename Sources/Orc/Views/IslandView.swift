@@ -42,20 +42,23 @@ struct IslandView: View {
                     .scaleEffect(x: hidden ? 0.2 : 1, y: hidden ? 0.1 : 1, anchor: .top)
                     // Open, the island floats a little over what is below it.
                     .shadow(color: .black.opacity(lifted ? 0.45 : 0), radius: lifted ? 14 : 0, y: lifted ? 6 : 0)
-                    .overlay {
-                        if lifted && (service.hasLitActivity || service.waveArrival != nil) {
-                            IslandShape(radius: radius, flare: IslandGeometry.flare, shoulder: shoulder, drawsTopEdge: false)
-                                .stroke(LinearGradient(colors: [.cyan.opacity(0.48), .clear],
-                                                       startPoint: .top, endPoint: .center), lineWidth: 1)
-                                .allowsHitTesting(false)
-                        }
-                    }
                     .offset(x: shift)
                     .opacity(hidden ? 0 : 1)
             VStack(spacing: 0) {
                 topStrip.frame(width: size.width, height: min(size.height, geometry.notch.height))
                 ZStack(alignment: .top) {
-                    carousel
+                    VStack(spacing: 0) {
+                        if let session = service.openSessionBanner {
+                            IslandBanner(activity: session, app: nil) {
+                                guard let destination = session.content.sessionDestination else { return }
+                                service.openAgentSession(destination, store: store)
+                            }
+                            .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.10)))
+                            .padding(.horizontal, 14)
+                            .transition(OrcMotion.arrive)
+                        }
+                        carousel
+                    }
                     if service.showingSettings && phase == .open {
                         ScrollView {
                             IslandSettingsView(store: store, service: service)
@@ -86,7 +89,7 @@ struct IslandView: View {
         .environment(\.colorScheme, .dark)
         // The animation for a change is the one for where it is going: open springs out with a bounce, closing settles fast.
         .animation(motion, value: phase)
-        .animation(motion, value: size)
+        .animation(phase == .open ? IslandMotion.launcherReveal : motion, value: size)
         .transaction { if reduceMotion { $0.animation = nil; $0.disablesAnimations = true } }
     }
 
@@ -124,7 +127,8 @@ struct IslandView: View {
         let settings = service.showingSettings
         let id = settings ? nil : page.appID
         let app = id.flatMap { store.miniApp(with: $0) }
-        let title = settings ? "Settings" : app?.name ?? (page == .sessions ? "Agent Sessions" : page == .launcher ? "Apps" : "Activity")
+        let agentPage = page == .sessions || service.isTokenUsagePage(page, in: store)
+        let title = settings ? "Settings" : agentPage ? "Agents & Tokens" : app?.name ?? (page == .launcher ? "Apps" : "Activity")
         return HStack(spacing: 0) {
             HStack(spacing: 2) {
                 if settings || page != .overview {
@@ -132,7 +136,7 @@ struct IslandView: View {
                         if settings {
                             withAnimation(IslandMotion.swipe) { service.showingSettings = false }
                         } else {
-                            go(page == .sessions ? .launcher : page == .launcher ? .overview : service.appBackPage)
+                            go(agentPage ? .launcher : page == .launcher ? .overview : service.appBackPage)
                         }
                     }
                 }
@@ -144,7 +148,7 @@ struct IslandView: View {
                     .accessibilityAddTraits(.isHeader)
                 if page == .overview, !settings, !service.waiting.isEmpty {
                     Circle()
-                        .fill(.orange)
+                        .fill(Color(islandHex: service.waiting.first?.content.displayTint) ?? .white)
                         .frame(width: 5, height: 5)
                         .padding(.leading, 4)
                         .accessibilityLabel("\(service.waiting.count) need attention")
@@ -161,7 +165,8 @@ struct IslandView: View {
                         IslandController.shared.close(store: store)
                         service.openApp(id, store: store)
                     }
-                } else if page == .overview, !settings {
+                }
+                if page != .launcher, !settings {
                     IslandHeaderButton(title: "Browse apps", icon: "square.grid.2x2") { go(.launcher) }
                 }
                 IslandHeaderButton(title: service.pinned ? "Unpin panel" : "Pin panel",
@@ -244,20 +249,28 @@ struct IslandView: View {
                 let index = pages.firstIndex(of: item)
                 let visible = open && !service.showingSettings && index == shownIndex
                 let offset = max(-1, min(1, (index ?? shownIndex) - shownIndex))
+                let isLauncher = item == .launcher
+                let horizontalOffset = isLauncher || page == .launcher ? 0 : CGFloat(offset) * width + service.dragOffset
+                let verticalOffset = isLauncher ? (visible ? 0 : -14) : open ? 0 : -IslandMotion.appearOffset
+                let scale = isLauncher ? (visible ? 1 : 0.985) : open ? 1 : 0.9
+                let blur = isLauncher ? 0 : open ? min(abs(service.dragOffset) / 10, 4) : 10
                 slot(for: item, visible: visible)
                     .frame(width: width)
-                    .offset(x: CGFloat(offset) * width + service.dragOffset, y: open ? 0 : -IslandMotion.appearOffset)
-                    .scaleEffect(open ? 1 : 0.9, anchor: .top)
-                    .blur(radius: open ? min(abs(service.dragOffset) / 10, 4) : 10)
+                    .offset(x: horizontalOffset, y: verticalOffset)
+                    .scaleEffect(scale, anchor: .top)
+                    .blur(radius: blur)
                     .opacity(visible ? 1 : 0)
-                    .animation(open ? IslandMotion.contentIn : IslandMotion.contentOut, value: open)
+                    .animation(isLauncher ? IslandMotion.launcherReveal : nil, value: visible)
+                    .animation(isLauncher ? nil : open ? IslandMotion.contentIn : IslandMotion.contentOut, value: open)
                     .allowsHitTesting(visible)
                     .accessibilityHidden(!visible)
             }
         }
         .frame(width: width, alignment: .top)
         .animation(IslandMotion.swipe, value: shownIndex)
-        .frame(width: size.width, height: contentHeight, alignment: .top)
+        .frame(width: size.width,
+               height: max(0, contentHeight - (service.openSessionBanner == nil ? 0 : IslandGeometry.bannerHeight)),
+               alignment: .top)
         .clipped()
     }
 
@@ -265,19 +278,58 @@ struct IslandView: View {
         if item == .overview {
             IslandOverview(service: service, store: store, shown: visible)
         } else if item == .sessions {
-            IslandOverview(service: service, store: store, shown: visible, sessionsOnly: true)
+            VStack(spacing: 0) {
+                agentTabs(showingTokens: false)
+                IslandOverview(service: service, store: store, shown: visible, sessionsOnly: true)
+            }
         } else if item == .launcher {
             IslandLauncher(service: service, store: store)
         } else if let app = item.appID.flatMap({ id in store.allMiniApps.first { $0.id == id } }) {
-            appSlot(for: app, visible: visible)
+            if app.runtimeID == "token-usage" {
+                if visible {
+                    VStack(spacing: 0) {
+                        agentTabs(showingTokens: true)
+                        appSlot(for: app, visible: true)
+                    }
+                }
+            } else {
+                appSlot(for: app, visible: visible)
+            }
         }
+    }
+
+    @ViewBuilder private func agentTabs(showingTokens: Bool) -> some View {
+        if let tokens = service.tokenUsageApp(in: store) {
+            HStack(spacing: 6) {
+                agentTab("Sessions", icon: "terminal.fill", selected: !showingTokens) { go(.sessions) }
+                agentTab("Token usage", icon: "chart.bar.xaxis", selected: showingTokens) { go(.app(tokens.id)) }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: IslandGeometry.agentTabsHeight)
+        }
+    }
+
+    private func agentTab(_ title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(selected ? 1 : 0.62))
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(Capsule().fill(.white.opacity(selected ? 0.16 : 0.06)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder private func appSlot(for app: MiniAppDefinition, visible: Bool) -> some View {
         if app.runtimeWebManifest?.entry(for: .island) != nil {
             RuntimeWebAppHostView(store: store, miniApp: app, isActive: visible, surface: .island)
-                .frame(width: max(IslandGeometry.webWidth, geometry.notch.width + IslandGeometry.earWidth * 2),
-                       height: service.pageHeights[app.id] ?? IslandGeometry.defaultPageHeight)
+                .frame(width: geometry.expandedWidth - IslandGeometry.webPageInset * 2,
+                       height: service.webPageHeight(for: app.id))
+                .padding(.horizontal, IslandGeometry.webPageInset)
+                .padding(.vertical, IslandGeometry.webPageVerticalInset)
         } else {
             NativeIslandCard(app: app, content: service.activity(for: app.id)?.content, service: service, store: store)
         }
@@ -326,7 +378,7 @@ private struct NativeIslandCard: View {
                 if let image = content.image {
                     IslandArtwork(source: image, size: IslandGeometry.mediaArtwork, radius: 12)
                 } else {
-                    Image(systemName: content.icon ?? "music.note")
+                    Image(systemName: content.displayIcon ?? "music.note")
                         .font(.system(size: 22, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
                         .frame(width: IslandGeometry.mediaArtwork, height: IslandGeometry.mediaArtwork)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.08)))
@@ -377,13 +429,13 @@ private struct NativeIslandCard: View {
     }
 
     private var statusBody: some View {
-        let tint = Color(islandHex: content?.tint) ?? .white
+        let tint = Color(islandHex: content?.displayTint) ?? .white
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 if let image = content?.image {
                     IslandArtwork(source: image, size: 38, radius: 10)
                 } else {
-                    Image(systemName: content?.icon ?? (app.icon.isEmpty ? "app.dashed" : app.icon))
+                    Image(systemName: content?.displayIcon ?? (app.icon.isEmpty ? "app.dashed" : app.icon))
                         .font(.system(size: 20, weight: .semibold)).foregroundStyle(tint)
                         .frame(width: 38, height: 38)
                         .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.08)))
@@ -458,11 +510,58 @@ private struct IslandOverview: View {
             IslandEmptyState(title: "No live activity", action: "Browse apps") {
                 withAnimation(IslandMotion.swipe) { service.select(.launcher, store: store) }
             }
-        } else if IslandGeometry.overviewHeight(rows.map(\.content)) > IslandGeometry.maxPageHeight {
-            ScrollView { activityList(rows) }
         } else {
-            activityList(rows)
+            let apps = sessionsOnly ? [] : service.activeMiniApps(in: store)
+            let showAgentSessions = !sessionsOnly && service.hasRunningAgentSessions
+            let showStrip = showAgentSessions || !apps.isEmpty
+            let height = IslandGeometry.overviewHeight(rows.map(\.content))
+                + (showStrip ? IslandGeometry.activeAppsStripHeight : 0)
+            VStack(spacing: 0) {
+                if showStrip { activeAppsStrip(apps, showAgentSessions: showAgentSessions) }
+                let tabsHeight = sessionsOnly && service.tokenUsageApp(in: store) != nil ? IslandGeometry.agentTabsHeight : 0
+                if height > service.geometry.availablePageHeight - tabsHeight {
+                    ScrollView { activityList(rows) }
+                } else {
+                    activityList(rows)
+                }
+            }
         }
+    }
+
+    private func activeAppsStrip(_ apps: [MiniAppDefinition], showAgentSessions: Bool) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if showAgentSessions {
+                    activeAppChip("Agents & Tokens", icon: "terminal.fill") {
+                        service.select(.sessions, store: store)
+                    }
+                }
+                ForEach(apps, id: \.id) { app in
+                    activeAppChip(app.name, icon: app.icon.isEmpty ? "app.dashed" : app.icon) {
+                        service.launch(app.id, store: store)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .frame(height: IslandGeometry.activeAppsStripHeight)
+        .accessibilityLabel("Active apps")
+    }
+
+    private func activeAppChip(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(IslandMotion.swipe) { action() }
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white.opacity(0.88))
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(.white.opacity(0.10)))
+        }
+        .buttonStyle(.plain)
+        .help("Open \(title)")
     }
 
     private func activityList(_ rows: [IslandService.Activity]) -> some View {
@@ -516,7 +615,7 @@ private struct IslandLauncher: View {
 
     var body: some View {
         let apps = service.launcherApps(in: store)
-        if IslandGeometry.unclampedLauncherHeight(apps.count + 1) > IslandGeometry.maxPageHeight {
+        if IslandGeometry.unclampedLauncherHeight(apps.count + 1) > service.geometry.availablePageHeight {
             ScrollView { appGrid(apps) }
         } else {
             appGrid(apps)
@@ -525,8 +624,8 @@ private struct IslandLauncher: View {
 
     private func appGrid(_ apps: [MiniAppDefinition]) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: IslandGeometry.launcherColumns), spacing: 6) {
-            IslandLauncherTile(name: "Agent Sessions", icon: "terminal.fill",
-                               running: service.sessionActivities.contains { !$0.waits }) {
+            IslandLauncherTile(name: "Agents & Tokens", icon: "terminal.fill",
+                               running: service.hasRunningAgentSessions) {
                 withAnimation(IslandMotion.swipe) { service.select(.sessions, store: store) }
             }
             ForEach(apps, id: \.id) { app in
@@ -599,7 +698,7 @@ private struct IslandActivityRow: View {
     /// An alarm or a question is never cut short: full title and text, and buttons that say what they do.
     private var alarmBody: some View {
         let content = activity.content
-        let tint = Color(islandHex: content.tint) ?? .white
+        let tint = Color(islandHex: content.displayTint) ?? .white
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 leading(content, tint: tint)
@@ -634,7 +733,9 @@ private struct IslandActivityRow: View {
 
     private var rowBody: some View {
         let content = activity.content
-        let tint = Color(islandHex: content.tint) ?? .white
+        let tint = Color(islandHex: content.displayTint) ?? .white
+        let usage = service.tokenUsageLabel(for: activity)
+        let detail = [usage, content.subtitle ?? app?.name].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 leading(content, tint: tint)
@@ -642,7 +743,7 @@ private struct IslandActivityRow: View {
                     Text(content.title.isEmpty ? app?.name ?? "" : content.title)
                         .font(.system(size: prominent ? 16 : 12, weight: .semibold))
                         .foregroundStyle(.white).lineLimit(1)
-                    if let detail = content.subtitle ?? app?.name {
+                    if !detail.isEmpty {
                         Text(detail)
                             .font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
                     }
@@ -655,7 +756,7 @@ private struct IslandActivityRow: View {
                     IslandLiveText(content: content) { text in
                         Text(text)
                             .font(.system(size: prominent ? 16 : 12, weight: .medium)).monospacedDigit()
-                            .foregroundStyle(activity.waits ? .orange : .white.opacity(0.86))
+                            .foregroundStyle(activity.waits ? tint : .white.opacity(0.86))
                             .lineLimit(1).fixedSize()
                     }
                 }
@@ -690,8 +791,12 @@ private struct IslandActivityRow: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(hovering ? 0.07 : 0)).padding(.horizontal, -8))
         .contentShape(Rectangle())
         .onTapGesture {
-            service.focus(activity.appID, explicit: true)
-            withAnimation(IslandMotion.swipe) { service.launch(activity.appID, store: store) }
+            if content.sessionDestination != nil {
+                withAnimation(IslandMotion.swipe) { service.select(.sessions, store: store) }
+            } else {
+                service.focus(activity.appID, explicit: true)
+                withAnimation(IslandMotion.swipe) { service.launch(activity.appID, activityKey: activity.key, store: store) }
+            }
         }
         .contextMenu {
             if !activity.waits {
@@ -712,16 +817,16 @@ private struct IslandActivityRow: View {
             if let image = content.image {
                 IslandArtwork(source: image, size: size, radius: 8)
             } else {
-                Image(systemName: content.icon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
+                Image(systemName: content.displayIcon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
                     .font(.system(size: prominent && !content.alarm ? 18 : 13, weight: .medium))
-                    .foregroundStyle(activity.waits && !content.alarm ? .orange : tint)
+                    .foregroundStyle(tint)
                     .frame(width: size, height: size)
                     .background(RoundedRectangle(cornerRadius: 9).fill(tint.opacity(0.11)))
             }
         }
         .overlay(alignment: .topTrailing) {
             if activity.waits && !content.alarm {
-                Circle().fill(Color.orange).frame(width: 8, height: 8)
+                Circle().fill(tint).frame(width: 8, height: 8)
                     .overlay(Circle().stroke(Color.black, lineWidth: 1.5)).offset(x: 3, y: -3)
             }
         }
@@ -799,13 +904,13 @@ private struct IslandCompactFace: View {
 
     var body: some View {
         let content = activity.content
-        let tint = activity.waits ? Color.orange : Color(islandHex: content.tint) ?? .white
+        let tint = Color(islandHex: content.displayTint) ?? .white
         HStack(spacing: 0) {
             Group {
                 if let image = content.image {
                     IslandArtwork(source: image, size: IslandGeometry.compactArtwork, radius: 6)
                 } else {
-                    Image(systemName: content.icon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
+                    Image(systemName: content.displayIcon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(tint)
                         .frame(width: 15)
@@ -848,17 +953,18 @@ private struct IslandBanner: View {
     let activity: IslandService.Activity
     let app: MiniAppDefinition?
     var frozen = false
+    var openSession: (() -> Void)? = nil
 
     @ObservedObject private var artwork = IslandArtworkStore.shared
 
     var body: some View {
         let content = activity.content
-        let tint = activity.waits ? Color.orange : artwork.tint(for: content)
+        let tint = Color(islandHex: content.displayTint) ?? artwork.tint(for: content)
         HStack(spacing: 11) {
             if let image = content.image {
                 IslandArtwork(source: image, size: 36, radius: 8)
             } else {
-                Image(systemName: content.icon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
+                Image(systemName: content.displayIcon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
                     .font(.system(size: 15, weight: .semibold)).foregroundStyle(tint)
                     .frame(width: 36, height: 36)
                     .background(RoundedRectangle(cornerRadius: 9).fill(tint.opacity(0.11)))
@@ -877,6 +983,9 @@ private struct IslandBanner: View {
                 if let text = content.trailingText(at: Date()) { valueLabel(text, tint: tint) }
             } else {
                 IslandLiveText(content: content) { valueLabel($0, tint: tint) }
+            }
+            if let openSession {
+                IslandRowButton(icon: "arrow.up.right.square", title: "Open Session", perform: openSession)
             }
         }
         .padding(.horizontal, 16)
@@ -902,7 +1011,7 @@ private struct IslandPreviewLine: View {
         let title = content.title.isEmpty ? app?.name ?? "" : content.title
         let text = [title, content.subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ·  ")
         HStack(spacing: 7) {
-            Image(systemName: content.style == .media ? "music.note" : (content.icon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed")))
+            Image(systemName: content.style == .media ? "music.note" : (content.displayIcon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed")))
                 .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
             IslandMarquee(text: text)
         }
@@ -1073,7 +1182,7 @@ final class IslandArtworkStore: ObservableObject {
     func tint(for content: IslandContent) -> Color {
         if let source = content.image, let color = colors[source] { return color }
         if let source = content.image { load(source) }
-        return Color(islandHex: content.tint) ?? .white
+        return Color(islandHex: content.displayTint) ?? .white
     }
 
     private func load(_ source: String) {
@@ -1188,7 +1297,6 @@ struct IslandShape: Shape {
     var shoulder: CGFloat?
     /// The body never draws smaller than this (the physical notch), so a spring settling inwards cannot uncover it.
     var minimum: CGSize = .zero
-    var drawsTopEdge = true
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(radius, shoulder ?? flare) }
@@ -1203,12 +1311,8 @@ struct IslandShape: Shape {
         let r = min(radius, rect.height / 2, (right - left) / 2)
         let f = max(0, min(shoulder ?? flare, flare, rect.height / 2))
         var path = Path()
-        if drawsTopEdge {
-            path.move(to: CGPoint(x: left - f, y: rect.minY))
-            path.addLine(to: CGPoint(x: right + f, y: rect.minY))
-        } else {
-            path.move(to: CGPoint(x: right + f, y: rect.minY))
-        }
+        path.move(to: CGPoint(x: left - f, y: rect.minY))
+        path.addLine(to: CGPoint(x: right + f, y: rect.minY))
         if f > 0 { path.addQuadCurve(to: CGPoint(x: right, y: rect.minY + f), control: CGPoint(x: right, y: rect.minY)) }
         path.addLine(to: CGPoint(x: right, y: rect.maxY - r))
         path.addQuadCurve(to: CGPoint(x: right - r, y: rect.maxY), control: CGPoint(x: right, y: rect.maxY))
@@ -1216,7 +1320,7 @@ struct IslandShape: Shape {
         path.addQuadCurve(to: CGPoint(x: left, y: rect.maxY - r), control: CGPoint(x: left, y: rect.maxY))
         path.addLine(to: CGPoint(x: left, y: rect.minY + f))
         if f > 0 { path.addQuadCurve(to: CGPoint(x: left - f, y: rect.minY), control: CGPoint(x: left, y: rect.minY)) }
-        if drawsTopEdge { path.closeSubpath() }
+        path.closeSubpath()
         return path
     }
 }

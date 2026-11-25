@@ -41,6 +41,7 @@ final class IslandIngress {
     /// `ask`s and permission requests waiting for a button, by "source id/process id".
     private var waiters: [String: CheckedContinuation<String?, Never>] = [:]
     private let claude = ClaudeCodeHooks()
+    private var browserLeases: [String: Task<Void, Never>] = [:]
 
     private init() {}
 
@@ -88,6 +89,8 @@ final class IslandIngress {
             return op == "hook" ? "" : Self.reply(error: "not allowed in the island yet")
         }
         switch op {
+        case "browserUpdate", "browserEnd":
+            return browserActivity(op: op, source: source, message: message)
         case "update":
             do {
                 IslandService.shared.update(appID: source.id, key: IslandContent.key(from: message), content: try IslandContent(params: message))
@@ -109,6 +112,59 @@ final class IslandIngress {
         default:
             return Self.reply(error: "unknown op \(op)")
         }
+    }
+
+    private func browserActivity(op: String, source: IslandSource, message: [String: Any]) -> String {
+        let isMeet = source.key == "google-meet"
+        let key = IslandContent.key(from: message)
+        let pattern = isMeet ? "^meet-[0-9]+-[0-9]+$" : "^run-[0-9]+$"
+        guard (isMeet || source.key == "github-actions"),
+              key.range(of: pattern, options: .regularExpression) != nil else {
+            return Self.reply(error: "Invalid browser activity")
+        }
+        let leaseKey = "\(source.id.uuidString)/\(key)"
+        let island = IslandService.shared
+        if op == "browserEnd" {
+            browserLeases.removeValue(forKey: leaseKey)?.cancel()
+            island.end(appID: source.id, key: key)
+            return Self.reply()
+        }
+        guard let url = Self.browserURL(message["url"] as? String, source: source.key, activityKey: key),
+              var content = try? IslandContent(params: message) else {
+            return Self.reply(error: "Invalid browser activity")
+        }
+        content.browserURL = url
+        content.alarm = false
+        content.actions = [.init(id: "open-browser-activity", title: isMeet ? "Open Meet" : "Open Run",
+                                 icon: "arrow.up.right.square")]
+        browserLeases.removeValue(forKey: leaseKey)?.cancel()
+        island.update(appID: source.id, key: key, content: content)
+        // Expire a live row if Chrome closes or loses the tab without sending a final update.
+        if content.level == .live {
+            let timeout: UInt64 = isMeet ? 75_000_000_000 : 900_000_000_000
+            browserLeases[leaseKey] = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: timeout)
+                guard !Task.isCancelled else { return }
+                self?.browserLeases[leaseKey] = nil
+                island.end(appID: source.id, key: key, announceStop: false)
+            }
+        }
+        return Self.reply()
+    }
+
+    nonisolated static func browserURL(_ value: String?, source: String, activityKey: String) -> URL? {
+        guard let value, let components = URLComponents(string: value), components.scheme == "https",
+              components.user == nil, components.password == nil, components.port == nil,
+              components.query == nil, components.fragment == nil else { return nil }
+        let pattern: String
+        switch (source, components.host) {
+        case ("google-meet", "meet.google.com"): pattern = "^/[a-z]{3}-[a-z]{4}-[a-z]{3}$"
+        case ("github-actions", "github.com"): pattern = "^/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+$"
+        default: return nil
+        }
+        guard components.percentEncodedPath.range(of: pattern, options: .regularExpression) != nil else { return nil }
+        if source == "github-actions", !components.path.hasSuffix("/" + activityKey.dropFirst(4)) { return nil }
+        return components.url
     }
 
     /// Shows a process that waits for a button and returns the button's id; nil after `timeout` or a dismiss.
@@ -196,12 +252,20 @@ final class IslandIngress {
         if let index = list.firstIndex(where: { $0.key == source.key }) { list[index] = entry } else { list.append(entry) }
         updated.islandSources = list
         store.settings = updated
-        if !allowed { IslandService.shared.end(appID: source.id) }
+        if !allowed {
+            let prefix = source.id.uuidString + "/"
+            for key in Array(browserLeases.keys) where key.hasPrefix(prefix) {
+                browserLeases.removeValue(forKey: key)?.cancel()
+            }
+            IslandService.shared.end(appID: source.id)
+        }
     }
 
     static let presets: [String: (name: String, icon: String)] = [
         "claude-code": ("Claude Code", "sparkle"),
         "codex": ("Codex", "chevron.left.forwardslash.chevron.right"),
+        "google-meet": ("Google Meet", "video.fill"),
+        "github-actions": ("GitHub Actions", "arrow.triangle.branch"),
     ]
 
     static func validKey(_ key: String) -> String? {

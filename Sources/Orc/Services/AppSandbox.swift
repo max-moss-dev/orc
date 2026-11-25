@@ -45,8 +45,17 @@ enum AppSandbox {
     }
 
     /// Profile for a mini app backend: reads its folder, data folder and runtime tree; writes only the data folder.
-    static func backendProfile(home: String = NSHomeDirectory(), appFolder: String, dataFolder: String, executable: String) -> String {
-        profile(home: home, readOnly: [appFolder] + runtimeRoots(forExecutable: executable, home: home), readWrite: [dataFolder])
+    /// `extraReadable` adds folders a permission opens read only (`agentSessionFolders` for `agentSessionsRead`).
+    static func backendProfile(home: String = NSHomeDirectory(), appFolder: String, dataFolder: String, executable: String,
+                               extraReadable: [String] = []) -> String {
+        profile(home: home, readOnly: [appFolder] + runtimeRoots(forExecutable: executable, home: home) + extraReadable,
+                readWrite: [dataFolder])
+    }
+
+    /// Session logs of coding agents (Claude Code transcripts, Codex sessions), readable by a backend with
+    /// `agentSessionsRead`. Only these folders: never `~/.claude` itself (credentials, settings) or `~/.codex/auth.json`.
+    static func agentSessionFolders(home: String = NSHomeDirectory()) -> [String] {
+        [home + "/.claude/projects", home + "/.codex/sessions"]
     }
 
     /// Profile for a Codex chat reply: reads the working tree, the CLI install, `~/.codex` and the shared skills folder

@@ -67,6 +67,12 @@ enum RuntimeBridgeDispatcher {
             do { return try await ImageGenerationService.generate(params: params, app: miniApp, settings: store.settings) }
             catch { throw BridgeError(code: "generation_failed", message: error.localizedDescription) }
         }
+        if method == "getUsageLimits" {
+            guard miniApp.runtimeWebManifest?.permissions.contains(.agentSessionsRead) == true else {
+                throw BridgeError(code: "permission_denied", message: "Declare the agentSessionsRead permission in the manifest to read plan limits")
+            }
+            return await usageLimits(refresh: params["refresh"] as? Bool ?? false)
+        }
         if method == "connectorStatus" || method == "connectorRequest" {
             let connectors = ConnectorService.shared
             do {
@@ -146,6 +152,17 @@ enum RuntimeBridgeDispatcher {
         case "surfacePost":
             let from = SurfaceZone(rawValue: params["from"] as? String ?? "") ?? .main
             let to = (params["zone"] as? String).flatMap(SurfaceZone.init(rawValue:))
+            if miniApp.runtimeID == "token-usage", from == .island,
+               manifest.permissions.contains(.agentSessionsRead),
+               let data = params["data"] as? [String: Any], data["type"] as? String == "agent-token-usage",
+               let sessions = data["sessions"] as? [[String: Any]] {
+                let island = IslandService.shared
+                let store = AppStore.shared
+                if island.isOpen, !island.showingSettings, island.displayedPage(in: store).appID == miniApp.id {
+                    island.recordSessionTokenCounts(sessions)
+                }
+                return ["ok": true]
+            }
             SurfacePages.emit(appID: miniApp.id, zone: to, exceptZone: to == nil ? from : nil, type: "message",
                               data: ["zone": from.rawValue, "data": params["data"] ?? NSNull()])
             return ["ok": true]
@@ -190,5 +207,26 @@ enum RuntimeBridgeDispatcher {
             ($0.rawValue, target.availability(of: $0).rawValue)
         })
         return capabilities
+    }
+
+    /// Plan limits Orc already tracks for the chat engines (`UsageLimits`): Claude from `claude -p /usage` and its replies,
+    /// Codex from its session files, Antigravity from `agy -p /usage`. `refresh` asks Claude and Codex again (throttled).
+    static func usageLimits(refresh: Bool) async -> [String: Any] {
+        let limits = UsageLimits.shared
+        if refresh {
+            await limits.refreshCodex()
+            await limits.refreshClaude()
+        }
+        var engines: [String: Any] = [:]
+        for engine in WorkerKind.allCases {
+            guard let snapshot = limits.snapshot(for: engine) else { continue }
+            engines[engine.rawValue] = [
+                "updatedAt": snapshot.updatedAt.timeIntervalSince1970 * 1000,
+                "windows": snapshot.windows.map {
+                    ["label": $0.label, "percent": $0.percent, "resetsAt": $0.resetsAt.timeIntervalSince1970 * 1000] as [String: Any]
+                },
+            ] as [String: Any]
+        }
+        return ["engines": engines]
     }
 }

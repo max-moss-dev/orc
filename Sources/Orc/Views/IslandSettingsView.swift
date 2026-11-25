@@ -6,7 +6,6 @@ import SwiftUI
 struct IslandSettingsView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var service: IslandService
-    @ObservedObject private var tracker = DayTracker.shared
     @State private var claudeConnected = ClaudeCodeHooks.isConnected()
     @State private var codexConnected = ClaudeCodeHooks.isConnected(
         settingsURL: ClaudeCodeHooks.codexURL, command: ClaudeCodeHooks.codexCommand)
@@ -42,17 +41,6 @@ struct IslandSettingsView: View {
                                           : "Quiet: its processes join the list without being announced")
                         }
                     }
-                }
-            }
-            row("Day tracker") {
-                chips {
-                    IslandChip(title: tracker.isOn ? "On" : "Off", icon: tracker.isOn ? "clock.fill" : "clock", on: tracker.isOn, check: true) {
-                        withAnimation(OrcMotion.snappy) { tracker.setOn(!tracker.isOn) }
-                    }
-                    .help(tracker.isOn ? "Tracks your day: task timers in the island, Untitled when none runs. Click to stop"
-                                       : "Click to track your day. Starting a task timer also switches it on")
-                    IslandChip(title: "Time log", icon: "list.bullet.rectangle", on: false) { tracker.showLog() }
-                        .help("Every tracked stretch per day, with how much was Untitled and when")
                 }
             }
             row("System") {

@@ -42,6 +42,22 @@ struct ClaudeCodeHooksTests {
         #expect(!ClaudeCodeHooks.isConnected(settingsURL: url))
     }
 
+    @Test func completionLinksAndCommandsTargetTheSameSession() {
+        let codex = AgentSessionDestination(source: "codex", session: "01234567-89AB-CDEF-0123-456789ABCDEF", directory: "/tmp/work")
+        #expect(codex.desktopURL?.absoluteString == "codex://threads/01234567-89ab-cdef-0123-456789abcdef")
+        #expect(codex.projectURL?.path == "/tmp/work")
+        #expect(codex.resumeCommand?.arguments == ["resume", "01234567-89ab-cdef-0123-456789abcdef"])
+        let cli = AgentSessionDestination(source: "claude-code", session: codex.session, directory: "/tmp/work")
+        #expect(cli.resumeCommand?.arguments == ["--resume", "01234567-89ab-cdef-0123-456789abcdef"])
+
+        let claude = AgentSessionDestination(source: "claude-code", session: "local_abc123", directory: nil)
+        #expect(claude.desktopURL?.absoluteString == "claude://code/continue?session=local_abc123")
+        let malformed = AgentSessionDestination(source: "codex", session: "../new", directory: "relative")
+        #expect(malformed.desktopURL == nil)
+        #expect(malformed.projectURL == nil)
+        #expect(!malformed.mayOpenSession)
+    }
+
     @Test func codexHooksPreserveExistingLifecycleCommands() throws {
         let url = try tempSettings(#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#)
         let command = ClaudeCodeHooks.codexCommand

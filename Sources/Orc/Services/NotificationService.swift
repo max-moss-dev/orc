@@ -33,10 +33,10 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     /// Shows the notification in the island while it is on (and, if the user asked for both, as a macOS banner too);
     /// otherwise as a macOS banner.
-    func send(title: String, body: String, enabled: Bool, appID: UUID? = nil) {
+    func send(title: String, body: String, enabled: Bool, appID: UUID? = nil, status: IslandContent.Status = .information) {
         guard enabled else { return }
         Task { @MainActor in
-            let inIsland = IslandService.shared.notify(title: title, body: body, appID: appID)
+            let inIsland = IslandService.shared.notify(title: title, body: body, appID: appID, status: status)
             if inIsland && !(AppStore.shared.settings.islandNotificationsAlsoMacOS ?? false) { return }
             self.post(title: title, body: body, appID: appID)
         }

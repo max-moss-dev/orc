@@ -1,4 +1,82 @@
+import AppKit
 import Foundation
+
+struct AgentSessionDestination: Equatable, Sendable {
+    let source: String
+    let session: String
+    let directory: String?
+
+    var desktopURL: URL? {
+        if source == "codex", let id = UUID(uuidString: session) {
+            return URL(string: "codex://threads/\(id.uuidString.lowercased())")
+        }
+        guard source == "claude-code", session.hasPrefix("local_"),
+              session.dropFirst(6).allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
+              session.count > 6 else { return nil }
+        var components = URLComponents()
+        components.scheme = "claude"
+        components.host = "code"
+        components.path = "/continue"
+        components.queryItems = [URLQueryItem(name: "session", value: session)]
+        return components.url
+    }
+
+    var projectURL: URL? {
+        guard let directory, directory.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: directory, isDirectory: true)
+    }
+
+    var resumeCommand: (tool: String, arguments: [String])? {
+        guard let id = UUID(uuidString: session)?.uuidString.lowercased() else { return nil }
+        switch source {
+        case "codex": return ("codex", ["resume", id])
+        case "claude-code": return ("claude", ["--resume", id])
+        default: return nil
+        }
+    }
+
+    var mayOpenSession: Bool { desktopURL != nil || resumeCommand != nil }
+
+    @MainActor func open() {
+        Task {
+            let url: URL?
+            if source == "claude-code", desktopURL == nil, UUID(uuidString: session) != nil {
+                url = await Task.detached(priority: .userInitiated) { mappedClaudeDesktopURL() }.value
+            } else {
+                url = desktopURL
+            }
+            if let url, NSWorkspace.shared.open(url) { return }
+            if let command = resumeCommand, let executable = CLILocator.find(command.tool) {
+                let agent = source == "codex" ? "Codex" : "Claude Code"
+                let title = projectURL.map { "\(agent) · \($0.lastPathComponent)" } ?? agent
+                AgentSessionTerminal.open(key: "\(source)/\(session)", title: title, directory: projectURL?.path,
+                                          executable: executable, arguments: command.arguments)
+            } else {
+                let alert = NSAlert()
+                alert.messageText = "Couldn’t open the agent session"
+                alert.informativeText = "Orc couldn’t find an app or command that can resume this session."
+                alert.runModal()
+            }
+        }
+    }
+
+    private func mappedClaudeDesktopURL() -> URL? {
+        let root = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions", isDirectory: true)
+        guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey],
+                                                        options: [.skipsHiddenFiles]) else { return nil }
+        for case let file as URL in files where file.pathExtension == "json" && file.lastPathComponent.hasPrefix("local_") {
+            guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 1_000_000,
+                  let data = try? Data(contentsOf: file),
+                  let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let cliID = record["cliSessionId"] as? String,
+                  cliID.caseInsensitiveCompare(session) == .orderedSame else { continue }
+            return AgentSessionDestination(source: source, session: file.deletingPathExtension().lastPathComponent,
+                                           directory: directory).desktopURL
+        }
+        return nil
+    }
+}
 
 /// Claude Code and Codex hook events as island activities, one set per session:
 ///
@@ -17,7 +95,60 @@ final class ClaudeCodeHooks {
     nonisolated static let answerSeconds: Double = 45
     static let tint = "#D97757"
 
-    private var started: [String: Date] = [:]
+    private struct Run {
+        let startedAt: Date
+        var prompt: String? = nil
+        var directory: String? = nil
+        var lastEvent = Date()
+        var transcript: String? = nil
+        var source: IslandSource? = nil
+        var session = ""
+    }
+
+    private var runs: [String: Run] = [:]
+    /// Sessions that are open but between prompts, by `source/session`.
+    private var idles: [String: Run] = [:]
+    nonisolated static let idleStaleSeconds: TimeInterval = 3600
+    private var sweeper: Timer?
+    /// A run with no hook event and no transcript write for this long is taken to be dead (a killed or scheduled session never sends Stop).
+    nonisolated static let staleSeconds: TimeInterval = 600
+
+    private func startSweeping() {
+        guard sweeper == nil else { return }
+        sweeper = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sweepStale() }
+        }
+    }
+
+    func sweepStale(now: Date = Date()) {
+        for (key, run) in runs {
+            var last = run.lastEvent
+            if let path = run.transcript, let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date { last = max(last, date) }
+            guard now.timeIntervalSince(last) > Self.staleSeconds, let source = run.source else { continue }
+            let island = IslandService.shared
+            for prefix in ["work-", "ask-", "wait-"] { island.end(appID: source.id, key: prefix + run.session, announceStop: false) }
+            runs[key] = nil
+        }
+        for (key, run) in idles {
+            var last = run.lastEvent
+            if let path = run.transcript, let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date { last = max(last, date) }
+            guard now.timeIntervalSince(last) > Self.idleStaleSeconds, let source = run.source else { continue }
+            IslandService.shared.end(appID: source.id, key: "idle-" + run.session, announceStop: false)
+            idles[key] = nil
+        }
+    }
+
+    /// An open session between prompts: a quiet row, so every live session shows in the island.
+    private func showIdle(source: IslandSource, project: String, timerKey: String, session: String, tint: String,
+                          directory: String?, transcript: String?) {
+        var run = Run(startedAt: Date(), directory: directory, transcript: transcript, source: source, session: session)
+        run.lastEvent = Date()
+        idles[timerKey] = run
+        let location = directory.map { (URL(fileURLWithPath: $0).path as NSString).abbreviatingWithTildeInPath }
+        var content = IslandContent(icon: source.icon, title: "\(source.name) · \(project)", subtitle: ["Idle", location].compactMap { $0 }.joined(separator: " · "), tint: tint)
+        content.level = .ambient
+        IslandService.shared.update(appID: source.id, key: "idle-\(session)", content: content)
+    }
 
     /// The text the hook prints: a decision for `PermissionRequest`, else nothing.
     func handle(_ payload: [String: Any], source: IslandSource) async -> String {
@@ -26,20 +157,39 @@ final class ClaudeCodeHooks {
         let codex = source.key == "codex"
         let tint = codex ? "#83DCF6" : Self.tint
         let timerKey = "\(source.key)/\(session)"
-        let project = (payload["cwd"] as? String).map { URL(fileURLWithPath: $0).lastPathComponent } ?? source.name
+        let directory = (payload["cwd"] as? String) ?? runs[timerKey]?.directory
+        let destination = AgentSessionDestination(source: source.key, session: session, directory: directory)
+        let project = destination.projectURL?.lastPathComponent ?? source.name
+        startSweeping()
+        if runs[timerKey] != nil {
+            runs[timerKey]?.lastEvent = Date()
+            runs[timerKey]?.source = source
+            runs[timerKey]?.session = session
+            if let path = payload["transcript_path"] as? String { runs[timerKey]?.transcript = path }
+        }
+        if idles[timerKey] != nil { idles[timerKey]?.lastEvent = Date() }
         let work = "work-\(session)", done = "done-\(session)", wait = "wait-\(session)", ask = "ask-\(session)"
         switch event {
+        case "SessionStart" where !codex:
+            if runs[timerKey] == nil {
+                showIdle(source: source, project: project, timerKey: timerKey, session: session, tint: tint,
+                         directory: directory, transcript: payload["transcript_path"] as? String)
+            }
         case "UserPromptSubmit":
-            started[timerKey] = Date()
-            island.end(appID: source.id, key: done)
+            idles[timerKey] = nil
+            island.end(appID: source.id, key: "idle-\(session)", announceStop: false)
+            // The new turn replaces the last completion of this session: one row per session.
+            island.end(appID: source.id, key: done, announceStop: false)
+            runs[timerKey] = Run(startedAt: Date(), prompt: Self.oneLine(payload["prompt"] as? String), directory: directory,
+                                 transcript: payload["transcript_path"] as? String, source: source, session: session)
             island.end(appID: source.id, key: wait)
             let detail = codex ? "Working" : Self.oneLine(payload["prompt"] as? String) ?? "Working"
-            island.update(appID: source.id, key: work, content: working(source: source, project: project, detail: detail, timerKey: timerKey, tint: tint))
+            island.update(appID: source.id, key: work, content: working(source: source, project: project, detail: detail, timerKey: timerKey, tint: tint, destination: destination))
         case "PreToolUse":
             island.end(appID: source.id, key: wait)
             let tool = payload["tool_name"] as? String ?? "a tool"
             let detail = Self.describe(tool: tool, input: payload["tool_input"] as? [String: Any])
-            island.update(appID: source.id, key: work, content: working(source: source, project: project, detail: detail, timerKey: timerKey, tint: tint))
+            island.update(appID: source.id, key: work, content: working(source: source, project: project, detail: detail, timerKey: timerKey, tint: tint, destination: destination))
         case "PostToolUse" where codex:
             island.end(appID: source.id, key: wait)
         case "PermissionRequest" where codex:
@@ -70,17 +220,34 @@ final class ClaudeCodeHooks {
         case "Stop", "Interrupt", "SessionEnd":
             // A stop hook that makes the agent carry on fires Stop again.
             guard event != "Stop" || payload["stop_hook_active"] as? Bool != true else { return "" }
-            island.end(appID: source.id, key: work)
+            island.end(appID: source.id, key: work, announceStop: false)
             island.end(appID: source.id, key: ask)
-            island.end(appID: source.id, key: wait)
-            let start = started.removeValue(forKey: timerKey)
-            guard event != "SessionEnd" || start != nil else { return "" }
-            let took = start.map { IslandContent.clock(Date().timeIntervalSince($0), roundingUp: false) }
+            island.end(appID: source.id, key: wait, announceStop: false)
+            let run = runs.removeValue(forKey: timerKey)
+            idles[timerKey] = nil
+            island.end(appID: source.id, key: "idle-\(session)", announceStop: false)
+            if event == "Stop", !codex {
+                showIdle(source: source, project: project, timerKey: timerKey, session: session, tint: tint,
+                         directory: directory, transcript: payload["transcript_path"] as? String)
+            }
+            let wasReported = island.sessionActivities.contains { $0.appID == source.id && $0.key == done }
+            guard run != nil || (event != "SessionEnd" && !wasReported) else { return "" }
+            let took = run.map { IslandContent.clock(Date().timeIntervalSince($0.startedAt), roundingUp: false) }
             let status = event == "Interrupt" ? "Interrupted" : event == "SessionEnd" ? "Session ended" : "Done"
-            let detail = codex ? nil : Self.oneLine(payload["last_assistant_message"] as? String)
-            var finished = IslandContent(icon: event == "Interrupt" ? "stop.circle.fill" : "checkmark.circle.fill",
-                                         title: "\(source.name) · \(project): \(status)", subtitle: detail, trailing: took, tint: tint)
+            let location = destination.projectURL.map { ($0.path as NSString).abbreviatingWithTildeInPath }
+            let detail = Self.oneLine(payload["last_assistant_message"] as? String) ?? run?.prompt
+            let subtitle = [detail, location].compactMap { $0 }.joined(separator: " · ")
+            var finished = IslandContent(title: "\(source.name) · \(project): \(status)", subtitle: subtitle, trailing: took)
             finished.level = .attention
+            finished.status = event == "Interrupt" ? .warning : .success
+            if destination.mayOpenSession {
+                finished.sessionDestination = destination
+                finished.actions = [.init(id: "open-agent-session",
+                                          title: "Open Session",
+                                          icon: "arrow.up.right.square")]
+            }
+            // Replace the last completion for this session so a new turn always gets a new cue.
+            if wasReported { island.end(appID: source.id, key: done) }
             island.update(appID: source.id, key: done, content: finished)
         default:
             break
@@ -88,10 +255,11 @@ final class ClaudeCodeHooks {
         return ""
     }
 
-    private func working(source: IslandSource, project: String, detail: String, timerKey: String, tint: String) -> IslandContent {
+    private func working(source: IslandSource, project: String, detail: String, timerKey: String, tint: String,
+                         destination: AgentSessionDestination) -> IslandContent {
         var content = IslandContent(icon: source.icon, title: "\(source.name) · \(project)", subtitle: detail, tint: tint)
-        if started[timerKey] == nil { started[timerKey] = Date() }
-        content.startedAt = started[timerKey]
+        if runs[timerKey] == nil { runs[timerKey] = Run(startedAt: Date(), directory: destination.directory, source: source, session: destination.session) }
+        content.startedAt = runs[timerKey]?.startedAt
         return content
     }
 
@@ -127,7 +295,7 @@ final class ClaudeCodeHooks {
 
     /// Events Orc listens to, with the `timeout` (seconds) each hook gets. Events that take a matcher get "*".
     nonisolated static let events: [(name: String, matcher: Bool, timeout: Int)] = [
-        ("UserPromptSubmit", false, 10), ("PreToolUse", true, 10), ("PermissionRequest", true, Int(answerSeconds) + 15),
+        ("SessionStart", true, 10), ("UserPromptSubmit", false, 10), ("PreToolUse", true, 10), ("PermissionRequest", true, Int(answerSeconds) + 15),
         ("Notification", true, 10), ("Stop", false, 10), ("SessionEnd", true, 10),
     ]
 

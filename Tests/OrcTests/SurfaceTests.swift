@@ -72,6 +72,19 @@ import Testing
         #expect(!service.releaseFlight(appID, token: current))
     }
 
+    @Test func activityStatusSharesAnIconAndTint() throws {
+        let warning = try IslandContent(params: [
+            "level": "attention", "title": "High CPU", "icon": "exclamationmark.triangle.fill", "tint": "#F28780",
+        ])
+        #expect(warning.displayStatus == .warning)
+        #expect(warning.displayTint == IslandContent.Status.warning.tint)
+        #expect(warning.displayIcon == "exclamationmark.triangle.fill")
+
+        let completed = try IslandContent(params: ["title": "Finished", "status": "success"])
+        #expect(completed.displayTint == IslandContent.Status.success.tint)
+        #expect(completed.displayIcon == "checkmark.circle.fill")
+    }
+
     @Test func islandContentIsValidatedAndCut() throws {
         let content = try IslandContent(params: [
             "title": "  Focus  ", "trailing": "12:34:56:78:90", "progress": 1.7, "tint": "#ff8800",

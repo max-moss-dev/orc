@@ -79,6 +79,31 @@ struct AppSandboxIntegrationTests {
         #expect(!fm.fileExists(atPath: app.appendingPathComponent("w.txt").path))
         #expect(try run(profile, "/bin/sh", ["-c", "t=$(mktemp) && rm \"$t\""], cwd: cwd) == 0)
     }
+
+    @Test func extraReadableFoldersAreReadOnly() throws {
+        guard AppSandbox.isAvailable else { return }
+        let home = NSHomeDirectory()
+        let root = URL(fileURLWithPath: home).appendingPathComponent(".orc-sandbox-test-\(UUID().uuidString)")
+        let app = root.appendingPathComponent("app"), data = root.appendingPathComponent("data")
+        let logs = root.appendingPathComponent("logs"), secret = root.appendingPathComponent("secret")
+        let fm = FileManager.default
+        for dir in [app, data, logs, secret] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        defer { try? fm.removeItem(at: root) }
+        try "l".write(to: logs.appendingPathComponent("s.jsonl"), atomically: true, encoding: .utf8)
+        try "s".write(to: secret.appendingPathComponent("auth.json"), atomically: true, encoding: .utf8)
+
+        let profile = AppSandbox.backendProfile(home: home, appFolder: app.path, dataFolder: data.path, executable: "/bin/cat",
+                                                extraReadable: [logs.path])
+        #expect(try run(profile, "/bin/cat", [logs.appendingPathComponent("s.jsonl").path], cwd: app.path) == 0)
+        #expect(try run(profile, "/bin/cat", [secret.appendingPathComponent("auth.json").path], cwd: app.path) != 0)
+        #expect(try run(profile, "/bin/sh", ["-c", "echo x > '\(logs.path)/w.txt'"], cwd: app.path) != 0)
+    }
+
+    @Test func agentSessionFoldersStayOutOfCredentials() {
+        let folders = AppSandbox.agentSessionFolders(home: "/Users/x")
+        #expect(folders == ["/Users/x/.claude/projects", "/Users/x/.codex/sessions"])
+        #expect(!folders.contains("/Users/x/.claude") && !folders.contains("/Users/x/.codex"))
+    }
 }
 
 struct AppSandboxRuntimeRootTests {

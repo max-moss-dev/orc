@@ -9,16 +9,17 @@ struct OrcNotice: Identifiable, Equatable {
     /// The app it is about; clicking the notice opens it.
     var appID: UUID?
     var appName: String?
+    var status: IslandContent.Status = .information
 }
 
 /// The notification centre for Orc: used by apps (`window.orc.notify`) and by Orc itself (an app was created or updated).
 @MainActor
 final class AppNotices: ObservableObject {
     static let shared = AppNotices(sendSystem: { notice in
-        NotificationService.shared.send(title: notice.title, body: notice.body, enabled: AppStore.shared.settings.notificationsEnabled, appID: notice.appID)
+        NotificationService.shared.send(title: notice.title, body: notice.body, enabled: AppStore.shared.settings.notificationsEnabled, appID: notice.appID, status: notice.status)
     }, sendIslandFallback: { notice in
         guard AppStore.shared.settings.notificationsEnabled else { return false }
-        return IslandService.shared.notify(title: notice.title, body: notice.body, appID: notice.appID)
+        return IslandService.shared.notify(title: notice.title, body: notice.body, appID: notice.appID, status: notice.status)
     })
 
     static let maxTitleLength = 120
@@ -49,7 +50,7 @@ final class AppNotices: ObservableObject {
 
     /// Shows a notice. `fromApp` notices are rate limited per app; returns false when one was dropped for that.
     @discardableResult
-    func post(title: String, body: String = "", appID: UUID? = nil, appName: String? = nil, fromApp: Bool = false, now: Date = Date()) -> Bool {
+    func post(title: String, body: String = "", appID: UUID? = nil, appName: String? = nil, status: IslandContent.Status = .information, fromApp: Bool = false, now: Date = Date()) -> Bool {
         let title = Self.clip(title, Self.maxTitleLength)
         let body = Self.clip(body, Self.maxBodyLength)
         guard !title.isEmpty || !body.isEmpty else { return false }
@@ -59,7 +60,7 @@ final class AppNotices: ObservableObject {
             guard recent.count < Self.ratePerWindow else { sent[key] = recent; return false }
             sent[key] = recent + [now]
         }
-        let notice = OrcNotice(title: title.isEmpty ? (appName ?? "Orc") : title, body: body, appID: appID, appName: appName)
+        let notice = OrcNotice(title: title.isEmpty ? (appName ?? "Orc") : title, body: body, appID: appID, appName: appName, status: status)
         log("Notification\(appName.map { " from \($0)" } ?? ""): \(notice.title)\(body.isEmpty ? "" : " – \(body)")")
         // macOS shows it as a banner even while Orc is in front; the toast is only the fallback.
         if systemAvailable() {

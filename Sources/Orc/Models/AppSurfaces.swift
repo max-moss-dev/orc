@@ -147,6 +147,43 @@ struct IslandContent: Equatable, Sendable {
         case attention
     }
 
+    enum Status: String, Sendable {
+        case information, success, warning, error
+
+        var tint: String? {
+            switch self {
+            case .information: nil
+            case .success: "#65E89A"
+            case .warning: "#FFAA54"
+            case .error: "#FF7379"
+            }
+        }
+
+        var icon: String? {
+            switch self {
+            case .information: nil
+            case .success: "checkmark.circle.fill"
+            case .warning: "exclamationmark.triangle.fill"
+            case .error: "xmark.circle.fill"
+            }
+        }
+    }
+
+    var status: Status?
+    var sessionDestination: AgentSessionDestination?
+    var browserURL: URL?
+
+    var displayStatus: Status {
+        if let status { return status }
+        if progress == 1 || icon?.hasPrefix("checkmark") == true { return .success }
+        if icon?.hasPrefix("xmark.circle") == true { return .error }
+        if level == .attention || icon?.hasPrefix("exclamationmark.triangle") == true { return .warning }
+        return .information
+    }
+
+    var displayTint: String? { displayStatus.tint ?? tint }
+    var displayIcon: String? { displayStatus.icon ?? icon }
+
     var style: Style = .status
     var level: Level = .live
     /// SF Symbol shown in the left ear; nil shows the app's own icon.
@@ -160,6 +197,8 @@ struct IslandContent: Equatable, Sendable {
     /// `startedAt` (both in ms since 1970). Takes the place of `trailing` while set.
     var endsAt: Date?
     var startedAt: Date?
+    /// Identifies timers that supply their own formatted value instead of a timestamp.
+    var timer = false
     /// Length in seconds (a song, a video): with `progress`, the card shows the time played and the time left.
     var duration: Double?
     var title: String
@@ -196,6 +235,7 @@ struct IslandContent: Equatable, Sendable {
         style = text("style", 20).flatMap(Style.init(rawValue:)) ?? .status
         level = text("level", 20).flatMap(Level.init(rawValue:)) ?? .live
         icon = text("icon", 60)
+        status = text("status", 20).flatMap(Status.init(rawValue:))
         // Cutting an image would break it, so one that is too long is dropped whole.
         image = (params["image"] as? String).flatMap { $0.count <= Self.maxImageLength ? Self.safeImage($0) : nil }
         playing = params["playing"] as? Bool
@@ -206,6 +246,7 @@ struct IslandContent: Equatable, Sendable {
         duration = (params["duration"] as? NSNumber).map(\.doubleValue).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         endsAt = date("endsAt")
         startedAt = endsAt == nil ? date("startedAt") : nil
+        timer = params["timer"] as? Bool == true
         title = text("title", 80) ?? ""
         subtitle = text("subtitle", 160)
         trailing = text("trailing", 12)

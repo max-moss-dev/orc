@@ -5,7 +5,7 @@
   "icon": "rocket",
   "order": 10,
   "createdAt": "2026-09-25T11:52:47.684Z",
-  "updatedAt": "2026-11-11T13:32:28.000Z",
+  "updatedAt": "2026-11-23T10:06:14.000Z",
   "data": {
     "summary": "",
     "context": "Оркестратор (LLM-класифікатор намірів answer/task/orcDevelopment/nativeMiniApp/musicAdd/musicPlay) видалено. Sources/Orc/Services/Orchestrator.swift видалений. submitUserInput тепер завжди йде напряму в ChatReplySession (claude/codex/gemini CLI) як звичайний чат, без прихованого створення тасків. Explicit шляхи створення тасків (@ mention -> createDirectTask, mini app submitTask action) лишились без змін. Deterministic /music команди (handleMiniAppCommand) підключені напряму в submitUserInput замість LLM-роутингу. Прибрані orchestratorWorker/Model/Provider з AppSettings і SettingsView, команда /manager видалена. swift build проходить чисто. Кастомні апки тепер можуть мати власний backend-процес (manifest.backend, MiniAppBackendService), який чат-білдер генерує через files{} + backend в orc-miniapp артефакті; запуск лише після апруву користувача. Клік по іконці в доці після закриття вікна хрестиком знову показує головне вікно (applicationShouldHandleReopen). Білд тільки через script/build_and_run.sh (SDK 26.5). Delivery (план, ще не реалізовано): мініапки (web-бандли) доставляються на пристрої в 7 фаз tdeliv0–tdeliv6: протокол і targets, LAN-сервер + QR + панель Devices, PWA, Orc Player iOS, Android/Android TV, Apple TV, експорт через Capacitor. Ризики і питання — в секціях risks / open-questions. Пріоритет: спершу телефон (iPhone, потім Android); телевізори, PWA і експорт пізніше. Вся робота над Delivery в окремій вітці feature/device-delivery. Delivery 1 зроблено: targets у маніфесті, спек docs/delivery.md. Delivery 2 зроблено: LAN-сервер, парування, панель Devices, browser target. Для телефону треба дозволити Orc у фаєрволі macOS. Відео на телефон: Варта вже має backend з ffmpeg (MJPEG + PCM). План tdelivrtc: 1) виправити проксі (стрімінг, Origin, Referer), 2) WebRTC у backend через ffmpeg RTP + werift, 3) екран, 4) тест. Зони апок: маніфест `surfaces` (zone main/island, entry, devices) поряд з `targets` (девайси, + windows). Перша зона — Mac island над нотчем (IslandService/IslandController/IslandView), JS orc.island.update/end/resize/on, orc.surfaces. Спек docs/surfaces.md. Плани на телефон і годинник (2026-11-05): tdeliv3 розширено до iPhone + Watch, кроки 1–5 там: Player, island на iPhone (Live Activity), Watch як девайс (нативний, без HTML), агент знає \"всі зони і девайси\", тест Pomodoro. Нативні зони малюють дані `IslandContent`; таймери синхронізуються через `endsAt`.\n\nРішення 2026-11-07 (секція decisions): Player один, у твоєму Developer-акаунті, TestFlight за посиланням; апки будуються тільки на Mac і доставляються на iPhone/Watch через iCloud; користувачі не платять і не ставлять Xcode.\n\nСтатус: платний Developer-акаунт відкладено; до нього йдемо PWA + LAN.\n\nОстрів 2 (2026-11-08, задача `tisland2`): окремої апки немає; зовнішні інтеграції в нотчі без мініапки, але кожна видна в Orc як апка; експеримент із шарами Зараз/Чекає/Апки і стилями згорнутого острова (media без кільця) — в окремій вітці. Найкраще з Alcove брати, не воювати. Connectors (2026-11-09, tplaces step 3): Orc holds outside-account tokens (Settings → Connectors), apps call orc.connections with a per-app approval and a write allowlist; first connector Productive, used by Notes (task import, timer sync, island). Spec docs/connectors.md. Productive round 2 (2026-11-09, Notes app only): stop is verified with one retry and a timer started during a quick stop is stopped (no orphans); the island page shows a Productive timer started elsewhere with a Stop button (was 'No running task'); mirror polls every 10 s; island subtitle adds 'Productive today'; imported to-dos get a meta line (number, status, due, worked/estimate, list). Needs live check.",
@@ -211,6 +211,13 @@
         ]
       },
       {
+        "id": "tislandredesign",
+        "title": "Redesign the Mac notch and mini-app flight",
+        "done": true,
+        "review": true,
+        "note": "Research: reviewed the installed Glance 0.4.4 previews and controls, plus Alcove, NotchNook, Gojo and Boring Notch. Naming shortlist: Flitro, Docklo and Skimmo. FlitroNotes, FlitroMusic and FlitroFocus illustrate the family. Implemented: 432 pt panel; Activity and Apps navigation; Needs attention and Live now groups; running and pinned indicators; scrollable app grid; empty states; app Back and Open in Orc buttons; persistent Pin and Settings; swipe and Esc handling; a handle for displays without a physical notch; redesigned native cards and banners. The mini-app flight uses distance-based timing, a shared landing view for the announcement and compact activity, safe handling of overlapping requests, and a Reduce Motion path. Verification: 15 surface tests passed. Built and verified the signed dist/Orc.app bundle. Live pointer and animation QA was blocked by the session's display and launch access. The full suite ran 226 tests with four failures in home-directory permissions and file MIME detection. Follow-up after visual feedback: moved controls to the camera row, narrowed the expanded panel to 384 pt on a typical display, put focus on the first activity, and removed redundant cards, labels, and banner chrome. Flitro was rejected. Bordo and Veslo are working name candidates."
+      },
+      {
         "id": "tislandnext",
         "title": "Island next: відкривати апку, дії з тудушками, робота без вкладки",
         "done": false,
@@ -411,6 +418,38 @@
         "done": true,
         "chatId": "724387d6-0fe4-4ed2-ace8-14c3740a61d6",
         "note": "Ask: усі системні сповіщення показувати в нотчі.\nЗроблено: Sources/Orc/Services/SystemNotifications.swift читає банери з процесу com.apple.notificationcenterui через Accessibility (AXObserver + опитування 1.5 с), бере назву апки/заголовок/текст, показує як notice в острові (іконка апки як image, Open натискає банер або активує апку). Режим «Other apps» в налаштуваннях острова: Off / Island (банер macOS закривається, зникає і з Notification Center) / Island + macOS; AppSettings.islandSystemNotices, nil = island. IslandService.notifyExternal. Власні сповіщення Orc уже йшли в острів раніше.\nПеревірено 2026-11-11: банер Claude з'явився в острові (назва апки + текст, іконка). Accessibility треба видаляти (−) і додавати знову після кожної збірки (ad-hoc підпис). ORC_DEBUG_NOTICES=1 пише дерево Notification Center в ~/Library/Logs/Orc/orc.log."
+      },
+      {
+        "id": "ttokens",
+        "title": "Апка «Токени»: токени по сесіях, ціни, ліміти, проєкти, звідки запуск; підсумок у нотчі",
+        "done": true,
+        "note": "Ask: апка для Orc, що рахує токени по сесіях, приблизні ціни, відсотки лімітів, папки/проєкти, звідки запустилась сесія, підсумок за день, моделі; і перегляд у нотчі.\nЗроблено (гілка feature/token-usage, нічого не закомічено):\n- Orc: новий дозвіл agentSessionsRead (AppModels). Бекенд апки з ним читає лише ~/.claude/projects і ~/.codex/sessions, read only (AppSandbox.agentSessionFolders, backendProfile extraReadable, deno --allow-read), текст підтвердження бекенду це називає (MiniAppBackendService.extraReadNote).\n- Orc: bridge getUsageLimits ({refresh}) віддає справжні ліміти з UsageLimits (Claude /usage, Codex з логів, Antigravity) — RuntimeBridgeDispatcher.usageLimits. Опис у AgentInstructions.\n- Апка ~/Library/Application Support/OrcPM/Apps/token-usage (свій git, без коміту): server.js інкрементально читає JSONL (offset на файл, кеш у Data/token-usage/cache-v1.json), дедуп повідомлень Claude за message.id+requestId, Codex за token_count. Ціни в server.js (API list; Claude 5 і нові GPT — оцінка), свої в Data/token-usage/prices.json.\n- Основна сторінка: день (← → T), витрати/токени/сесії, ліміти + поточне 5-год вікно і темп $/год, графік по годинах і 30 днях (клік = день), моделі, проєкти й папки, звідки запущено (Термінал, Claude Desktop, VS Code, Orc, Codex…), підсумки 7 днів/місяць, таблиця сесій (назва, моделі, субагенти, гілка, cwd, час, токени, ціна за день і всього).\n- island.html: сума за сьогодні, бари лімітів, 3 останні сесії; закритий нотч показує % 5-год ліміту Claude (або суму), поки сесія працювала за останні N хв або апку тримають в острові; попередження (attention) при ліміті ≥ 90%.\nПеревірено 2026-11-23: бекенд у пісочниці прочитав 1040 файлів (~8 с перший раз), сторінка в Orc показує дані й ліміти Claude 18%/3%. Тести Swift не запускались (swift test падає на 'no such module Testing' з цим SDK).\nФільтр (2026-11-23): перемикач Claude / Codex / Усі вгорі сторінки і в нотчі; це одне налаштування апки engine (choice, за замовчуванням Claude), видно й у Settings → Apps → Токени. Бекенд фільтрує все (/api/stats?engine=), ліміти показують лише вибраний двигун, 5-год вікно лише для Claude. Замінило toggle includeCodex.",
+        "sections": [
+          {
+            "id": "how-to-verify",
+            "title": "Як перевірити",
+            "type": "markdown",
+            "data": {
+              "source": "- `./script/build_and_run.sh` (новий дозвіл і bridge-метод у хості).\n- Перший запуск апки «Токени»: підтвердити бекенд (у тексті має бути «Claude Code and Codex session logs»).\n- Вкладка апки: цифри за сьогодні, ← → перемикають дні, клік по стовпчику 30 днів.\n- Нотч: навести — сторінка з сумою, лімітами і сесіями; поки працює сесія, закритий нотч показує % ліміту.\n- Settings → Apps → Токени: Codex вкл/викл, хвилини активності, поріг попередження.\n- Перемикач Claude / Codex / Усі: цифри, графіки, ліміти міняються; той самий вибір видно в нотчі й у Settings."
+            }
+          },
+          {
+            "id": "decisions",
+            "title": "Рішення",
+            "type": "markdown",
+            "data": {
+              "source": "- Логи читає бекенд апки, не хост: хост лише відкриває дві папки дозволом agentSessionsRead. ~/.claude (облікові дані, налаштування) і ~/.codex/auth.json лишаються закриті.\n- Відсотки лімітів — справжні з UsageLimits Orc, а не оцінка з токенів.\n- Ціна = API-еквівалент; для підписки це орієнтир, не рахунок."
+            }
+          },
+          {
+            "id": "open-questions",
+            "title": "Відкриті питання",
+            "type": "markdown",
+            "data": {
+              "source": "- Справжні ціни Claude 5 / Fable / gpt-6.x: зараз оцінка (Opus/Fable $5/$25, Sonnet $3/$15, Haiku $1/$5, GPT $1.25/$10).\n- Чи додати Antigravity-сесії (логи ~/.gemini)?\n- Чи давати agentSessionsRead апкам, які робить Chat (зараз ні: не в списку supported в AppStore)."
+            }
+          }
+        ]
       }
     ],
     "links": [
@@ -477,6 +516,11 @@
       {
         "label": "Chat: політ таску з Notes у нотч",
         "url": "vscode://anthropic.claude-code/open?session=05cebce9-f113-4544-b01f-8899ef1131dd",
+        "kind": "chat"
+      },
+      {
+        "label": "Chat: апка Токени (токени, ціни, ліміти) + нотч",
+        "url": "vscode://anthropic.claude-code/open?session=a68aaf05-7760-4280-bcbd-39e93a515e2d",
         "kind": "chat"
       }
     ],

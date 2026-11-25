@@ -199,12 +199,14 @@ final class MiniAppBackendService {
         remember(port: port, for: runtimeID)
         let process = Process()
         // Deno can scope the app: files only in its own folder and data directory, no subprocesses or FFI.
+        let extraReads = manifest.permissions.contains(.agentSessionsRead) ? AppSandbox.agentSessionFolders() : []
         let denoFlags = ["run", "--allow-net", "--allow-env",
-                         "--allow-read=\(folder.path),\(dataDirectory.path)",
+                         "--allow-read=" + ([folder.path, dataDirectory.path] + extraReads).joined(separator: ","),
                          "--allow-write=\(dataDirectory.path)"]
         let runtimeArguments = (backend.runtime == "deno" ? denoFlags : []) + [backend.entry] + backend.args
         // Reads limited to the app folder, data folder and the runtime's install tree; writes only to the data folder and temp.
-        let profile = AppSandbox.backendProfile(appFolder: folder.path, dataFolder: dataDirectory.path, executable: executable)
+        let profile = AppSandbox.backendProfile(appFolder: folder.path, dataFolder: dataDirectory.path, executable: executable,
+                                                extraReadable: extraReads)
         let wrapped = AppSandbox.wrap(executable: executable, arguments: runtimeArguments, profile: profile)
         process.executableURL = URL(fileURLWithPath: wrapped.executable)
         process.arguments = wrapped.arguments
@@ -322,7 +324,7 @@ final class MiniAppBackendService {
         var allowed: Bool?
         let answer = await IslandService.shared.ask(
             title: "Allow “\(app.name)” to run its backend?",
-            body: "Runs \(backend.entry) with \((executable as NSString).lastPathComponent) in a sandbox: it reads its own folder, writes its data folder and can use the network. Orc asks again when the app's files change.",
+            body: "Runs \(backend.entry) with \((executable as NSString).lastPathComponent) in a sandbox: it reads its own folder\(Self.extraReadNote(app)), writes its data folder and can use the network. Orc asks again when the app's files change.",
             icon: "lock.shield.fill", appID: app.id,
             actions: [.init(id: "allow", title: "Allow", icon: "checkmark"),
                       .init(id: "deny", title: "Don’t Allow", icon: "xmark"),
@@ -338,11 +340,17 @@ final class MiniAppBackendService {
         UserDefaults.standard.set(approvals, forKey: approvalsKey)
     }
 
+    /// Names the extra folders a permission lets the backend read, for the approval texts.
+    private static func extraReadNote(_ app: MiniAppDefinition) -> String {
+        guard app.runtimeWebManifest?.permissions.contains(.agentSessionsRead) == true else { return "" }
+        return ", Claude Code and Codex session logs (~/.claude/projects, ~/.codex/sessions, read only)"
+    }
+
     private func alertApproval(app: MiniAppDefinition, folder: URL, command: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Allow “\(app.name)” to run its backend?"
         alert.informativeText = """
-        This app includes a local program. It runs in a sandbox that limits file access to its own folder (read only) and its data folder (read and write); the rest of your home folder is off limits. It can use the network.
+        This app includes a local program. It runs in a sandbox that limits file access to its own folder (read only)\(Self.extraReadNote(app)) and its data folder (read and write); the rest of your home folder is off limits. It can use the network.
 
         Command: \(command)
         Folder: \(folder.path)

@@ -111,7 +111,30 @@ final class ChatStore: ObservableObject {
     @Published var selectedID: UUID?
     /// Conversations this store has opened. Only these are written back, so stores sharing a file never clobber each other.
     private var touched: Set<UUID> = []
-    @Published private(set) var runningIDs: Set<UUID> = [] { didSet { publishActivity() } }
+    @Published private(set) var runningIDs: Set<UUID> = [] {
+        didSet {
+            publishActivity()
+            for id in runningIDs.subtracting(oldValue) { islandStatus(id, detail: nil) }
+            for id in oldValue.subtracting(runningIDs) { islandStarts[id] = nil; IslandService.shared.end(appID: IslandService.noticesID, key: "chat-\(id.uuidString)", announceStop: false) }
+        }
+    }
+    private var islandStarts: [UUID: Date] = [:]
+    private static func isBookkeepingStep(_ step: ChatActivity) -> Bool {
+        step.kind == "log" && ["Session started", "Turn finished", "Model is working"].contains(step.title)
+    }
+
+    /// Shows a running Orc chat in the island: its title, the step it is on and how long it has run.
+    private func islandStatus(_ chatID: UUID, detail: String?) {
+        guard AppStore.shared.settings.islandEnabled ?? true else { return }
+        let started = islandStarts[chatID] ?? Date()
+        islandStarts[chatID] = started
+        let title = miniApp?.name ?? conversations.first { $0.id == chatID }?.title ?? "Chat"
+        var content = IslandContent(icon: miniApp?.icon.isEmpty == false ? miniApp?.icon : "bubble.left.and.text.bubble.right",
+                                    title: "Orc · \(title)", subtitle: detail ?? "Working")
+        content.startedAt = started
+        if miniApp == nil { content.image = AgentIcons.orc }
+        IslandService.shared.update(appID: IslandService.noticesID, key: "chat-\(chatID.uuidString)", content: content)
+    }
     /// Replies that ended while no chat view showed this store, by conversation: true when it failed.
     private var unseen: [UUID: Bool] = [:]
     private var viewers = 0
@@ -468,7 +491,8 @@ final class ChatStore: ObservableObject {
         AppTestCenter.shared.setFixing(change.appID, false)
         let app = AppStore.shared.miniApp(with: change.appID)
         AppNotices.shared.post(title: change.title + (failing == nil ? "" : ", tests failing"),
-                               body: failing ?? change.body, appID: change.appID, appName: app?.name)
+                               body: failing ?? change.body, appID: change.appID, appName: app?.name,
+                               status: failing == nil ? .success : .error)
     }
 
     /// After the chat changed an app: runs its tests, shows the outcome under the reply and, when something failed, sends
@@ -598,6 +622,9 @@ final class ChatStore: ObservableObject {
                 var steps = self.conversations[i].messages[j].activity ?? []
                 if let k = steps.firstIndex(where: { $0.id == step.id }) { steps[k] = step } else { steps.append(step) }
                 self.conversations[i].messages[j].activity = Array(steps.suffix(300))
+                if step.running, !ChatStore.isBookkeepingStep(step) {
+                    self.islandStatus(chatID, detail: [step.title, step.detail].compactMap { $0 }.joined(separator: ": ").prefix(140).description)
+                }
             case .updated(let text):
                 // A late chunk must not overwrite the finished reply.
                 guard self.conversations[i].messages[j].finishedAt == nil else { return }
@@ -781,9 +808,10 @@ final class ChatStore: ObservableObject {
         let title = failed ? "\(name) failed" : "\(name) replied"
         let body = failed ? (error ?? "The reply did not finish.") : "The answer is ready."
         if !watching {
-            AppNotices.shared.post(title: title, body: body, appID: miniApp?.id, appName: miniApp?.name)
+            AppNotices.shared.post(title: title, body: body, appID: miniApp?.id, appName: miniApp?.name,
+                                   status: failed ? .error : .success)
         } else if AppStore.shared.settings.notificationsEnabled {
-            _ = IslandService.shared.notify(title: title, body: body, appID: miniApp?.id)
+            _ = IslandService.shared.notify(title: title, body: body, appID: miniApp?.id, status: failed ? .error : .success)
         }
         guard viewers == 0 else { return }
         unseen[chatID] = failed || unseen[chatID] == true

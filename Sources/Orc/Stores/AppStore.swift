@@ -966,7 +966,8 @@ final class AppStore: ObservableObject {
             guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw RuntimeWebBridgeError.invalidParameters("Missing title or body")
             }
-            guard AppNotices.shared.post(title: title, body: body, appID: miniApp.id, appName: miniApp.name, fromApp: true) else {
+            let status = (params["status"] as? String).flatMap(IslandContent.Status.init(rawValue:)) ?? .information
+            guard AppNotices.shared.post(title: title, body: body, appID: miniApp.id, appName: miniApp.name, status: status, fromApp: true) else {
                 throw RuntimeWebBridgeError.invalidParameters("Too many notifications; wait a moment.")
             }
             return runtimeWebSuccessPayload(message: "Notification shown.")
@@ -2365,7 +2366,8 @@ final class AppStore: ObservableObject {
                 NotificationService.shared.send(
                     title: "\(task.worker.displayName) needs input",
                     body: task.title,
-                    enabled: settings.notificationsEnabled
+                    enabled: settings.notificationsEnabled,
+                    status: .warning
                 )
             }
             persist()
@@ -2384,7 +2386,8 @@ final class AppStore: ObservableObject {
                 NotificationService.shared.send(
                     title: "\(task.worker.displayName) ready for review",
                     body: task.title,
-                    enabled: settings.notificationsEnabled
+                    enabled: settings.notificationsEnabled,
+                    status: .success
                 )
             }
             persist()
@@ -2402,7 +2405,8 @@ final class AppStore: ObservableObject {
                 NotificationService.shared.send(
                     title: "\(task.worker.displayName) failed",
                     body: task.title,
-                    enabled: settings.notificationsEnabled
+                    enabled: settings.notificationsEnabled,
+                    status: .error
                 )
             }
             persist()

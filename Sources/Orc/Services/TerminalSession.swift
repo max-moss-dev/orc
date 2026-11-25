@@ -6,12 +6,14 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
     let key: String
     let folder: String
     let view: LocalProcessTerminalView
+    private let command: (executable: String, arguments: [String])?
     @Published private(set) var running = false
     @Published private(set) var exitStatus: Int32?
 
-    init(key: String, folder: String) {
+    init(key: String, folder: String, command: (executable: String, arguments: [String])? = nil) {
         self.key = key
         self.folder = folder
+        self.command = command
         view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 600, height: 240))
         super.init()
         view.processDelegate = self
@@ -32,7 +34,7 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
         environment["TERM_PROGRAM"] = "Orc"
         environment["ORC_APP_DIR"] = folder
         let directory = FileManager.default.fileExists(atPath: folder) ? folder : NSHomeDirectory()
-        view.startProcess(executable: shell, args: ["-l"], environment: environment.map { "\($0.key)=\($0.value)" }, execName: nil, currentDirectory: directory)
+        view.startProcess(executable: command?.executable ?? shell, args: command?.arguments ?? ["-l"], environment: environment.map { "\($0.key)=\($0.value)" }, execName: nil, currentDirectory: directory)
         exitStatus = nil
         running = true
         AppLog.info("Terminal started in \(directory)", source: "host", app: key == TerminalSessions.hostKey ? nil : key)
@@ -79,5 +81,42 @@ enum TerminalSessions {
 
     @MainActor static func close(key: String) {
         sessions.removeValue(forKey: key)?.stop()
+    }
+}
+
+
+/// A dedicated terminal for a resumed agent chat. Opening the same chat again focuses its existing window.
+@MainActor
+final class AgentSessionTerminal: NSObject, NSWindowDelegate {
+    private static var windows: [String: AgentSessionTerminal] = [:]
+    private let key: String
+    private let terminal: TerminalSession
+    private let window: NSWindow
+
+    static func open(key: String, title: String, directory: String?, executable: String, arguments: [String]) {
+        let controller = windows[key] ?? AgentSessionTerminal(key: key, title: title, directory: directory,
+                                                               executable: executable, arguments: arguments)
+        windows[key] = controller
+        NSApp.activate(ignoringOtherApps: true)
+        controller.window.makeKeyAndOrderFront(nil)
+        controller.window.makeFirstResponder(controller.terminal.view)
+    }
+
+    private init(key: String, title: String, directory: String?, executable: String, arguments: [String]) {
+        self.key = key
+        terminal = TerminalSession(key: key, folder: directory ?? NSHomeDirectory(), command: (executable, arguments))
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 560),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        super.init()
+        window.title = title
+        window.isReleasedWhenClosed = false
+        window.contentView = terminal.view
+        window.delegate = self
+        window.center()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        terminal.stop()
+        Self.windows.removeValue(forKey: key)
     }
 }

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Orc Browser Activity</title>
+<link rel="stylesheet" href="popup.css">
+<main>
+  <h1>Browser Activity</h1>
+  <p id="bridge" role="status"></p>
+  <p id="meet"></p>
+  <h2>GitHub Actions</h2>
+  <ul id="repos"></ul>
+  <p id="empty">Open a repository’s Actions page to track it.</p>
+  <form id="repository">
+    <label for="repo">Track a repository</label>
+    <input id="repo" placeholder="owner/repo" autocomplete="off">
+    <button type="submit">Track</button>
+    <p id="repo-error" role="status"></p>
+  </form>
+  <form id="token">
+    <label for="secret">Private repositories</label>
+    <input id="secret" type="password" placeholder="GitHub token with Actions read access" autocomplete="off">
+    <div><button type="submit">Save token</button><button type="button" id="clear" hidden>Remove token</button></div>
+  </form>
+</main>
+<script src="popup.js"></script>
+</html>

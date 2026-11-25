@@ -136,6 +136,8 @@ struct IslandGeometry: Equatable {
     static let overviewSpacing: CGFloat = 6
     static let leadRow: CGFloat = 58
     static let overviewPadding: CGFloat = 6
+    static let activeAppsStripHeight: CGFloat = 43
+    static let agentTabsHeight: CGFloat = 38
     static let emptyHeight: CGFloat = 42
     static func overviewHeight(_ rows: [IslandContent]) -> CGFloat {
         guard !rows.isEmpty else { return emptyHeight }
@@ -148,9 +150,14 @@ struct IslandGeometry: Equatable {
     }
     /// An alarm or question row: up to two lines of title, three of text and a row of labelled buttons.
     static let alarmRow: CGFloat = 116
-    static let openWidth: CGFloat = 384
-    var expandedWidth: CGFloat { max(Self.openWidth, notch.width + 168) }
-    static let webWidth: CGFloat = 380
+    static let openWidth: CGFloat = 540
+    var expandedWidth: CGFloat {
+        min(max(Self.openWidth, notch.width + 168), screenFrame.width - Self.flare * 2)
+    }
+
+    var availablePageHeight: CGFloat {
+        min(Self.maxPageHeight, max(60, screenFrame.height - notch.height - 40))
+    }
     /// How far outside the open (or previewing) island the pointer may go before it closes: each side, and below.
     static let keepOpenMargin: CGFloat = 18
     static let keepOpenMarginBelow: CGFloat = 28
@@ -174,12 +181,14 @@ struct IslandGeometry: Equatable {
     static let previewLine: CGFloat = 26
     /// The bar of a system change (volume, brightness) right of the camera.
     static let hudBar: CGFloat = 80
-    static let windowWidth: CGFloat = 640
-    static let maxPageHeight: CGFloat = 480
+    static let windowWidth: CGFloat = 720
+    static let maxPageHeight: CGFloat = 620
     static let idleHandle = CGSize(width: 50, height: 8)
     /// The settings view inside the open island.
-    static let settingsHeight: CGFloat = 455
-    static let defaultPageHeight: CGFloat = 150
+    static let settingsHeight: CGFloat = 540
+    static let defaultPageHeight: CGFloat = 280
+    static let webPageInset: CGFloat = 12
+    static let webPageVerticalInset: CGFloat = 8
 
     /// Display names for the settings picker.
     @MainActor static var displayNames: [String] { NSScreen.screens.map(\.localizedName) }
@@ -201,7 +210,7 @@ struct IslandGeometry: Equatable {
     }
 
     var windowFrame: NSRect {
-        let height = notch.height + Self.maxPageHeight + 24
+        let height = notch.height + availablePageHeight + 24
         return NSRect(x: (screenFrame.midX + offsetX - Self.windowWidth / 2).rounded(), y: screenFrame.maxY - height, width: Self.windowWidth, height: height)
     }
 
@@ -224,6 +233,7 @@ enum IslandMotion {
     /// Between the closed states (ears, preview, HUD): quick, with only a trace of bounce.
     static let state = Animation.spring(response: 0.34, dampingFraction: 0.8)
     static let swipe = Animation.spring(response: 0.34, dampingFraction: 0.88)
+    static let launcherReveal = Animation.timingCurve(0.22, 0.68, 0.25, 1, duration: 0.26)
     /// The content follows the shape: a beat later on open, and gone quickly on close so the shape shrinks clean.
     static let contentIn = Animation.spring(response: 0.4, dampingFraction: 0.86).delay(0.05)
     static let contentOut = Animation.easeOut(duration: 0.12)
@@ -319,8 +329,7 @@ final class IslandService: ObservableObject {
 
     /// Whether something of the app that starts waiting may open the island for a moment.
     func mayAnnounce(_ appID: UUID, in store: AppStore) -> Bool {
-        // The day tracker's Untitled row comes back every time a task stops: it never announces itself.
-        appID != DayTracker.sourceID && !(store.settings.islandQuietApps ?? []).contains(appID.uuidString)
+        !(store.settings.islandQuietApps ?? []).contains(appID.uuidString)
     }
 
     func isShown(_ appID: UUID, in store: AppStore) -> Bool {
@@ -330,9 +339,18 @@ final class IslandService: ObservableObject {
     /// The settings view inside the open island (the gear in its corner), instead of the app.
     @Published var showingSettings = false
 
+    func tokenUsageApp(in store: AppStore) -> MiniAppDefinition? {
+        islandApps(in: store).first { $0.runtimeID == "token-usage" }
+    }
+
+    func isTokenUsagePage(_ page: Page, in store: AppStore) -> Bool {
+        guard let id = page.appID else { return false }
+        return tokenUsageApp(in: store)?.id == id
+    }
+
     /// Running apps first, with a stable alphabetical order in each group.
     func launcherApps(in store: AppStore) -> [MiniAppDefinition] {
-        islandApps(in: store).sorted { left, right in
+        islandApps(in: store).filter { $0.runtimeID != "token-usage" }.sorted { left, right in
             let leftRunning = activity(for: left.id) != nil
             let rightRunning = activity(for: right.id) != nil
             if leftRunning != rightRunning { return leftRunning }
@@ -369,13 +387,43 @@ final class IslandService: ObservableObject {
         }
     }
 
+    @Published private var sessionTokenCounts: [String: Int] = [:]
+
+    func recordSessionTokenCounts(_ samples: [[String: Any]]) {
+        var counts = sessionTokenCounts
+        for sample in samples.prefix(300) {
+            guard let engine = sample["engine"] as? String, engine == "codex" || engine == "claude",
+                  let session = sample["id"] as? String, let id = UUID(uuidString: session),
+                  let total = sample["tokens"] as? Int, total >= 0 else { continue }
+            counts["\(engine)/\(id.uuidString)"] = total
+        }
+        if counts.count > 1_000 {
+            counts = counts.filter { key, _ in sessionActivities.contains { sessionUsageKey($0) == key } }
+        }
+        if sessionTokenCounts != counts { sessionTokenCounts = counts }
+    }
+
+    func tokenUsageLabel(for activity: Activity) -> String? {
+        guard let key = sessionUsageKey(activity), let total = sessionTokenCounts[key] else { return nil }
+        return "\(total.formatted(.number.notation(.compactName))) tokens"
+    }
+
+    private func sessionUsageKey(_ activity: Activity) -> String? {
+        guard let source = IslandIngress.shared.source(activity.appID)?.key,
+              source == "codex" || source == "claude-code",
+              let separator = activity.key.firstIndex(of: "-"),
+              let id = UUID(uuidString: String(activity.key[activity.key.index(after: separator)...])) else { return nil }
+        let engine = source == "codex" ? "codex" : "claude"
+        return "\(engine)/\(id.uuidString)"
+    }
+
     var hasLitActivity: Bool {
         hasAlarm || live.contains { isInProgress($0) }
     }
 
     private func isInProgress(_ activity: Activity) -> Bool {
         let content = activity.content
-        guard !activity.waits, content.playing != false, activity.appID != DayTracker.sourceID else { return false }
+        guard !activity.waits, content.playing != false else { return false }
         return content.playing == true || content.startedAt != nil || content.endsAt != nil
             || (content.progress.map { $0 < 1 } ?? false)
     }
@@ -397,10 +445,14 @@ final class IslandService: ObservableObject {
     private var waveTask: Task<Void, Never>?
     private var lastWaveAt = Date.distantPast
 
-    private func sendMenuBarWave() {
+    private(set) var waveStatus: IslandContent.Status = .information
+
+    private func sendMenuBarWave(status: IslandContent.Status = .information) {
         guard IslandController.shared.isShowing else { return }
         lastWaveAt = Date()
+        waveStatus = status
         waveArrival = lastWaveAt
+        IslandController.shared.playWaveChime()
         waveTask?.cancel()
         waveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 3_200_000_000)
@@ -453,8 +505,21 @@ final class IslandService: ObservableObject {
             ?? live.first { $0.id == miniID } ?? live.first { $0.content.level != .ambient } ?? live.first
     }
 
-    /// What the closed island shows: something waiting for the user first, then the process holding it.
-    var compactActivity: Activity? { waiting.first ?? miniActivity }
+    /// An explicitly selected timer holds the compact notch until it stops or another app is selected.
+    @Published private var preferredTimerID: String?
+
+    private var preferredTimer: Activity? {
+        live.first { $0.id == preferredTimerID && Self.isRunningTimer($0.content) }
+    }
+
+    private static func isRunningTimer(_ content: IslandContent) -> Bool {
+        content.playing != false && (content.timer || content.startedAt != nil || content.endsAt.map { $0 > Date() } == true)
+    }
+
+    /// Alarms still take precedence while they need an answer.
+    var compactActivity: Activity? {
+        waiting.first { $0.content.alarm } ?? preferredTimer ?? waiting.first ?? miniActivity
+    }
 
     // MARK: Pages
 
@@ -481,10 +546,10 @@ final class IslandService: ObservableObject {
 
     /// Opens an app in the island (a row, a launcher tile): its page or card, where it can be used or started. A process
     /// of it that was closed comes back.
-    func launch(_ appID: UUID, store: AppStore) {
-        // The day tracker has no page: its row opens the Time log.
-        if appID == DayTracker.sourceID { DayTracker.shared.showLog(); return }
+    func launch(_ appID: UUID, activityKey: String? = nil, store: AppStore) {
         unhide(appID)
+        let selected = live.first { $0.appID == appID && (activityKey == nil || $0.key == activityKey) }
+        preferredTimerID = selected.flatMap { Self.isRunningTimer($0.content) ? $0.id : nil }
         select(.app(appID), store: store)
     }
 
@@ -509,6 +574,8 @@ final class IslandService: ObservableObject {
     // MARK: Bridge
 
     func update(_ app: MiniAppDefinition, key: String = "main", content: IslandContent) {
+        // The usage panel supplies details for agent sessions, never its own activity.
+        guard app.runtimeID != "token-usage" else { return }
         update(appID: app.id, key: key, content: content)
     }
 
@@ -518,35 +585,45 @@ final class IslandService: ObservableObject {
         guard isShown(appID, in: AppStore.shared) else { return }
         // Something of the app is flying into the notch: its status arrives when the flight lands.
         if flightHolds[appID] != nil { heldUpdates[appID, default: []].append((key, content)); return }
+        var content = content
+        // An outside agent (Claude Code, Codex, …) shows the real icon of its app.
+        if content.image == nil, content.style == .status, let source = IslandIngress.shared.source(appID) {
+            content.image = AgentIcons.dataURL(key: source.key, name: source.name)
+        }
+        if content.status == nil, content.level == .attention, key == "done" {
+            content.status = .success
+        }
         var activity = Activity(appID: appID, key: key, content: content, updatedAt: Date())
         let index = activities.firstIndex { $0.appID == appID && $0.key == key }
         if activity.waits { closedIDs.remove(activity.id) }
         // A process starts when it comes into view: it is new, it starts waiting, or paused playback plays again.
         let wasShown = index.map { isShown(activities[$0]) && activities[$0].waits == activity.waits } ?? false
         let becomesAlarm = content.alarm && !(index.map { activities[$0].content.alarm } ?? false)
-        let starts = isShown(activity) && (!wasShown || becomesAlarm)
         let previous = index.map { activities[$0] }
+        let statusChanged = previous.map { $0.content.displayStatus != content.displayStatus } ?? false
+        let starts = isShown(activity) && (!wasShown || becomesAlarm || statusChanged)
         let wasRunning = previous.map { isShown($0) && isInProgress($0) } ?? false
         let isRunning = isShown(activity) && isInProgress(activity)
-        let newNotification = starts && activity.waits
         let startsActivity = starts && content.level != .ambient
         let backgroundStatusChange = previous.map {
             content.level != .ambient && isShown(activity)
                 && (!isOpen || displayedPage(in: .shared).appID != appID)
                 && !FloatingPanelController.shared.showsMiniApp(appID)
-                && ($0.content.title != content.title || $0.content.subtitle != content.subtitle)
+                && ($0.content.title != content.title
+                    || !activity.waits && IslandIngress.shared.agentSourceIDs.contains(appID)
+                        && $0.content.subtitle != content.subtitle)
         } ?? false
         let notifyStatusChange = backgroundStatusChange
             && Date().timeIntervalSince(lastWaveAt) > 4
         if !content.alarm, mayAnnounce(appID, in: .shared),
            (startsActivity || wasRunning != isRunning || notifyStatusChange) {
-            sendMenuBarWave()
-            if newNotification { IslandController.shared.playAlarmChime() }
+            sendMenuBarWave(status: content.displayStatus)
         }
         if let index, !starts {
             // A changed value does not move the process to the front; only starting does.
             activity.updatedAt = activities[index].updatedAt
             activities[index] = activity
+            if activity.id == preferredTimerID, !Self.isRunningTimer(activity.content) { preferredTimerID = nil }
             if !content.alarm, notifyStatusChange, mayAnnounce(appID, in: .shared) { announce(activity) }
             settleAlarm()
             return
@@ -584,11 +661,10 @@ final class IslandService: ObservableObject {
         withAnimation(IslandMotion.open) {
             if isOpen { select(.overview, store: store) }
             setPinned(true, store: store)
-            if !isOpen { setOpen(true, store: store) }
+            if !isOpen { setOpen(true, store: store, at: .overview) }
         }
         IslandController.shared.acceptPointer()
-        sendMenuBarWave()
-        IslandController.shared.playAlarmChime()
+        sendMenuBarWave(status: activities.first { $0.content.alarm && isShown($0) }?.content.displayStatus ?? .warning)
         IslandMotion.tap()
     }
 
@@ -618,20 +694,21 @@ final class IslandService: ObservableObject {
     func end(_ app: MiniAppDefinition) { end(appID: app.id) }
 
     /// Ends one activity of the app, or all of them when `key` is nil.
-    func end(appID: UUID, key: String? = nil) {
+    func end(appID: UUID, key: String? = nil, announceStop: Bool = true) {
         if flightHolds[appID] != nil {
             heldUpdates[appID, default: []].removeAll { key == nil || $0.key == key }
             heldEnds[appID, default: []].append(key)
             return
         }
         let matches: (Activity) -> Bool = { $0.appID == appID && (key == nil || $0.key == key) }
+        if activities.contains(where: { $0.id == preferredTimerID && matches($0) }) { preferredTimerID = nil }
         let agentSource = IslandIngress.shared.agentSourceIDs.contains(appID)
         let changesStatus = activities.contains {
             matches($0) && isShown($0)
                 && (!$0.waits && $0.content.level != .ambient || agentSource && $0.key.hasPrefix("wait-"))
         }
-        if changesStatus,
-           mayAnnounce(appID, in: .shared) {
+        if announceStop, changesStatus, mayAnnounce(appID, in: .shared),
+           waveStatus == .information || Date().timeIntervalSince(lastWaveAt) > 0.35 {
             sendMenuBarWave()
         }
         if activities.contains(where: matches) { activities.removeAll(where: matches) }
@@ -647,6 +724,7 @@ final class IslandService: ObservableObject {
     /// The close button on an overview row. Something waiting goes away; something running is hidden until it ends or
     /// warns (see `closedIDs`). Either way the app hears it as the action "dismiss".
     func dismiss(_ activity: Activity) {
+        if activity.id == preferredTimerID { preferredTimerID = nil }
         if activity.waits { end(appID: activity.appID, key: activity.key) } else { closedIDs.insert(activity.id); settleAlarm() }
         // Closed means gone from the island: its page does not stay open or come back on the next open.
         if route.appID == activity.appID, !activity.waits || self.activity(for: activity.appID) == nil {
@@ -658,7 +736,6 @@ final class IslandService: ObservableObject {
             IslandIngress.shared.action(nil, source: activity.appID, key: activity.key)
             return
         }
-        if activity.appID == DayTracker.sourceID { return }
         if activity.appID == Self.noticesID { noticeTargets[activity.key] = nil; noticeOpeners[activity.key] = nil; _ = answer(activity.key, with: "dismiss"); return }
         SurfacePages.emit(appID: activity.appID, type: "action",
                           data: ["zone": SurfaceZone.island.rawValue, "id": "dismiss", "activity": activity.key])
@@ -700,7 +777,7 @@ final class IslandService: ObservableObject {
     private var noticeTargets: [String: UUID] = [:]
 
     /// Shows a notification in the island; false when the island is off, so the caller uses a macOS banner instead.
-    func notify(title: String, body: String, appID: UUID?) -> Bool {
+    func notify(title: String, body: String, appID: UUID?, status: IslandContent.Status = .information) -> Bool {
         let store = AppStore.shared
         guard store.settings.islandEnabled ?? true, IslandController.shared.isShowing else { return false }
         let key = "notice-\(UUID().uuidString)"
@@ -708,6 +785,14 @@ final class IslandService: ObservableObject {
         var content = IslandContent(icon: app.map { $0.icon.isEmpty ? "app.dashed" : $0.icon } ?? "bell.fill", title: title, subtitle: body,
                                     actions: [.init(id: "open", title: "Open", icon: "arrow.up.forward.app")])
         content.level = .attention
+        content.status = status
+        // A new notice from an app replaces its earlier ones.
+        if let appID {
+            for old in activities where old.appID == Self.noticesID && questions[old.key] == nil && noticeTargets[old.key] == appID {
+                noticeTargets[old.key] = nil
+                end(appID: Self.noticesID, key: old.key, announceStop: false)
+            }
+        }
         noticeTargets[key] = appID
         // Older notices go once there are more than a handful.
         let old = activities.filter { $0.appID == Self.noticesID && questions[$0.key] == nil }.dropFirst(5)
@@ -730,6 +815,7 @@ final class IslandService: ObservableObject {
                                     actions: [.init(id: "open", title: "Open", icon: "arrow.up.forward.app")] + actions)
         content.image = image
         content.level = .attention
+        content.status = .information
         noticeOpeners[key] = perform
         let old = activities.filter { $0.appID == Self.noticesID && questions[$0.key] == nil }.dropFirst(5)
         for notice in old { end(appID: Self.noticesID, key: notice.key) }
@@ -748,7 +834,7 @@ final class IslandService: ObservableObject {
         let key = "question-\(UUID().uuidString)"
         var content = IslandContent(icon: icon, title: title, subtitle: body, actions: Array(actions.prefix(3)))
         content.level = .attention
-        content.tint = "#83DCF6"
+        content.status = .warning
         // A question must be read whole: it opens the island and stays until answered.
         content.alarm = true
         return await withCheckedContinuation { continuation in
@@ -799,7 +885,9 @@ final class IslandService: ObservableObject {
     private func announce(_ activity: Activity) {
         let store = AppStore.shared
         let seconds = announceSeconds(in: store)
-        guard seconds > 0, !isOpen, IslandController.shared.isShowing, !isRevealing else { return }
+        let sessionCompletion = activity.waits && activity.content.sessionDestination != nil
+        if !sessionCompletion, announcedActivity?.content.sessionDestination != nil { return }
+        guard seconds > 0, (!isOpen || sessionCompletion), IslandController.shared.isShowing, !isRevealing else { return }
         // Something waiting stays up a little longer than a process that only started.
         let duration = seconds + (activity.waits ? 2 : 0)
         withAnimation(IslandMotion.open) { announcing = activity.id }
@@ -923,15 +1011,25 @@ final class IslandService: ObservableObject {
     /// Drops activities of apps that were deleted or no longer declare the island.
     func prune(in store: AppStore) {
         // Outside sources (`IslandIngress`) are not apps; their processes stay.
-        let ids = Set(islandApps(in: store).map(\.id)).union(IslandIngress.shared.sourceIDs).union([Self.noticesID, DayTracker.sourceID])
+        let ids = Set(islandApps(in: store).map(\.id)).union(IslandIngress.shared.sourceIDs).union([Self.noticesID])
         if activities.contains(where: { !ids.contains($0.appID) }) { activities.removeAll { !ids.contains($0.appID) } }
         if let id = selectedAppID, !ids.contains(id) { selectedAppID = nil }
     }
 
     /// `key` names which of the app's activities the button was on; the page gets it as `activity`.
     func sendAction(_ action: IslandContent.Action, to appID: UUID, key: String = "main", store: AppStore) {
+        if action.id == "open-agent-session",
+           let destination = activities.first(where: { $0.appID == appID && $0.key == key })?.content.sessionDestination {
+            openAgentSession(destination, store: store)
+            return
+        }
+        if action.id == "open-browser-activity",
+           let url = activities.first(where: { $0.appID == appID && $0.key == key })?.content.browserURL {
+            IslandController.shared.close(store: store)
+            NSWorkspace.shared.open(url)
+            return
+        }
         focus(appID, explicit: true)
-        if appID == DayTracker.sourceID { DayTracker.shared.perform(action.id); return }
         if appID == Self.noticesID {
             if answer(key, with: action.id) { return }
             openNotice(key, action: action.id, store: store)
@@ -978,18 +1076,49 @@ final class IslandService: ObservableObject {
         return compactActivity == nil ? .idle : .compact
     }
 
+    func activeMiniApps(in store: AppStore) -> [MiniAppDefinition] {
+        var seen = Set<UUID>()
+        return live.compactMap { activity in
+            guard activity.content.level != .ambient, seen.insert(activity.appID).inserted else { return nil }
+            guard let app = store.miniApp(with: activity.appID), app.runtimeID != "token-usage" else { return nil }
+            return app
+        }
+    }
+
+    var hasRunningAgentSessions: Bool { sessionActivities.contains { !$0.waits } }
+
+    func hasActiveAppsStrip(in store: AppStore) -> Bool {
+        hasRunningAgentSessions || !activeMiniApps(in: store).isEmpty
+    }
+
+    func overviewBodyHeight(in store: AppStore) -> CGFloat {
+        IslandGeometry.overviewHeight(overviewActivities.map(\.content))
+            + (hasActiveAppsStrip(in: store) ? IslandGeometry.activeAppsStripHeight : 0)
+    }
+
     func bodyHeight(for page: Page, in store: AppStore) -> CGFloat {
         switch page {
-        case .overview: return min(IslandGeometry.maxPageHeight, IslandGeometry.overviewHeight(overviewActivities.map(\.content)))
+        case .overview: return overviewBodyHeight(in: store)
         case .launcher: return IslandGeometry.launcherHeight(launcherApps(in: store).count + 1)
-        case .sessions: return min(IslandGeometry.maxPageHeight, max(88, IslandGeometry.overviewHeight(sessionActivities.map(\.content))))
+        case .sessions:
+            return max(88, IslandGeometry.overviewHeight(sessionActivities.map(\.content)))
+                + (tokenUsageApp(in: store) == nil ? 0 : IslandGeometry.agentTabsHeight)
         case .app(let id): return bodyHeight(for: store.allMiniApps.first { $0.id == id })
         }
     }
 
+    func webPageHeight(for appID: UUID) -> CGFloat {
+        let tabsHeight = isTokenUsagePage(.app(appID), in: .shared) ? IslandGeometry.agentTabsHeight : 0
+        return min(geometry.availablePageHeight - IslandGeometry.webPageVerticalInset * 2 - tabsHeight,
+                   pageHeights[appID] ?? IslandGeometry.defaultPageHeight)
+    }
+
     func bodyHeight(for app: MiniAppDefinition?) -> CGFloat {
         guard let app else { return 0 }
-        if app.runtimeWebManifest?.entry(for: .island) != nil { return pageHeights[app.id] ?? IslandGeometry.defaultPageHeight }
+        if app.runtimeWebManifest?.entry(for: .island) != nil {
+            let tabsHeight = app.runtimeID == "token-usage" ? IslandGeometry.agentTabsHeight : 0
+            return webPageHeight(for: app.id) + IslandGeometry.webPageVerticalInset * 2 + tabsHeight
+        }
         let content = activity(for: app.id)?.content
         if content?.style == .media { return IslandGeometry.mediaCardHeight - (content?.progress == nil ? 26 : 0) }
         return 64 + (content?.progress != nil ? 12 : 0) + (content?.actions.isEmpty == false ? 36 : 0)
@@ -1073,19 +1202,19 @@ final class IslandService: ObservableObject {
         case .banner:
             return bannerSize
         case .open:
-            return CGSize(width: geometry.expandedWidth,
-                          height: notch.height + (showingSettings ? IslandGeometry.settingsHeight : bodyHeight(for: displayedPage(in: store), in: store)))
+            let requestedHeight = showingSettings ? IslandGeometry.settingsHeight : bodyHeight(for: displayedPage(in: store), in: store)
+            let bannerHeight = openSessionBanner == nil ? 0 : IslandGeometry.bannerHeight
+            let height = min(geometry.availablePageHeight, requestedHeight + bannerHeight)
+            return CGSize(width: geometry.expandedWidth, height: notch.height + height)
         }
     }
 
-    /// Swiping follows the same destinations as the visible navigation.
-    func step(_ delta: Int, store: AppStore) {
-        switch (displayedPage(in: store), delta) {
-        case (.overview, 1): select(.launcher, store: store)
-        case (.launcher, -1): select(.overview, store: store)
-        case (.sessions, -1): select(.launcher, store: store)
-        case (.app, -1): select(appBackPage, store: store)
-        default: break
+    /// Horizontal back returns to open activity without entering the launcher.
+    func horizontalBackPage(in store: AppStore) -> Page? {
+        switch displayedPage(in: store) {
+        case .app: return appBackPage == .launcher ? .overview : appBackPage
+        case .sessions: return .overview
+        case .overview, .launcher: return nil
         }
     }
 
@@ -1099,13 +1228,25 @@ final class IslandService: ObservableObject {
         let current = displayedPage(in: store)
         guard current != page else { return }
         if let id = current.appID { SurfacePages.emit(appID: id, type: "close", data: ["zone": SurfaceZone.island.rawValue]) }
-        if page.appID != nil, current.appID == nil { appBackPage = current == .launcher ? .launcher : .overview }
+        if page.appID != nil, current.appID == nil { appBackPage = current }
         route = page
         if isOpen { IslandMotion.tap() }
         if let id = page.appID {
             selectedAppID = id
             SurfacePages.emit(appID: id, type: "open", data: ["zone": SurfaceZone.island.rawValue])
         }
+    }
+
+    func openAgentSession(_ destination: AgentSessionDestination, store: AppStore) {
+        stopAnnouncing()
+        IslandController.shared.close(store: store)
+        destination.open()
+    }
+
+    var openSessionBanner: Activity? {
+        guard isOpen, !showingSettings, let announcedActivity,
+              announcedActivity.content.sessionDestination != nil else { return nil }
+        return announcedActivity
     }
 
     var isRevealing: Bool { revealUntil.map { $0 > Date() } ?? false }
@@ -1151,19 +1292,23 @@ final class IslandService: ObservableObject {
     /// Clicking a live activity opens its controls when the mini-app has a notch page or native card.
     func openFromActivity(_ activity: Activity?, store: AppStore) {
         guard !isOpen else { return }
-        if let activity, !activity.waits {
+        if let activity, !activity.waits, islandApps(in: store).contains(where: { $0.id == activity.appID }) {
+            if Self.isRunningTimer(activity.content) { preferredTimerID = activity.id }
             setOpen(true, store: store, at: .app(activity.appID))
         } else {
-            setOpen(true, store: store)
+            setOpen(true, store: store, at: activity?.waits == true ? .overview : nil)
         }
     }
 
-    func setOpen(_ open: Bool, store: AppStore, at page: Page = .overview) {
+    func setOpen(_ open: Bool, store: AppStore, at page: Page? = nil) {
         guard open != isOpen else { return }
-        // Hover starts on Activity. A click or alarm can request a specific destination.
+        // A normal reopen returns to the selected timer while it still runs.
         if open {
             guard !isRevealing else { return }
-            route = page
+            let timerPage = preferredTimer.flatMap { timer in
+                islandApps(in: store).contains(where: { $0.id == timer.appID }) ? Page.app(timer.appID) : nil
+            }
+            route = page ?? timerPage ?? .overview
             appBackPage = .overview
         }
         isOpen = open
@@ -1218,7 +1363,7 @@ final class IslandController {
 
     private let alarmCue = IslandAlarmCue()
 
-    func playAlarmChime() { alarmCue.playChime() }
+    func playWaveChime() { alarmCue.playChime() }
 
     private var panel: IslandPanel?
 
@@ -1255,7 +1400,7 @@ final class IslandController {
         if enabled, let panel {
             service.refreshGeometry()
             if panel.frame != service.geometry.windowFrame { panel.setFrame(service.geometry.windowFrame, display: true) }
-            alarmCue.refresh(geometry: service.geometry)
+            alarmCue.refresh(service: service)
         }
     }
 
@@ -1278,7 +1423,7 @@ final class IslandController {
         panel.contentView = IslandHostingView(rootView: IslandView(store: store, service: service))
         panel.orderFrontRegardless()
         self.panel = panel
-        alarmCue.install(service: service, store: store, below: panel)
+        alarmCue.install(service: service)
 
         let handler: (NSEvent) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.pointerMoved(store: store) } }
         if let global = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: handler) { monitors.append(global) }
@@ -1304,6 +1449,18 @@ final class IslandController {
         }) {
             monitors.append(keyboard)
         }
+        observers.append(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated {
+                guard let self else { return }
+                self.alarmCue.refresh(service: self.service)
+            } })
+        observers.append(Timer.publish(every: 0.75, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in MainActor.assumeIsolated {
+                guard let self, self.service.hasLitActivity || self.service.waveArrival != nil
+                    || self.service.clipboardArrival != nil else { return }
+                self.alarmCue.refresh(service: self.service)
+            } })
         var clipboardCount = NSPasteboard.general.changeCount
         observers.append(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in
@@ -1328,7 +1485,7 @@ final class IslandController {
                     guard let self else { return }
                     self.service.refreshGeometry()
                     self.panel?.setFrame(self.service.geometry.windowFrame, display: true)
-                    self.alarmCue.refresh(geometry: self.service.geometry)
+                    self.alarmCue.refresh(service: self.service)
                 }
             })
     }
@@ -1349,21 +1506,26 @@ final class IslandController {
 
     private var swipeTravel: CGFloat = 0
     private var swipeFired = false
-    private enum SwipeAxis { case horizontal, vertical }
+    private enum SwipeAxis { case horizontal, navigation, content }
     private var swipeAxis: SwipeAxis?
     private var lastWheelSwitch = Date.distantPast
 
-    /// A sideways two-finger swipe over the open island switches apps, one app per gesture. Mostly vertical scrolls
-    /// pass through to the island page. Returns true when the event was used.
+    /// A swipe in the notch header navigates even when the page below it can scroll.
     private func handleScroll(_ event: NSEvent, store: AppStore) -> Bool {
-        // The settings view scrolls its own rows sideways; swipes there do not switch apps.
         guard let panel, event.window === panel, service.isOpen, !service.showingSettings else { return false }
         let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
+        let fromTop = panel.frame.height - event.locationInWindow.y
+        let inHeader = fromTop <= service.geometry.notch.height
+        let page = service.displayedPage(in: store)
+        let overActiveApps = page == .overview && !inHeader
+            && fromTop <= service.geometry.notch.height + IslandGeometry.activeAppsStripHeight
+            && service.hasActiveAppsStrip(in: store)
+        let horizontalBack = service.horizontalBackPage(in: store)
         guard event.hasPreciseScrollingDeltas else {
-            // A mouse wheel turned sideways (or with Shift): one app per notch, with a short pause between switches.
-            guard abs(dx) > abs(dy), abs(dx) > 0, Date().timeIntervalSince(lastWheelSwitch) > 0.35 else { return false }
+            guard let horizontalBack, !overActiveApps, dx > abs(dy),
+                  Date().timeIntervalSince(lastWheelSwitch) > 0.35 else { return false }
             lastWheelSwitch = Date()
-            switchApp(dx < 0 ? 1 : -1, store: store)
+            withAnimation(IslandMotion.swipe) { service.select(horizontalBack, store: store) }
             return true
         }
         if event.phase == .began || event.phase == .mayBegin {
@@ -1371,22 +1533,42 @@ final class IslandController {
             swipeFired = false
             swipeAxis = nil
         }
-        // The momentum after a swipe belongs to that swipe: used if it was sideways, left to the page if not.
-        if !event.momentumPhase.isEmpty { return swipeAxis == .horizontal }
+        if !event.momentumPhase.isEmpty { return swipeAxis == .horizontal || swipeAxis == .navigation }
         if event.phase == .ended || event.phase == .cancelled { settleDrag() }
-        guard event.phase == .began || event.phase == .changed else { return swipeAxis == .horizontal }
-        // The first clear movement decides: a mostly vertical gesture scrolls the page to its end.
-        if swipeAxis == nil, max(abs(dx), abs(dy)) > 2 { swipeAxis = abs(dx) > abs(dy) * 1.2 ? .horizontal : .vertical }
-        guard swipeAxis == .horizontal else { return false }
-        // Finger direction, whatever the natural scrolling setting is.
-        swipeTravel += event.isDirectionInvertedFromDevice ? dx : -dx
-        // The pages follow the fingers with resistance until the switch fires.
-        if !swipeFired { service.dragOffset = max(-48, min(48, swipeTravel * 0.45)) }
+        guard event.phase == .began || event.phase == .changed else {
+            return swipeAxis == .horizontal || swipeAxis == .navigation
+        }
+        if swipeAxis == nil, max(abs(dx), abs(dy)) > 2 {
+            if abs(dx) > abs(dy) * 1.2 {
+                let movesRight = (event.isDirectionInvertedFromDevice ? dx : -dx) > 0
+                swipeAxis = !overActiveApps && horizontalBack != nil && movesRight ? .horizontal : .content
+            } else {
+                let height = page == .launcher ? IslandGeometry.unclampedLauncherHeight(service.launcherApps(in: store).count + 1)
+                    : service.bodyHeight(for: page, in: store)
+                let webPage = page.appID.flatMap { store.miniApp(with: $0)?.runtimeWebManifest?.entry(for: .island) }
+                let fits = height <= service.geometry.availablePageHeight
+                let canNavigate = inHeader || (webPage == nil && fits)
+                swipeAxis = canNavigate ? .navigation : .content
+            }
+        }
+        guard let swipeAxis, swipeAxis != .content else { return false }
+        let delta = swipeAxis == .horizontal ? dx : dy
+        swipeTravel += event.isDirectionInvertedFromDevice ? delta : -delta
+        if !swipeFired, swipeAxis == .horizontal {
+            service.dragOffset = max(-48, min(48, swipeTravel * 0.45))
+        }
         if !swipeFired, abs(swipeTravel) > 30 {
             swipeFired = true
             settleDrag()
-            // Fingers moving left bring the next app in from the right, like pages.
-            switchApp(swipeTravel < 0 ? 1 : -1, store: store)
+            if swipeAxis == .horizontal {
+                if swipeTravel > 0, let horizontalBack {
+                    withAnimation(IslandMotion.swipe) { service.select(horizontalBack, store: store) }
+                }
+            } else {
+                withAnimation(IslandMotion.launcherReveal) {
+                    service.select(swipeTravel > 0 ? .launcher : .overview, store: store)
+                }
+            }
         }
         return true
     }
@@ -1394,10 +1576,6 @@ final class IslandController {
     private func settleDrag() {
         guard service.dragOffset != 0 else { return }
         withAnimation(IslandMotion.swipe) { service.dragOffset = 0 }
-    }
-
-    private func switchApp(_ delta: Int, store: AppStore) {
-        withAnimation(IslandMotion.swipe) { service.step(delta, store: store) }
     }
 
     /// The island takes the pointer only over its own shape (or the notch, where hovering opens it).

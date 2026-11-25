@@ -77,7 +77,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             #endif
             IslandIngress.shared.start()
-            DayTracker.shared.start()
             RivalNotchApps.shared.start()
             SystemHUD.shared.start()
             SystemNotifications.shared.start()

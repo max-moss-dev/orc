@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "Orc Browser Activity",
+  "version": "1.0.0",
+  "description": "Show Google Meet calls and GitHub Actions runs in the Orc notch.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwE8L0a8+JenTrG3NO5ml7TsuoI2p7GVRIiVeOcm3HlbrrQkHyJ99pJXK2iDH/g43YeNKt4EeVH0n/5S+dZsdakDiWHTuoC38NkmZoJYl+3o/bFLpk4gFn/S++jg2vNIg4hKBYx3c0ipWRmrGL5+coa05ewprBeDRxDne4h/V3c5EWPLo4tYgxU2reoWnZhoiCVKSLqUB23LidXeWbh8RmFO/ktR1m6JR2i+bq8y/2l82CAd5mwxOyptnoP/3p/tIieBhskr49343rZNJh3Ow7zCKFb4hHxZbrdPoblTLK4pEkYSUsiv9JSjy5ZALk1f2W8lj2jzIGzJH9Pk9uQsA8QIDAQAB",
+  "permissions": [
+    "alarms",
+    "nativeMessaging",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://api.github.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*"
+      ],
+      "js": [
+        "meet.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://github.com/*"
+      ],
+      "js": [
+        "github.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Orc Browser Activity",
+    "default_popup": "popup.html"
+  }
+}

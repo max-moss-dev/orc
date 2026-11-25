@@ -1,0 +1,57 @@
+#!/usr/bin/perl
+use strict;
+use warnings;
+use JSON::PP;
+use IO::Socket::UNIX;
+use Socket qw(SOCK_STREAM);
+
+binmode STDIN;
+binmode STDOUT;
+STDOUT->autoflush(1);
+my $json = JSON::PP->new->utf8;
+my $origin = $ARGV[0] // '';
+exit 1 unless $origin eq 'chrome-extension://bbiohdjmnjihfcbkbfnafgkpdilgmeod/';
+
+sub receive_bytes {
+    my ($length) = @_;
+    my $result = '';
+    while (length($result) < $length) {
+        my $read = read(STDIN, my $chunk, $length - length($result));
+        return undef unless $read;
+        $result .= $chunk;
+    }
+    return $result;
+}
+
+sub forward {
+    my ($message) = @_;
+    return {ok => JSON::PP::false, error => 'Unsupported browser activity'}
+        unless ref($message) eq 'HASH'
+        && ($message->{source} // '') =~ /\A(?:google-meet|github-actions)\z/
+        && ($message->{op} // '') =~ /\A(?:browserUpdate|browserEnd)\z/;
+
+    my $socket = IO::Socket::UNIX->new(Type => SOCK_STREAM,
+        Peer => "$ENV{HOME}/Library/Application Support/OrcPM/island.sock");
+    return {ok => JSON::PP::false, error => 'Start Orc to show browser activity.'} unless $socket;
+    $socket->autoflush(1);
+    local $SIG{ALRM} = sub { die "Orc did not reply\n" };
+    local $SIG{PIPE} = 'IGNORE';
+    my $reply = eval {
+        alarm 3;
+        print {$socket} $json->encode($message), "\n" or die "Could not reach Orc\n";
+        $json->decode(scalar <$socket>);
+    };
+    alarm 0;
+    close $socket;
+    return ref($reply) eq 'HASH' ? $reply : {ok => JSON::PP::false, error => 'Could not reach Orc.'};
+}
+
+while (defined(my $header = receive_bytes(4))) {
+    my $length = unpack('L', $header);
+    last if !$length || $length > 16_384;
+    my $body = receive_bytes($length);
+    last unless defined $body;
+    my $message = eval { $json->decode($body) };
+    my $reply = $json->encode(forward($message));
+    print pack('L', length($reply)), $reply;
+}

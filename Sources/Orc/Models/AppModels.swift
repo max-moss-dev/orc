@@ -54,6 +54,8 @@ enum RuntimeWebAppPermission: String, Codable, Equatable, CaseIterable, Sendable
     case notifications
     /// Generate and edit images with `window.orc.ai.generateImage` (see ImageGenerationService).
     case imageGeneration
+    /// The app's backend may read coding agents' session logs (`AppSandbox.agentSessionFolders`), read only.
+    case agentSessionsRead
 }
 
 /// Where a web mini app can run. Orc on the Mac is always a target; the others
@@ -78,7 +80,7 @@ enum DeliveryTarget: String, Codable, Equatable, CaseIterable, Sendable {
             return .native
         case .tasks, .workers, .activeAppsRead, .storageRead, .containerTools, .reloadApps:
             return .relayed
-        case .activeAppsControl, .openApp, .revealPath, .terminal, .webSurface, .notifications, .imageGeneration:
+        case .activeAppsControl, .openApp, .revealPath, .terminal, .webSurface, .notifications, .imageGeneration, .agentSessionsRead:
             return .unavailable
         }
     }

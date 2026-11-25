@@ -19,12 +19,16 @@ Until the key exists, Sparkle is inactive: Info.plist has no `SUFeedURL`/`SUPubl
 
 ## Cutting a release
 
-1. Bump `VERSION` (for example `0.1.1`) and commit. The build number is the git commit count.
+1. Bump `VERSION` (for example `0.0.2`) and commit. The build number defaults to the git commit count.
+   If necessary, use `ORC_BUILD_NUMBER` to set a number higher than the last release's
+   `sparkle:version`. Sparkle compares build numbers when it checks for updates.
 2. `script/release.sh` is a dry run: universal build (arm64 + x86_64, minimum macOS 13.0), ad-hoc signed
    bundle in `dist/release/Orc.app`, `dist/release/Orc-<VERSION>.dmg`, and, with the key present,
-   `dist/release/appcast.xml`. Nothing is uploaded.
+   `dist/release/appcast.xml`. Nothing is uploaded. Use `--apple-silicon` to build for arm64 only.
+   The appcast for an arm64-only release declares that hardware requirement. Use `--zip` to package the
+   app as a ZIP archive. The generated appcast points to the chosen archive.
 3. `script/release.sh --publish` additionally runs `gh release create v<VERSION>` in the releases repo
-   with the DMG and `appcast.xml`.
+   with the archive and `appcast.xml`.
 
 ## First install on a Mac without Developer ID
 

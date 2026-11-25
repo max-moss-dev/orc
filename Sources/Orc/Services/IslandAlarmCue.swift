@@ -7,91 +7,112 @@ final class IslandAlarmCue {
     nonisolated fileprivate static let lightDuration: TimeInterval = 3.2
 
     private var light: NSPanel?
-    private let chime = NSSound(named: "Glass")
+    private var wave: NSPanel?
+    private let chime = NSSound(contentsOfFile: "/System/Library/Sounds/Glass.aiff", byReference: true)
 
-    func install(service: IslandService, store: AppStore, below island: NSPanel) {
-        let panel = NSPanel(contentRect: frame(for: service.geometry),
-                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.level = NSWindow.Level(rawValue: island.level.rawValue - 1)
-        panel.collectionBehavior = island.collectionBehavior
+    func install(service: IslandService) {
+        let frame = service.geometry.screenFrame
+        light = makePanel(frame: frame, level: NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1),
+                          content: MenuBarWave(service: service))
+        let waveLevel = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2)
+        wave = makePanel(frame: frame, level: waveLevel, content: DisplayWaveOverlay(service: service))
+        refresh(service: service)
+    }
+
+    private func makePanel<Content: View>(frame: NSRect, level: NSWindow.Level, content: Content) -> NSPanel {
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.level = level
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenNone, .ignoresCycle]
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
-        let host = NSHostingView(rootView: MenuBarWave(service: service, store: store)
-            .frame(maxWidth: .infinity, maxHeight: .infinity))
+        let host = NSHostingView(rootView: content.frame(maxWidth: .infinity, maxHeight: .infinity))
         host.sizingOptions = []
         panel.contentView = host
-        panel.setFrame(frame(for: service.geometry), display: true)
-        panel.orderFrontRegardless()
-        light = panel
+        panel.setFrame(frame, display: true)
+        return panel
     }
 
-    func refresh(geometry: IslandGeometry) {
-        let frame = frame(for: geometry)
-        if let light, light.frame != frame { light.setFrame(frame, display: true) }
+    func refresh(service: IslandService) {
+        guard let light, let wave else { return }
+        let frame = service.geometry.screenFrame
+        let visible = !displayHasFullScreenWindow(frame)
+        for panel in [light, wave] {
+            if panel.frame != frame { panel.setFrame(frame, display: true) }
+            if !visible {
+                if panel.isVisible { panel.orderOut(nil) }
+            } else if !panel.isVisible {
+                panel.orderFrontRegardless()
+            }
+        }
     }
 
-    private func frame(for geometry: IslandGeometry) -> NSRect {
-        geometry.screenFrame
+    private func displayHasFullScreenWindow(_ frame: NSRect) -> Bool {
+        guard let primary = NSScreen.screens.first,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return false }
+        // Window Server bounds use the upper-left corner of the primary display as their origin.
+        let display = CGRect(x: frame.minX - primary.frame.minX, y: primary.frame.maxY - frame.maxY,
+                             width: frame.width, height: frame.height)
+        return windows.contains { window in
+            guard window[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = window[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
+            return abs(rect.minX - display.minX) <= 2 && abs(rect.minY - display.minY) <= 2
+                && abs(rect.width - display.width) <= 2 && abs(rect.height - display.height) <= 2
+        }
     }
 
     func playChime() {
         guard IslandFlightSound.enabled else { return }
-        chime?.stop()
-        chime?.volume = 0.28
-        chime?.play()
+        guard let chime else { NSSound.beep(); return }
+        if chime.isPlaying { chime.stop() }
+        chime.volume = 0.42
+        if !chime.play() { NSSound.beep() }
     }
 
     func hide() {
         light?.orderOut(nil)
         light = nil
+        wave?.orderOut(nil)
+        wave = nil
     }
 }
 
 private struct MenuBarWave: View {
     @ObservedObject var service: IslandService
-    @ObservedObject var store: AppStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let running = service.hasLitActivity
-        let origin = service.geometry.screenFrame.width / 2 + service.geometry.offsetX + service.centerShift(in: store)
-        let islandWidth = service.size(in: store).width
-        let phase = service.phase(in: store)
-        let shoulder: CGFloat = switch phase {
-        case .open, .banner: IslandGeometry.flare
-        case .preview: 9
-        case .idle: 0
-        default: 6
-        }
+        let origin = service.geometry.screenFrame.width / 2 + service.geometry.offsetX
         let barHeight = service.geometry.notch.height
+        let tint = Color(islandHex: service.waveStatus.tint) ?? .white
         ZStack(alignment: .top) {
             if let arrival = service.waveArrival {
                 TimelineView(.animation(paused: reduceMotion)) { timeline in
                     let elapsed = reduceMotion ? 1 : max(0, timeline.date.timeIntervalSince(arrival))
-                    ZStack(alignment: .top) {
-                        if !reduceMotion {
-                            displayWave(origin: origin, barHeight: barHeight, elapsed: elapsed)
-                        }
-                        light(origin: origin, islandWidth: islandWidth, shoulder: shoulder,
-                              elapsed: elapsed, running: running)
-                            .frame(height: barHeight)
-                    }
+                    light(origin: origin, elapsed: elapsed, running: running, tint: tint)
+                        .frame(height: 24)
+                        .clipped()
+                        .padding(.top, barHeight)
                 }
             } else if running {
-                light(origin: origin, islandWidth: islandWidth, shoulder: shoulder,
-                      elapsed: IslandAlarmCue.lightDuration, running: true)
-                    .frame(height: barHeight)
+                light(origin: origin, elapsed: IslandAlarmCue.lightDuration, running: true, tint: .white)
+                    .frame(height: 24)
+                    .clipped()
+                    .padding(.top, barHeight)
             }
             if let copiedAt = service.clipboardArrival {
                 TimelineView(.animation(paused: reduceMotion)) { timeline in
                     let elapsed = reduceMotion ? 0.4 : max(0, timeline.date.timeIntervalSince(copiedAt))
-                    clipboardGlow(origin: origin, islandWidth: islandWidth, barHeight: barHeight,
-                                  shoulder: shoulder, wrapsBottom: phase != .open && phase != .banner,
-                                  elapsed: elapsed)
-                        .frame(height: barHeight + 26)
+                    clipboardGlow(origin: origin, elapsed: elapsed)
+                        .frame(height: 24)
+                        .clipped()
+                        .padding(.top, barHeight)
                 }
             }
         }
@@ -99,67 +120,36 @@ private struct MenuBarWave: View {
         .accessibilityHidden(true)
     }
 
-    private func clipboardGlow(origin: CGFloat, islandWidth: CGFloat, barHeight: CGFloat,
-                               shoulder: CGFloat, wrapsBottom: Bool, elapsed: TimeInterval) -> some View {
+    private func clipboardGlow(origin: CGFloat, elapsed: TimeInterval) -> some View {
         Canvas { context, size in
             let strength = min(1, elapsed / 0.13) * min(1, max(0, (1.2 - elapsed) / 0.8))
-            let bar = CGSize(width: size.width, height: barHeight)
-            let contour = edgePath(in: bar, origin: origin, islandWidth: islandWidth,
-                                   flare: shoulder, wrapsBottom: wrapsBottom)
             var glow = context
             glow.opacity = strength
-            glow.addFilter(.blur(radius: 11))
-            glow.stroke(contour, with: .color(Color(red: 0.12, green: 0.37, blue: 1)), lineWidth: 15)
-            var core = context
-            core.opacity = strength
-            core.addFilter(.blur(radius: 3))
-            core.stroke(contour, with: .color(.cyan), lineWidth: 5)
+            glow.addFilter(.blur(radius: 5))
+            let y: CGFloat = 2
+            let spread = size.width * 0.46
+            glow.stroke(edgePath(in: size), with: .linearGradient(
+                Gradient(colors: [.clear, .white.opacity(0.78), .clear]),
+                startPoint: CGPoint(x: origin - spread, y: y),
+                endPoint: CGPoint(x: origin + spread, y: y)), lineWidth: 7)
         }
     }
 
-    private func displayWave(origin: CGFloat, barHeight: CGFloat, elapsed: TimeInterval) -> some View {
-        Canvas { context, size in
-            let center = CGPoint(x: origin, y: barHeight * 0.45)
-            let farthestCorner = hypot(max(origin, size.width - origin), size.height - center.y)
-            let width = farthestCorner * 0.38
-            let progress = min(1, elapsed / 2.15)
-            let crest = (farthestCorner + width) * (1 - pow(1 - progress, 1.5))
-            let innerRadius = max(0, crest - width)
-            let outerRadius = max(1, crest + width * 0.58)
-            let attack = min(1, elapsed / 0.2)
-            context.opacity = attack * (1 - 0.50 * progress)
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .radialGradient(
-                Gradient(stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: Color(red: 0.31, green: 0.40, blue: 0.94).opacity(0.10), location: 0.30),
-                    .init(color: Color(red: 0.10, green: 0.65, blue: 0.90).opacity(0.23), location: 0.68),
-                    .init(color: Color(red: 0.25, green: 0.95, blue: 0.77).opacity(0.17), location: 0.88),
-                    .init(color: Color(red: 0.49, green: 0.96, blue: 0.88).opacity(0.30), location: 0.94),
-                    .init(color: Color(red: 0.25, green: 0.95, blue: 0.77).opacity(0.12), location: 0.97),
-                    .init(color: .clear, location: 1)
-                ]),
-                center: center, startRadius: innerRadius, endRadius: outerRadius))
-        }
-    }
-
-    private func light(origin: CGFloat, islandWidth: CGFloat, shoulder: CGFloat,
-                       elapsed: TimeInterval, running: Bool) -> some View {
+    private func light(origin: CGFloat, elapsed: TimeInterval, running: Bool, tint: Color) -> some View {
         Canvas { context, size in
             let fadeIn = min(1, elapsed / 0.24)
             let fadeOut = min(1, max(0, (IslandAlarmCue.lightDuration - elapsed) / 0.95))
-            let cyan = Color(red: 0.16, green: 0.78, blue: 1)
-            let blue = Color(red: 0.30, green: 0.47, blue: 1)
             var illumination = context
             let waveOpacity = fadeIn * fadeOut
             illumination.opacity = max(running ? 0.36 : 0, waveOpacity)
-            let contour = edgePath(in: size, origin: origin, islandWidth: islandWidth, flare: shoulder)
+            let contour = edgePath(in: size)
             var wash = illumination
             wash.addFilter(.blur(radius: 14))
-            wash.stroke(contour, with: .color(blue.opacity(0.65)), lineWidth: 30)
+            wash.stroke(contour, with: .color(tint.opacity(0.35)), lineWidth: 30)
             var halo = illumination
             halo.addFilter(.blur(radius: 4.5))
-            halo.stroke(contour, with: .color(cyan.opacity(0.9)), lineWidth: 7)
-            illumination.stroke(contour, with: .color(cyan.opacity(0.72)), lineWidth: 1.5)
+            halo.stroke(contour, with: .color(tint.opacity(0.75)), lineWidth: 7)
+            illumination.stroke(contour, with: .color(tint.opacity(0.55)), lineWidth: 1.5)
 
             guard !reduceMotion else { return }
             // A broad swell travels outward along the illuminated edge.
@@ -173,39 +163,130 @@ private struct MenuBarWave: View {
             for direction in [-1.0, 1.0] {
                 let center = origin + direction * distance
                 swell.stroke(contour, with: .linearGradient(
-                    Gradient(colors: [.clear, cyan.opacity(0.8), .white.opacity(0.9),
-                                      cyan.opacity(0.8), .clear]),
+                    Gradient(colors: [.clear, tint.opacity(0.55), tint.opacity(0.9),
+                                      tint.opacity(0.55), .clear]),
                     startPoint: CGPoint(x: center - spread, y: 0),
                     endPoint: CGPoint(x: center + spread, y: 0)), lineWidth: 8)
             }
         }
     }
 
-    private func edgePath(in size: CGSize, origin: CGFloat, islandWidth: CGFloat, flare: CGFloat, wrapsBottom: Bool = false) -> Path {
-        let left = origin - islandWidth / 2 - 1
-        let right = origin + islandWidth / 2 + 1
-        let top: CGFloat = 1.5
-        return Path { path in
-            path.move(to: CGPoint(x: 0, y: top))
-            path.addLine(to: CGPoint(x: left - flare, y: top))
-            path.addQuadCurve(to: CGPoint(x: left, y: top + flare),
-                              control: CGPoint(x: left, y: top))
-            if wrapsBottom {
-                let radius = min(8, islandWidth / 4)
-                path.addLine(to: CGPoint(x: left, y: size.height - radius))
-                path.addQuadCurve(to: CGPoint(x: left + radius, y: size.height),
-                                  control: CGPoint(x: left, y: size.height))
-                path.addLine(to: CGPoint(x: right - radius, y: size.height))
-                path.addQuadCurve(to: CGPoint(x: right, y: size.height - radius),
-                                  control: CGPoint(x: right, y: size.height))
-            } else {
-                path.addLine(to: CGPoint(x: left, y: size.height))
-                path.move(to: CGPoint(x: right, y: size.height))
-            }
-            path.addLine(to: CGPoint(x: right, y: top + flare))
-            path.addQuadCurve(to: CGPoint(x: right + flare, y: top),
-                              control: CGPoint(x: right, y: top))
-            path.addLine(to: CGPoint(x: size.width, y: top))
+    private func edgePath(in size: CGSize) -> Path {
+        Path { path in
+            path.move(to: CGPoint(x: 0, y: 2))
+            path.addLine(to: CGPoint(x: size.width, y: 2))
         }
+    }
+}
+
+
+private struct DisplayWaveOverlay: View {
+    @ObservedObject var service: IslandService
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { proxy in
+            if !reduceMotion, let arrival = service.waveArrival {
+                let origin = service.geometry.screenFrame.width / 2 + service.geometry.offsetX
+                let tint = Color(islandHex: service.waveStatus.tint) ?? .white
+                let protectedTop = service.geometry.notch.height + 64
+                TimelineView(.animation) { timeline in
+                    let elapsed = max(0, timeline.date.timeIntervalSince(arrival))
+                    displayWave(origin: origin, elapsed: elapsed, tint: tint, protectedTop: protectedTop,
+                                seed: arrival.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100))
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func displayWave(origin: CGFloat, elapsed: TimeInterval, tint: Color, protectedTop: CGFloat,
+                             seed: Double) -> some View {
+        Canvas { context, size in
+            let duration = 1.25
+            let progress = min(1, elapsed / duration)
+            let intensity = min(1, elapsed / 0.10) * min(1, max(0, (duration - elapsed) / 0.28))
+            let screen = Path(CGRect(origin: .zero, size: size))
+            context.clip(to: Path(CGRect(x: 0, y: protectedTop, width: size.width,
+                                         height: max(0, size.height - protectedTop))))
+
+            context.drawLayer { layer in
+                let fronts = (0..<2).map {
+                    wavefront(in: size, origin: origin, progress: progress, elapsed: elapsed, seed: seed, index: $0)
+                }
+                var glow = layer
+                glow.addFilter(.blur(radius: 19))
+                for (index, front) in fronts.enumerated() {
+                    glow.stroke(front, with: .color(tint.opacity(index == 0 ? 0.105 : 0.058)),
+                                lineWidth: index == 0 ? 49 : 33)
+                }
+                var crest = layer
+                crest.addFilter(.blur(radius: 5))
+                for (index, front) in fronts.enumerated() {
+                    let colors: [Color] = [.clear, tint.opacity(0.20), tint.opacity(0.06),
+                                           tint.opacity(0.25), tint.opacity(0.09), tint.opacity(0.19), .clear]
+                    let drift = sin(seed + elapsed * 1.3 + Double(index)) * size.width * 0.13
+                    crest.stroke(front, with: .linearGradient(
+                        Gradient(colors: colors),
+                        startPoint: CGPoint(x: drift - size.width * 0.24, y: 0),
+                        endPoint: CGPoint(x: drift + size.width * 1.24, y: 0)),
+                        lineWidth: index == 0 ? 3 : 2)
+                }
+
+                for index in 0..<23 {
+                    let phase = seed + Double(index) * 2.39996
+                    let fraction = (Double(index) + 0.5 + 0.42 * sin(phase)) / 23
+                    let drift = sin(phase * 1.9) * elapsed * 15
+                    let x = size.width * fraction + drift
+                    let y = waveHeight(at: fraction, in: size, origin: origin, progress: progress,
+                                       elapsed: elapsed, seed: seed, band: 0) - 17 - 35 * abs(cos(phase))
+                    let radius = 0.65 + 0.75 * abs(sin(phase))
+                    let opacity = 0.10 + 0.25 * pow(max(0, sin(phase + elapsed * 3)), 2)
+                    layer.fill(Path(ellipseIn: CGRect(x: x - radius, y: y - radius,
+                                                       width: radius * 2, height: radius * 2)),
+                               with: .color(tint.opacity(opacity)))
+                }
+
+                layer.blendMode = .destinationIn
+                let fadeEnd = min(1, 50 / max(1, size.height - protectedTop))
+                layer.fill(screen, with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black.opacity(intensity), location: fadeEnd),
+                        .init(color: .black.opacity(intensity), location: 1)
+                    ]),
+                    startPoint: CGPoint(x: 0, y: protectedTop),
+                    endPoint: CGPoint(x: 0, y: size.height)))
+            }
+        }
+    }
+
+    private func wavefront(in size: CGSize, origin: CGFloat, progress: Double, elapsed: TimeInterval,
+                           seed: Double, index: Int) -> Path {
+        Path { path in
+            for step in 0...96 {
+                let fraction = Double(step) / 96
+                let y = waveHeight(at: fraction, in: size, origin: origin, progress: progress,
+                                   elapsed: elapsed, seed: seed, band: Double(index))
+                let point = CGPoint(x: size.width * fraction, y: y)
+                if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+        }
+    }
+
+    private func waveHeight(at fraction: Double, in size: CGSize, origin: CGFloat, progress: Double,
+                            elapsed: TimeInterval, seed: Double, band: Double) -> CGFloat {
+        let travel = size.height * 1.42 * (1 - pow(1 - progress, 1.35))
+        let spread = max(1, max(origin, size.width - origin))
+        let lateral = (size.width * fraction - origin) / spread
+        let amplitude = min(size.height * 0.033, 35) * min(1, progress * 4)
+        let phase = seed * 0.79 + band * 0.68
+        let sweep = size.height * 0.12 * pow(abs(lateral), 1.5)
+        let drift = sin(phase * 0.6) * lateral * size.height * 0.045
+        let movement = sin(fraction * 8.9 + phase + elapsed * 1.8)
+            + 0.40 * sin(fraction * 18 + phase * 1.8 - elapsed * 1.3)
+            + 0.18 * sin(fraction * 31 + phase * 0.4 + elapsed * 1.1)
+        return travel - sweep + drift + amplitude * movement - band * (27 + 22 * progress)
     }
 }

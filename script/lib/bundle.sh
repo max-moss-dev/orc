@@ -11,7 +11,14 @@ SPARKLE_FRAMEWORK="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/Sparkle.xcframewor
 SPARKLE_BIN="$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin"
 
 app_version() { tr -d '[:space:]' <"$ROOT_DIR/VERSION"; }
-build_number() { git -C "$ROOT_DIR" rev-list --count HEAD; }
+build_number() {
+  if [[ -n "${ORC_BUILD_NUMBER:-}" ]]; then
+    [[ "$ORC_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "ORC_BUILD_NUMBER must be a positive integer." >&2; return 1; }
+    printf '%s\n' "$ORC_BUILD_NUMBER"
+  else
+    git -C "$ROOT_DIR" rev-list --count HEAD
+  fi
+}
 
 # Prints the real key, or nothing while the file is missing or still the placeholder.
 sparkle_public_key() {
