@@ -202,13 +202,8 @@ final class ClaudeCodeHooks {
     /// An open session between prompts: a quiet row, so every live session shows in the island.
     private func showIdle(source: IslandSource, project: String, timerKey: String, session: String, tint: String,
                           directory: String?, transcript: String?) {
-        var run = Run(startedAt: Date(), directory: directory, transcript: transcript, source: source, session: session)
-        run.lastEvent = Date()
-        idles[timerKey] = run
-        let location = directory.map { (URL(fileURLWithPath: $0).path as NSString).abbreviatingWithTildeInPath }
-        var content = IslandContent(icon: source.icon, title: "\(source.name) · \(project)", subtitle: ["Idle", location].compactMap { $0 }.joined(separator: " · "), tint: tint)
-        content.level = .ambient
-        IslandService.shared.update(appID: source.id, key: "idle-\(session)", content: content)
+        // Idle rows are no longer shown: open sessions between prompts stay out of the island.
+        IslandService.shared.end(appID: source.id, key: "idle-\(session)", announceStop: false)
     }
 
     /// The text the hook prints: a decision for `PermissionRequest`, else nothing.
@@ -269,6 +264,8 @@ final class ClaudeCodeHooks {
             var dialog = IslandContent(icon: "questionmark.bubble.fill", title: "\(source.name) · \(project) asks", subtitle: question, tint: tint,
                                     actions: options.enumerated().map { .init(id: "opt-\($0.offset)", title: $0.element) })
             dialog.level = .attention
+            // Labelled option buttons need the alarm layout; the compact row draws their titles over the text.
+            dialog.alarm = true
             let answer = await IslandIngress.shared.ask(source: source, key: ask, content: dialog, timeout: Self.answerSeconds)
             guard let answer, answer.hasPrefix("opt-"), let index = Int(answer.dropFirst(4)), options.indices.contains(index) else { return "" }
             var updated = input
