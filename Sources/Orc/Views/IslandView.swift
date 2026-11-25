@@ -1400,7 +1400,7 @@ private struct IslandInlineReply: View {
     @State private var draft = ""
     @State private var images: [URL] = []
     @State private var failed = false
-    @State private var pasteMonitor: Any?
+    @State private var note: String?
 
     private var destination: AgentSessionDestination? { content.sessionDestination }
     private var canReply: Bool { destination?.resumeCommand != nil }
@@ -1456,10 +1456,13 @@ private struct IslandInlineReply: View {
                     .frame(height: 50)
                 }
                 HStack(spacing: 8) {
-                    TextField("Reply or paste an image…", text: $draft)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .onSubmit { send(draft, withImages: true) }
+                    ZStack(alignment: .leading) {
+                        if draft.isEmpty {
+                            Text("Reply or paste an image…").font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.4)).allowsHitTesting(false)
+                        }
+                        IslandReplyField(text: $draft, onSubmit: { send(draft, withImages: true) }, onPasteImage: pasteImage)
+                    }
+                    .frame(height: 22)
                     Button { send(draft, withImages: true) } label: {
                         Image(systemName: "arrow.up.circle.fill").font(.system(size: 22))
                     }
@@ -1470,6 +1473,9 @@ private struct IslandInlineReply: View {
                 .padding(.leading, 12).padding(.trailing, 5).frame(height: 36)
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.10)))
                 .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in attach(providers); return true }
+                if let note {
+                    Text(note).font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
+                }
                 if failed {
                     Text("Could not find the agent command.").font(.system(size: 11)).foregroundStyle(.red.opacity(0.9))
                 }
@@ -1480,36 +1486,23 @@ private struct IslandInlineReply: View {
         .padding(.top, 4)
         .padding(.bottom, 10)
         .frame(height: extra, alignment: .top)
-        .onAppear { startPasteMonitor() }
-        .onDisappear { stopPasteMonitor() }
     }
 
-    /// ⌘V with an image on the clipboard (and no text) attaches it; text pastes as usual.
-    private func startPasteMonitor() {
-        guard pasteMonitor == nil else { return }
-        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-                  event.charactersIgnoringModifiers == "v", event.window is IslandPanel else { return event }
-            let board = NSPasteboard.general
-            guard board.string(forType: .string) == nil else { return event }
-            var added = false
-            if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
-                for url in urls where UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true {
-                    images.append(url); added = true
-                }
+    /// An image on the clipboard (and no text) is attached; false leaves the paste to the text field.
+    private func pasteImage() -> Bool {
+        let board = NSPasteboard.general
+        var added = false
+        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+            for url in urls where UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true {
+                images.append(url); added = true
             }
-            if !added, let image = (board.readObjects(forClasses: [NSImage.self]) as? [NSImage])?.first,
-               let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                let url = Self.folder().appendingPathComponent("\(UUID().uuidString).png")
-                if (try? png.write(to: url)) != nil { images.append(url); added = true }
-            }
-            return added ? nil : event
         }
-    }
-
-    private func stopPasteMonitor() {
-        if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
-        pasteMonitor = nil
+        if !added, board.string(forType: .string) == nil, let image = (board.readObjects(forClasses: [NSImage.self]) as? [NSImage])?.first,
+           let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            let url = Self.folder().appendingPathComponent("\(UUID().uuidString).png")
+            if (try? png.write(to: url)) != nil { images.append(url); added = true }
+        }
+        return added
     }
 
     /// Bold, italics, code and links rendered; line breaks and list dashes kept as written.
@@ -1522,6 +1515,12 @@ private struct IslandInlineReply: View {
             result[run.range].backgroundColor = .white.opacity(0.12)
         }
         return result
+    }
+
+    /// A copy in the island's own folder, so the agent can read it wherever the original sat.
+    private static func copy(of url: URL) -> URL {
+        let target = folder().appendingPathComponent("\(UUID().uuidString)-\(url.lastPathComponent)")
+        return (try? FileManager.default.copyItem(at: url, to: target)) != nil ? target : url
     }
 
     private static func folder() -> URL {
@@ -1557,6 +1556,81 @@ private struct IslandInlineReply: View {
         guard !typed.isEmpty || !attached.isEmpty, let destination else { return }
         var message = typed.isEmpty ? "See the attached image." : typed
         if !attached.isEmpty { message += "\n\n" + attached.map { "Image: \($0.path)" }.joined(separator: "\n") }
-        if destination.send(message) { sent() } else { failed = true }
+        switch destination.send(message) {
+        case .started: sent()
+        case .handedToApp:
+            note = "Copied. Paste it into the session (⌘V)."
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { sent() }
+        case .failed: failed = true
+        }
+    }
+}
+
+
+/// A one-line text field that sends on Return and lets the owner take an image off the clipboard when pasting.
+private struct IslandReplyField: NSViewRepresentable {
+    @Binding var text: String
+    var onSubmit: () -> Void
+    var onPasteImage: () -> Bool
+
+    final class Field: NSTextView {
+        var onSubmit: () -> Void = {}
+        var onPasteImage: () -> Bool = { false }
+
+        override func paste(_ sender: Any?) {
+            if onPasteImage() { return }
+            pasteAsPlainText(sender)
+        }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "v" {
+                paste(nil)
+                return true
+            }
+            return super.performKeyEquivalent(with: event)
+        }
+
+        override func keyDown(with event: NSEvent) {
+            if event.keyCode == 36 || event.keyCode == 76, !event.modifierFlags.contains(.shift) { onSubmit() } else { super.keyDown(with: event) }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: IslandReplyField
+        init(_ parent: IslandReplyField) { self.parent = parent }
+        func textDidChange(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView else { return }
+            parent.text = view.string
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let view = Field()
+        view.delegate = context.coordinator
+        view.isRichText = false
+        view.allowsUndo = true
+        view.drawsBackground = false
+        view.font = .systemFont(ofSize: 12.5)
+        view.textColor = .white
+        view.insertionPointColor = .white
+        view.textContainerInset = NSSize(width: 0, height: 3)
+        view.isHorizontallyResizable = true
+        view.textContainer?.widthTracksTextView = false
+        view.textContainer?.containerSize = NSSize(width: 10_000, height: 22)
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = false
+        scroll.documentView = view
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let view = scroll.documentView as? Field else { return }
+        view.onSubmit = onSubmit
+        view.onPasteImage = onPasteImage
+        if view.string != text { view.string = text }
     }
 }

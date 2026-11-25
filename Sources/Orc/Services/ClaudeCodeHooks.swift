@@ -35,28 +35,46 @@ struct AgentSessionDestination: Equatable, Sendable {
         }
     }
 
-    /// Sends `text` to the session as its next prompt, the way `claude -p --resume` / `codex exec resume` do. The reply
-    /// shows in the island through the same hooks as any other turn. False when the agent's command is not found.
-    @discardableResult
-    func send(_ text: String) -> Bool {
-        guard let id = UUID(uuidString: session)?.uuidString.lowercased() else { return false }
+    enum SendResult { case started, handedToApp, failed }
+
+    /// A session the Claude app owns (it has a record in the app's session store). A second process resuming it would
+    /// run in parallel with the app and the app would never show the turn.
+    var isDesktopSession: Bool {
+        source == "claude-code" && (session.hasPrefix("local_") || mappedClaudeDesktopURL() != nil)
+    }
+
+    /// Sends `text` to the session as its next prompt. A terminal session is resumed headless (`claude -p --resume`,
+    /// `codex exec resume`) and answers through the same hooks as any turn. A session owned by the Claude app cannot be
+    /// reached from outside: the text goes to the clipboard and the session opens, to paste it there.
+    @MainActor func send(_ text: String) -> SendResult {
+        if isDesktopSession {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            open()
+            return .handedToApp
+        }
+        guard let id = UUID(uuidString: session)?.uuidString.lowercased() else { return .failed }
         let tool: String, arguments: [String]
         switch source {
         case "claude-code": (tool, arguments) = ("claude", ["-p", text, "--resume", id])
         case "codex": (tool, arguments) = ("codex", ["exec", "resume", id, text])
-        default: return false
+        default: return .failed
         }
-        guard let executable = CLILocator.find(tool) else { return false }
+        guard let executable = CLILocator.find(tool) else { return .failed }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        // Orc may itself have been started from an agent session: its variables would make the child act as part of it.
+        process.environment = ProcessInfo.processInfo.environment.filter {
+            !($0.key.hasPrefix("CLAUDE") || $0.key.hasPrefix("ANTHROPIC") || $0.key.hasPrefix("CODEX"))
+        }.merging(["PATH": (CLILocator.searchDirectories() + ["/usr/bin", "/bin"]).joined(separator: ":")]) { _, new in new }
         if let directory = projectURL?.path, FileManager.default.fileExists(atPath: directory) {
             process.currentDirectoryURL = URL(fileURLWithPath: directory)
         }
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        return (try? process.run()) != nil
+        return (try? process.run()) != nil ? .started : .failed
     }
 
     var mayOpenSession: Bool { desktopURL != nil || resumeCommand != nil }
@@ -84,7 +102,7 @@ struct AgentSessionDestination: Equatable, Sendable {
         }
     }
 
-    private func mappedClaudeDesktopURL() -> URL? {
+    func mappedClaudeDesktopURL() -> URL? {
         let root = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions", isDirectory: true)
         guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey],
