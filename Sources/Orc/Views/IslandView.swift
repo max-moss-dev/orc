@@ -1607,7 +1607,7 @@ private struct IslandReplyField: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let view = Field()
+        let view = Field(frame: NSRect(x: 0, y: 0, width: 300, height: 22))
         view.delegate = context.coordinator
         view.isRichText = false
         view.allowsUndo = true
@@ -1616,12 +1616,18 @@ private struct IslandReplyField: NSViewRepresentable {
         view.textColor = .white
         view.insertionPointColor = .white
         view.textContainerInset = NSSize(width: 0, height: 3)
+        // One line that scrolls sideways; the view must have a real size or it cannot be clicked.
+        view.minSize = NSSize(width: 0, height: 22)
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: 22)
+        view.isVerticallyResizable = false
         view.isHorizontallyResizable = true
+        view.autoresizingMask = [.width]
         view.textContainer?.widthTracksTextView = false
-        view.textContainer?.containerSize = NSSize(width: 10_000, height: 22)
+        view.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: 22)
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = false
+        scroll.hasHorizontalScroller = false
         scroll.documentView = view
         return scroll
     }

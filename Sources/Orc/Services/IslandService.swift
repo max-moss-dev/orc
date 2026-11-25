@@ -387,7 +387,23 @@ final class IslandService: ObservableObject {
     func activity(for appID: UUID) -> Activity? { live.first { $0.appID == appID } }
 
     /// Activities that wait for the user, newest first: the Waiting page.
-    var waiting: [Activity] { activities.filter(\.waits) }
+    var waiting: [Activity] { activities.filter { $0.waits && !isSuperseded($0) } }
+
+    /// An agent session is one row: its Idle row gives way to anything newer (working, done, waiting), and a "waiting for
+    /// your input" row gives way to the session's Done row.
+    private func isSuperseded(_ activity: Activity) -> Bool {
+        guard IslandIngress.shared.agentSourceIDs.contains(activity.appID),
+              let dash = activity.key.firstIndex(of: "-") else { return false }
+        let kind = activity.key[..<dash], session = activity.key[activity.key.index(after: dash)...]
+        let others: [String]
+        switch kind {
+        case "idle": others = ["work", "done", "wait", "ask"]
+        case "wait": others = ["done"]
+        default: return false
+        }
+        let siblings = Set(others.map { "\($0)-\(session)" })
+        return activities.contains { other in other.appID == activity.appID && siblings.contains(other.key) }
+    }
     #if DEBUG
     static let sessionPreviewKey = "agent-session-preview"
     #endif
@@ -478,7 +494,7 @@ final class IslandService: ObservableObject {
 
     /// Running processes on show: not closed by the user, and not paused (`playing: false`, playback or a timer) unless
     /// paused ones are kept.
-    private var live: [Activity] { activities.filter { !$0.waits && isShown($0) } }
+    private var live: [Activity] { activities.filter { !$0.waits && isShown($0) && !isSuperseded($0) } }
 
     private func isShown(_ activity: Activity) -> Bool {
         if activity.waits { return true }

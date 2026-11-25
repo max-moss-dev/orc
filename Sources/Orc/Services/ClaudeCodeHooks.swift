@@ -35,6 +35,14 @@ struct AgentSessionDestination: Equatable, Sendable {
         }
     }
 
+    @MainActor private static func key(_ code: CGKeyCode, command: Bool) {
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            if command { event?.flags = .maskCommand }
+            event?.post(tap: .cghidEventTap)
+        }
+    }
+
     enum SendResult { case started, handedToApp, failed }
 
     /// A session the Claude app owns (it has a record in the app's session store). A second process resuming it would
@@ -51,6 +59,17 @@ struct AgentSessionDestination: Equatable, Sendable {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
             open()
+            // With Accessibility access Orc pastes and sends it in the app, once the app is in front.
+            if AXIsProcessTrusted() {
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 1_300_000_000)
+                    guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.anthropic.claudefordesktop" else { return }
+                    Self.key(9, command: true)
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    Self.key(36, command: false)
+                }
+                return .started
+            }
             return .handedToApp
         }
         guard let id = UUID(uuidString: session)?.uuidString.lowercased() else { return .failed }
