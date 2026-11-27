@@ -18,15 +18,25 @@ struct IslandView: View {
     private var shift: CGFloat { service.centerShift(in: store) }
     private var radius: CGFloat { IslandService.radius(for: phase) }
     /// The shoulders into the menu bar widen as the island grows, so the top morphs with the body.
-    private var shoulder: CGFloat { phase == .open || phase == .banner ? IslandGeometry.flare : phase == .preview ? 9 : phase == .idle ? 0 : 6 }
+    private var shoulder: CGFloat {
+        if phase == .helipad { return 6 + (IslandGeometry.flare - 6) * padReach }
+        return phase == .open || phase == .banner ? IslandGeometry.flare : phase == .preview ? 9 : phase == .idle ? 0 : 6
+    }
+    /// How far the landing pad is out (0 to 1), for its glow and shoulders.
+    private var padReach: CGFloat {
+        guard phase == .helipad, let pad = service.helipad else { return 0 }
+        return pad.stage == .approaching ? pad.proximity : 1
+    }
     private var showsHandle: Bool { phase == .idle && service.showsIdleHandle(in: store) }
     private var hidden: Bool { phase == .idle && !geometry.hasNotch && !showsHandle }
-    private var lifted: Bool { phase == .open || phase == .banner }
+    private var lifted: Bool { phase == .open || phase == .banner || padReach > 0.5 }
     /// The animation for a change is the one for where it is going: open and the announcement spring out with a bounce,
     /// settling into the closed island is gentle, going away is fast.
     private var motion: Animation {
         switch phase {
         case .open, .banner: IslandMotion.open
+        // Follows the pointer: soft enough to feel like it reaches for the file, quick enough not to lag behind.
+        case .helipad: IslandMotion.helipad
         case .preview: IslandMotion.preview
         case .compact, .hud: IslandMotion.state
         case .idle: IslandMotion.close
@@ -40,9 +50,23 @@ struct IslandView: View {
             IslandShape(radius: radius, flare: IslandGeometry.flare, shoulder: shoulder, minimum: geometry.hasNotch ? geometry.notch : .zero)
                     .fill(.black)
                     .frame(width: size.width + IslandGeometry.flare * 2, height: size.height)
+                    // Lamplight: open, the black warms into a faint ember toward the bottom edge. The top stays pure
+                    // black so it still melts into the camera notch.
+                    .overlay {
+                        IslandShape(radius: radius, flare: IslandGeometry.flare, shoulder: shoulder,
+                                    minimum: geometry.hasNotch ? geometry.notch : .zero)
+                            .fill(LinearGradient(stops: [.init(color: .clear, location: 0.45),
+                                                         .init(color: IslandLamp.ember.opacity(0.55), location: 1)],
+                                                 startPoint: .top, endPoint: .bottom))
+                            .opacity(phase == .open ? 1 : 0)
+                            .allowsHitTesting(false)
+                    }
                     .scaleEffect(x: hidden ? 0.2 : 1, y: hidden ? 0.1 : 1, anchor: .top)
-                    // Open, the island floats a little over what is below it.
+                    // Open, the island floats a little over what is below it, with a soft warm halo like a lamp's.
                     .shadow(color: .black.opacity(lifted ? 0.45 : 0), radius: lifted ? 14 : 0, y: lifted ? 6 : 0)
+                    .shadow(color: IslandLamp.glow.opacity(phase == .open ? 0.09 : 0), radius: 26, y: 10)
+                    // A carried file warms the pad: a soft glow that grows as it comes closer, brightest when armed.
+                    .shadow(color: IslandMediaStyle.accent.opacity(padGlow), radius: 10 + 14 * padReach, y: 4)
                     .offset(x: shift)
                     .opacity(hidden ? 0 : 1)
             VStack(spacing: 0) {
@@ -54,7 +78,7 @@ struct IslandView: View {
                                 guard let destination = session.content.sessionDestination else { return }
                                 service.openAgentSession(destination, store: store)
                             }
-                            .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.10)))
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(IslandLamp.warm.opacity(0.10)))
                             .padding(.horizontal, 14)
                             .transition(OrcMotion.arrive)
                         }
@@ -66,7 +90,11 @@ struct IslandView: View {
                         }
                         .transition(.opacity)
                     }
-                    if phase == .preview, let shown = service.compactActivity {
+                    if phase == .helipad, let pad = service.helipad {
+                        IslandHelipadView(helipad: pad)
+                            .frame(height: contentHeight)
+                            .transition(.opacity)
+                    } else if phase == .preview, let shown = service.compactActivity {
                         IslandPreviewLine(activity: shown, app: store.allMiniApps.first { $0.id == shown.appID })
                             .transition(OrcMotion.arrive)
                             .contentShape(Rectangle())
@@ -98,13 +126,19 @@ struct IslandView: View {
         max(0, size.height - geometry.notch.height)
     }
 
+    private var padGlow: Double {
+        guard phase == .helipad, let pad = service.helipad else { return 0 }
+        if pad.stage != .approaching { return 0.5 }
+        return pad.armed ? 0.6 : 0.35 * pad.proximity
+    }
+
     /// The row level with the camera, reserved for compact activity and system HUDs.
     @ViewBuilder private var topStrip: some View {
         Group {
             if phase == .open {
                 navigation.transition(.opacity)
             } else if showsHandle {
-                Capsule().fill(.white.opacity(0.42)).frame(width: 20, height: 2)
+                Capsule().fill(IslandLamp.warm.opacity(0.42)).frame(width: 20, height: 2)
                     .accessibilityLabel("Open Orc notch")
             } else if phase == .hud, let hud = service.hud { hudRow(hud) }
             else if phase == .compact || phase == .preview, let first = service.compactActivity { compactRow(first) } else { Color.clear }
@@ -142,14 +176,14 @@ struct IslandView: View {
                     }
                 }
                 Text(title)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.72))
+                    .font(IslandLamp.title(12))
+                    .foregroundStyle(IslandLamp.cream.opacity(0.82))
                     .lineLimit(1)
                     .help(title)
                     .accessibilityAddTraits(.isHeader)
                 if page == .overview, !settings, !service.waiting.isEmpty {
                     Circle()
-                        .fill(Color(islandHex: service.waiting.first?.content.displayTint) ?? .white)
+                        .fill(Color(islandHex: service.waiting.first?.content.displayTint) ?? IslandLamp.cream)
                         .frame(width: 5, height: 5)
                         .padding(.leading, 4)
                         .accessibilityLabel("\(service.waiting.count) need attention")
@@ -206,9 +240,9 @@ struct IslandView: View {
         let ear = service.hudEar
         return HStack(spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: hud.icon).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                Image(systemName: hud.icon).font(.system(size: 13, weight: .semibold)).foregroundStyle(IslandLamp.cream)
                     .frame(width: 18).compatSymbolReplace()
-                Text(hud.label).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white).lineLimit(1).fixedSize()
+                Text(hud.label).font(.system(size: 12, weight: .semibold)).foregroundStyle(IslandLamp.cream).lineLimit(1).fixedSize()
             }
             .padding(.leading, IslandGeometry.earPadding)
             .frame(width: ear, alignment: .leading)
@@ -216,13 +250,13 @@ struct IslandView: View {
             Group {
                 if let level = hud.level {
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.2))
-                        Capsule().fill(Color.white).frame(width: max(5, IslandGeometry.hudBar * level))
+                        Capsule().fill(IslandLamp.warm.opacity(0.2))
+                        Capsule().fill(IslandLamp.cream).frame(width: max(5, IslandGeometry.hudBar * level))
                     }
                     .frame(width: IslandGeometry.hudBar, height: 5)
                     .animation(OrcMotion.snappy, value: level)
                 } else {
-                    Text(hud.text).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.8)).lineLimit(1).fixedSize()
+                    Text(hud.text).font(.system(size: 12, weight: .semibold)).foregroundStyle(IslandLamp.cream.opacity(0.8)).lineLimit(1).fixedSize()
                 }
             }
             .padding(.trailing, IslandGeometry.earPadding)
@@ -286,7 +320,10 @@ struct IslandView: View {
         } else if item == .launcher {
             IslandLauncher(service: service, store: store)
         } else if let app = item.appID.flatMap({ id in store.allMiniApps.first { $0.id == id } }) {
-            if app.runtimeID == "token-usage" {
+            if app.runtimeID == CoreMiniApps.mediaID {
+                // Native, not a web page: dragging the real file out with a card under the pointer needs AppKit.
+                IslandMediaShelf(app: app, service: service, store: store, visible: visible)
+            } else if app.runtimeID == "token-usage" {
                 if visible {
                     VStack(spacing: 0) {
                         agentTabs(showingTokens: true)
@@ -315,10 +352,12 @@ struct IslandView: View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(selected ? 1 : 0.62))
-                .padding(.horizontal, 10)
+                .foregroundStyle(IslandLamp.cream.opacity(selected ? 1 : 0.62))
+                .padding(.horizontal, 12)
                 .frame(height: 26)
-                .background(Capsule().fill(.white.opacity(selected ? 0.16 : 0.06)))
+                .background(Capsule().fill(IslandLamp.warm.opacity(selected ? 0.15 : 0.05)))
+                .overlay(Capsule().strokeBorder(IslandLamp.warm.opacity(selected ? 0.12 : 0), lineWidth: 0.5))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -348,13 +387,14 @@ private struct IslandHeaderButton: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(hovering || selected ? 1 : 0.62))
-                .frame(width: 23, height: 23)
-                .background(Circle().fill(.white.opacity(hovering || selected ? 0.12 : 0)))
+                .foregroundStyle(selected ? IslandLamp.glow : IslandLamp.cream.opacity(hovering ? 1 : 0.62))
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(IslandLamp.warm.opacity(hovering ? 0.13 : selected ? 0.09 : 0)))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .animation(IslandLamp.hover, value: hovering)
         .help(title)
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -380,15 +420,15 @@ private struct NativeIslandCard: View {
                     IslandArtwork(source: image, size: IslandGeometry.mediaArtwork, radius: 12)
                 } else {
                     Image(systemName: content.displayIcon ?? "music.note")
-                        .font(.system(size: 22, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
+                        .font(.system(size: 22, weight: .semibold)).foregroundStyle(IslandLamp.cream.opacity(0.7))
                         .frame(width: IslandGeometry.mediaArtwork, height: IslandGeometry.mediaArtwork)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.08)))
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(IslandLamp.warm.opacity(0.08)))
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(content.title.isEmpty ? app.name : content.title)
-                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                        .font(IslandLamp.title(14)).foregroundStyle(IslandLamp.cream).lineLimit(1)
                     if let subtitle = content.subtitle {
-                        Text(subtitle).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                        Text(subtitle).font(.system(size: 12, weight: .medium)).foregroundStyle(IslandLamp.cream.opacity(0.55)).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 8)
@@ -403,8 +443,8 @@ private struct NativeIslandCard: View {
                     }
                     GeometryReader { proxy in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.14))
-                            Capsule().fill(Color.white.opacity(0.85)).frame(width: max(3, proxy.size.width * progress))
+                            Capsule().fill(IslandLamp.warm.opacity(0.14))
+                            Capsule().fill(IslandLamp.warm.opacity(0.85)).frame(width: max(3, proxy.size.width * progress))
                         }
                     }
                     .frame(height: 4)
@@ -414,7 +454,7 @@ private struct NativeIslandCard: View {
                     }
                 }
                 .font(.system(size: 11, weight: .medium).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(IslandLamp.cream.opacity(0.55))
                 .frame(height: 14)
             }
             HStack(spacing: 18) {
@@ -430,7 +470,7 @@ private struct NativeIslandCard: View {
     }
 
     private var statusBody: some View {
-        let tint = Color(islandHex: content?.displayTint) ?? .white
+        let tint = Color(islandHex: content?.displayTint) ?? IslandLamp.cream
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 if let image = content?.image {
@@ -439,28 +479,28 @@ private struct NativeIslandCard: View {
                     Image(systemName: content?.displayIcon ?? (app.icon.isEmpty ? "app.dashed" : app.icon))
                         .font(.system(size: 20, weight: .semibold)).foregroundStyle(tint)
                         .frame(width: 38, height: 38)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.08)))
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(IslandLamp.warm.opacity(0.08)))
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(content?.title.isEmpty == false ? content!.title : app.name)
-                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                        .font(IslandLamp.title(14)).foregroundStyle(IslandLamp.cream).lineLimit(1)
                     if let subtitle = content?.subtitle {
-                        Text(subtitle).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                        Text(subtitle).font(.system(size: 12)).foregroundStyle(IslandLamp.cream.opacity(0.6)).lineLimit(1)
                     } else if content == nil {
-                        Text("Nothing running").font(.system(size: 12)).foregroundStyle(.white.opacity(0.45))
+                        Text("Nothing running").font(.system(size: 12)).foregroundStyle(IslandLamp.cream.opacity(0.45))
                     }
                 }
                 Spacer(minLength: 8)
                 if let content {
                     IslandLiveText(content: content) { text in
-                        Text(text).font(.system(size: 18, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
+                        Text(text).font(IslandLamp.title(18).monospacedDigit()).foregroundStyle(IslandLamp.cream)
                     }
                 }
             }
             if let progress = content?.progress {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.12))
+                        Capsule().fill(IslandLamp.warm.opacity(0.12))
                         Capsule().fill(tint).frame(width: proxy.size.width * progress)
                     }
                 }
@@ -474,8 +514,8 @@ private struct NativeIslandCard: View {
                                 .labelStyle(IslandActionLabelStyle(hasIcon: action.icon != nil))
                                 .font(.system(size: 12, weight: .medium))
                                 .padding(.horizontal, 12).frame(height: 26)
-                                .background(Capsule().fill(Color.white.opacity(0.12)))
-                                .foregroundStyle(.white)
+                                .background(Capsule().fill(IslandLamp.warm.opacity(0.12)))
+                                .foregroundStyle(IslandLamp.cream)
                         }
                         .buttonStyle(.plain)
                     }
@@ -504,13 +544,15 @@ private struct IslandOverview: View {
     var body: some View {
         let rows = sessionsOnly ? service.sessionActivities : service.overviewActivities
         if rows.isEmpty, sessionsOnly {
-            IslandEmptyState(title: "No agent sessions", action: "Connect agents") {
+            IslandEmptyState(icon: "terminal", title: "No agent sessions", action: "Connect agents") {
                 withAnimation(IslandMotion.swipe) { service.showingSettings = true }
             }
+            .modifier(IslandMotion.Stagger(index: 0, shown: shown))
         } else if rows.isEmpty {
-            IslandEmptyState(title: "No live activity", action: "Browse apps") {
+            IslandEmptyState(icon: "moon.stars", title: "All quiet", action: "Browse apps") {
                 withAnimation(IslandMotion.swipe) { service.select(.launcher, store: store) }
             }
+            .modifier(IslandMotion.Stagger(index: 0, shown: shown))
         } else {
             let apps = sessionsOnly ? [] : service.activeMiniApps(in: store)
             let showAgentSessions = !sessionsOnly && service.hasRunningAgentSessions
@@ -553,13 +595,7 @@ private struct IslandOverview: View {
         Button {
             withAnimation(IslandMotion.swipe) { action() }
         } label: {
-            Label(title, systemImage: icon)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.88))
-                .lineLimit(1)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(Capsule().fill(.white.opacity(0.10)))
+            IslandChipLabel(title: title, icon: icon)
         }
         .buttonStyle(.plain)
         .help("Open \(title)")
@@ -571,8 +607,10 @@ private struct IslandOverview: View {
                 IslandActivityRow(activity: activity, app: store.miniApp(with: activity.appID), service: service,
                                   store: store, prominent: index == 0)
                     .overlay(alignment: .bottom) {
+                        // A hairline that starts under the text, not the icon, so the icons read as one column.
                         if index < rows.count - 1 {
-                            Rectangle().fill(.white.opacity(0.08)).frame(height: 1)
+                            Rectangle().fill(IslandLamp.warm.opacity(0.07)).frame(height: 0.5)
+                                .padding(.leading, 44)
                                 .offset(y: IslandGeometry.overviewSpacing / 2)
                                 .allowsHitTesting(false)
                         }
@@ -586,27 +624,67 @@ private struct IslandOverview: View {
     }
 }
 
+/// Nothing to show: a small lamp-lit mark, a calm title and the one action that fills the space.
 private struct IslandEmptyState: View {
+    let icon: String
     let title: String
     let action: String
     let perform: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(IslandLamp.glow)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(RadialGradient(colors: [IslandLamp.glow.opacity(0.22), IslandLamp.glow.opacity(0.06)],
+                                                         center: .center, startRadius: 0, endRadius: 13)))
+                .accessibilityHidden(true)
             Text(title)
-                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.55))
-            Spacer(minLength: 0)
+                .font(IslandLamp.title(13, .medium)).foregroundStyle(IslandLamp.cream.opacity(0.7))
+                .lineLimit(1)
+            Spacer(minLength: 8)
             Button(action: perform) {
-                Label(action, systemImage: "chevron.right")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .padding(.vertical, 7)
-                    .contentShape(Rectangle())
+                HStack(spacing: 4) {
+                    Text(action)
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(IslandLamp.cream.opacity(hovering ? 1 : 0.85))
+                .padding(.horizontal, 11)
+                .frame(height: 24)
+                .background(Capsule().fill(IslandLamp.warm.opacity(hovering ? 0.16 : 0.09)))
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .animation(IslandLamp.hover, value: hovering)
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 16)
         .frame(height: IslandGeometry.emptyHeight)
+    }
+}
+
+/// A pill naming an app in the overview's strip: its symbol in the lamp colour, the name in cream.
+private struct IslandChipLabel: View {
+    let title: String
+    let icon: String
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(IslandLamp.glow.opacity(0.9))
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(IslandLamp.cream.opacity(hovering ? 1 : 0.86))
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 11)
+        .frame(height: 28)
+        .background(Capsule().fill(IslandLamp.warm.opacity(hovering ? 0.14 : 0.08)))
+        .overlay(Capsule().strokeBorder(IslandLamp.warm.opacity(0.08), lineWidth: 0.5))
+        .contentShape(Capsule())
+        .onHover { hovering = $0 }
+        .animation(IslandLamp.hover, value: hovering)
     }
 }
 
@@ -654,20 +732,25 @@ private struct IslandLauncherTile: View {
         Button(action: perform) {
             VStack(spacing: 6) {
                 Image(systemName: icon.isEmpty ? "app.dashed" : icon)
-                    .font(.system(size: 16, weight: .semibold)).foregroundStyle(.white.opacity(0.9))
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(hovering ? IslandLamp.glow : IslandLamp.cream.opacity(0.9))
                     .frame(width: 26, height: 26)
                     .overlay(alignment: .bottomTrailing) {
-                        if running { Circle().fill(Color.green).frame(width: 8, height: 8).overlay(Circle().stroke(Color.black, lineWidth: 1.5)) }
+                        if running {
+                            Circle().fill(Color(red: 0.5, green: 0.86, blue: 0.56)).frame(width: 7, height: 7)
+                                .overlay(Circle().stroke(Color.black, lineWidth: 1.5))
+                                .offset(x: 2, y: 1)
+                        }
                     }
 
                 HStack(spacing: 3) {
-                    if tracked { Image(systemName: "pin.fill").font(.system(size: 8)) }
-                    Text(name).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                    if tracked { Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(IslandLamp.glow.opacity(0.85)) }
+                    Text(name).font(.system(size: 11, weight: .medium)).lineLimit(1)
                 }
-                .foregroundStyle(.white.opacity(0.78))
+                .foregroundStyle(IslandLamp.cream.opacity(hovering ? 0.95 : 0.74))
             }
             .frame(maxWidth: .infinity, minHeight: IslandGeometry.launcherTile)
-            .background(RoundedRectangle(cornerRadius: 9).fill(.white.opacity(hovering ? 0.10 : 0)))
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(IslandLamp.warm.opacity(hovering ? 0.09 : 0)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -675,7 +758,7 @@ private struct IslandLauncherTile: View {
         .help("Open \(name)")
         .accessibilityValue(running ? "Running" : tracked ? "Kept in notch" : "")
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(IslandLamp.hover, value: hovering)
     }
 }
 
@@ -699,16 +782,16 @@ private struct IslandActivityRow: View {
     /// An alarm or a question is never cut short: full title and text, and buttons that say what they do.
     private var alarmBody: some View {
         let content = activity.content
-        let tint = Color(islandHex: content.displayTint) ?? .white
+        let tint = Color(islandHex: content.displayTint) ?? IslandLamp.cream
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 leading(content, tint: tint)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(content.title.isEmpty ? app?.name ?? "" : content.title)
-                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                        .font(IslandLamp.title(14)).foregroundStyle(IslandLamp.cream)
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Text(content.subtitle ?? app?.name ?? "")
-                        .font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.6))
+                        .font(.system(size: 11.5)).foregroundStyle(IslandLamp.cream.opacity(0.6))
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 4)
@@ -734,7 +817,7 @@ private struct IslandActivityRow: View {
 
     private var rowBody: some View {
         let content = activity.content
-        let tint = Color(islandHex: content.displayTint) ?? .white
+        let tint = Color(islandHex: content.displayTint) ?? IslandLamp.cream
         let usage = service.tokenUsageLabel(for: activity)
         let detail = [usage, content.subtitle ?? app?.name].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 0) {
@@ -742,11 +825,11 @@ private struct IslandActivityRow: View {
                 leading(content, tint: tint)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(content.title.isEmpty ? app?.name ?? "" : content.title)
-                        .font(.system(size: prominent ? 16 : 12, weight: .semibold))
-                        .foregroundStyle(.white).lineLimit(1)
+                        .font(prominent ? IslandLamp.title(16) : .system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(IslandLamp.cream).lineLimit(1)
                     if !detail.isEmpty {
                         Text(detail)
-                            .font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                            .font(.system(size: 11)).foregroundStyle(IslandLamp.cream.opacity(0.55)).lineLimit(1)
                     }
                 }
                 .layoutPriority(1)
@@ -756,8 +839,8 @@ private struct IslandActivityRow: View {
                 } else {
                     IslandLiveText(content: content) { text in
                         Text(text)
-                            .font(.system(size: prominent ? 16 : 12, weight: .medium)).monospacedDigit()
-                            .foregroundStyle(activity.waits ? tint : .white.opacity(0.86))
+                            .font(IslandLamp.title(prominent ? 16 : 12.5, .medium)).monospacedDigit()
+                            .foregroundStyle(activity.waits ? tint : IslandLamp.cream.opacity(0.86))
                             .lineLimit(1).fixedSize()
                     }
                 }
@@ -795,8 +878,8 @@ private struct IslandActivityRow: View {
             if let progress = content.progress {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.12))
-                        Capsule().fill(content.style == .media ? Color.white.opacity(0.8) : tint).frame(width: max(2, proxy.size.width * progress))
+                        Capsule().fill(IslandLamp.warm.opacity(0.12))
+                        Capsule().fill(content.style == .media ? IslandLamp.warm.opacity(0.8) : tint).frame(width: max(2, proxy.size.width * progress))
                     }
                 }
                 .frame(height: 2)
@@ -806,7 +889,7 @@ private struct IslandActivityRow: View {
             }
         }
         // A soft highlight under the pointer says the row can be clicked (it opens the app's page).
-        .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(hovering ? 0.07 : 0)).padding(.horizontal, -8))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(IslandLamp.warm.opacity(hovering ? 0.07 : 0)).padding(.horizontal, -8))
         .contentShape(Rectangle())
         .contextMenu {
             if !activity.waits {
@@ -818,7 +901,7 @@ private struct IslandActivityRow: View {
             }
         }
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(IslandLamp.hover, value: hovering)
     }
 
     @ViewBuilder private func leading(_ content: IslandContent, tint: Color) -> some View {
@@ -831,7 +914,7 @@ private struct IslandActivityRow: View {
                     .font(.system(size: prominent && !content.alarm ? 18 : 13, weight: .medium))
                     .foregroundStyle(tint)
                     .frame(width: size, height: size)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(tint.opacity(0.11)))
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(0.11)))
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -879,15 +962,15 @@ private struct IslandAlarmButton: View {
                 if let icon { Image(systemName: icon).font(.system(size: 10.5, weight: .bold)) }
                 Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             }
-            .foregroundStyle(primary ? Color.black : .white)
+            .foregroundStyle(primary ? IslandLamp.ink : IslandLamp.cream)
             .padding(.horizontal, 11).frame(height: 28)
-            .background(Capsule().fill(primary ? tint.opacity(hovering ? 1 : 0.9) : Color.white.opacity(hovering ? 0.2 : 0.12)))
+            .background(Capsule().fill(primary ? tint.opacity(hovering ? 1 : 0.9) : IslandLamp.warm.opacity(hovering ? 0.2 : 0.12)))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .help(title)
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(IslandLamp.hover, value: hovering)
     }
 }
 
@@ -907,17 +990,17 @@ private struct IslandRowButton: View {
                     Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1).fixedSize()
                 }
             }
-            .foregroundStyle(.white.opacity(hovering ? 1 : (small ? 0.55 : 0.8)))
+            .foregroundStyle(IslandLamp.cream.opacity(hovering ? 1 : (small ? 0.55 : 0.8)))
             .frame(minWidth: 26, minHeight: 26)
             .padding(.horizontal, icon == nil ? 6 : 0)
-            .background(Capsule().fill(Color.white.opacity(hovering ? 0.14 : (icon == nil ? 0.08 : 0))))
+            .background(Capsule().fill(IslandLamp.warm.opacity(hovering ? 0.14 : (icon == nil ? 0.08 : 0))))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .focusable(false)
         .help(title)
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(IslandLamp.hover, value: hovering)
     }
 }
 
@@ -934,7 +1017,7 @@ private struct IslandCompactFace: View {
 
     var body: some View {
         let content = activity.content
-        let tint = Color(islandHex: content.displayTint) ?? .white
+        let tint = Color(islandHex: content.displayTint) ?? IslandLamp.cream
         HStack(spacing: 0) {
             Group {
                 if let image = content.image {
@@ -975,7 +1058,7 @@ private struct IslandCompactFace: View {
 
     private func timeLabel(_ value: String) -> some View {
         Text(value).font(.system(size: 12, weight: .semibold).monospacedDigit())
-            .foregroundStyle(.white).lineLimit(1).fixedSize()
+            .foregroundStyle(IslandLamp.cream).lineLimit(1).fixedSize()
     }
 }
 
@@ -997,13 +1080,13 @@ private struct IslandBanner: View {
                 Image(systemName: content.displayIcon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed"))
                     .font(.system(size: 15, weight: .semibold)).foregroundStyle(tint)
                     .frame(width: 36, height: 36)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(tint.opacity(0.11)))
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(0.11)))
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(content.title.isEmpty ? app?.name ?? "" : content.title)
-                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                    .font(IslandLamp.title(15)).foregroundStyle(IslandLamp.cream).lineLimit(1)
                 if let subtitle = content.subtitle ?? app?.name {
-                    Text(subtitle).font(.system(size: 11)).foregroundStyle(.white.opacity(0.61)).lineLimit(1)
+                    Text(subtitle).font(.system(size: 11)).foregroundStyle(IslandLamp.cream.opacity(0.61)).lineLimit(1)
                 }
             }
             Spacer(minLength: 6)
@@ -1025,7 +1108,7 @@ private struct IslandBanner: View {
 
     private func valueLabel(_ text: String, tint: Color) -> some View {
         Text(text).font(.system(size: 12, weight: .bold).monospacedDigit())
-            .foregroundStyle(activity.waits ? tint : .white.opacity(0.86))
+            .foregroundStyle(activity.waits ? tint : IslandLamp.cream.opacity(0.86))
             .lineLimit(1).fixedSize()
     }
 }
@@ -1042,7 +1125,7 @@ private struct IslandPreviewLine: View {
         let text = [title, content.subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ·  ")
         HStack(spacing: 7) {
             Image(systemName: content.style == .media ? "music.note" : (content.displayIcon ?? (app?.icon.isEmpty == false ? app!.icon : "app.dashed")))
-                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(IslandLamp.cream.opacity(0.6))
             IslandMarquee(text: text)
         }
         .padding(.horizontal, 16)
@@ -1059,7 +1142,7 @@ private struct IslandMarquee: View {
     var body: some View {
         GeometryReader { proxy in
             let natural = IslandService.textWidth(text, .systemFont(ofSize: 12, weight: .semibold))
-            let label = Text(text).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+            let label = Text(text).font(.system(size: 12, weight: .semibold)).foregroundStyle(IslandLamp.cream.opacity(0.85)).lineLimit(1)
             Group {
                 if !reduceMotion && natural > proxy.size.width {
                     label.fixedSize().offset(x: shift)
@@ -1106,17 +1189,17 @@ private struct IslandTransportButton: View {
                     Text(action.title).font(.system(size: 12, weight: .medium))
                 }
             }
-            .foregroundStyle(.white.opacity(hovering ? 1 : 0.85))
+            .foregroundStyle(IslandLamp.cream.opacity(hovering ? 1 : 0.85))
             .frame(minWidth: prominent ? 44 : 36, minHeight: prominent ? 44 : 36)
             .padding(.horizontal, action.icon == nil ? 8 : 0)
-            .background(Capsule().fill(Color.white.opacity(hovering ? 0.12 : 0)))
+            .background(Capsule().fill(IslandLamp.warm.opacity(hovering ? 0.12 : 0)))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .focusable(false)
         .help(action.title)
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(IslandLamp.hover, value: hovering)
     }
 }
 
@@ -1186,7 +1269,7 @@ private struct IslandArtwork: View {
     }
 
     private var placeholder: some View {
-        RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Color.white.opacity(0.1))
+        RoundedRectangle(cornerRadius: radius, style: .continuous).fill(IslandLamp.warm.opacity(0.1))
     }
 }
 
@@ -1212,7 +1295,7 @@ final class IslandArtworkStore: ObservableObject {
     func tint(for content: IslandContent) -> Color {
         if let source = content.image, let color = colors[source] { return color }
         if let source = content.image { load(source) }
-        return Color(islandHex: content.displayTint) ?? .white
+        return Color(islandHex: content.displayTint) ?? IslandLamp.cream
     }
 
     private func load(_ source: String) {
@@ -1311,7 +1394,7 @@ private struct IslandRing: View {
 
     var body: some View {
         ZStack {
-            Circle().stroke(Color.white.opacity(0.18), lineWidth: 2.5)
+            Circle().stroke(IslandLamp.warm.opacity(0.18), lineWidth: 2.5)
             Circle().trim(from: 0, to: progress).stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).rotationEffect(.degrees(-90))
         }
     }
@@ -1411,7 +1494,7 @@ private struct IslandInlineReply: View {
             ScrollView {
                 Text(Self.markdown(content.fullText ?? ""))
                     .font(.system(size: 12.5))
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(IslandLamp.cream.opacity(0.9))
                     .lineSpacing(3)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1427,8 +1510,8 @@ private struct IslandInlineReply: View {
                                 Text(option).font(.system(size: 12, weight: .medium)).lineLimit(1)
                                     .padding(.horizontal, 12).frame(height: 30)
                                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(index == 0 ? Color.white : Color.white.opacity(0.14)))
-                                    .foregroundStyle(index == 0 ? Color.black : Color.white)
+                                        .fill(index == 0 ? IslandLamp.cream : IslandLamp.warm.opacity(0.14)))
+                                    .foregroundStyle(index == 0 ? IslandLamp.ink : IslandLamp.cream)
                             }
                             .buttonStyle(.plain)
                         }
@@ -1445,7 +1528,7 @@ private struct IslandInlineReply: View {
                                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     }
                                     Button { images.removeAll { $0 == url } } label: {
-                                        Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(.white, .black.opacity(0.7))
+                                        Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(IslandLamp.cream, .black.opacity(0.7))
                                     }
                                     .buttonStyle(.plain).offset(x: 5, y: -5)
                                 }
@@ -1458,7 +1541,7 @@ private struct IslandInlineReply: View {
                 HStack(spacing: 8) {
                     ZStack(alignment: .leading) {
                         if draft.isEmpty {
-                            Text("Reply or paste an image…").font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.4)).allowsHitTesting(false)
+                            Text("Reply or paste an image…").font(.system(size: 12.5)).foregroundStyle(IslandLamp.cream.opacity(0.4)).allowsHitTesting(false)
                         }
                         IslandReplyField(text: $draft, onSubmit: { send(draft, withImages: true) }, onPasteImage: pasteImage)
                     }
@@ -1467,14 +1550,14 @@ private struct IslandInlineReply: View {
                         Image(systemName: "arrow.up.circle.fill").font(.system(size: 22))
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(canSend ? Color.white : Color.white.opacity(0.25))
+                    .foregroundStyle(canSend ? IslandLamp.cream : IslandLamp.warm.opacity(0.25))
                     .disabled(!canSend)
                 }
                 .padding(.leading, 12).padding(.trailing, 5).frame(height: 36)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.10)))
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(IslandLamp.warm.opacity(0.10)))
                 .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in attach(providers); return true }
                 if let note {
-                    Text(note).font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
+                    Text(note).font(.system(size: 11)).foregroundStyle(IslandLamp.cream.opacity(0.6))
                 }
                 if failed {
                     Text("Could not find the agent command.").font(.system(size: 11)).foregroundStyle(.red.opacity(0.9))
@@ -1512,7 +1595,7 @@ private struct IslandInlineReply: View {
         guard var result = try? AttributedString(markdown: text, options: options) else { return AttributedString(text) }
         for run in result.runs where run.inlinePresentationIntent?.contains(.code) == true {
             result[run.range].font = .system(size: 11.5, design: .monospaced)
-            result[run.range].backgroundColor = .white.opacity(0.12)
+            result[run.range].backgroundColor = IslandLamp.warm.opacity(0.12)
         }
         return result
     }
@@ -1613,8 +1696,8 @@ private struct IslandReplyField: NSViewRepresentable {
         view.allowsUndo = true
         view.drawsBackground = false
         view.font = .systemFont(ofSize: 12.5)
-        view.textColor = .white
-        view.insertionPointColor = .white
+        view.textColor = NSColor(IslandLamp.cream)
+        view.insertionPointColor = NSColor(IslandLamp.glow)
         view.textContainerInset = NSSize(width: 0, height: 3)
         // One line that scrolls sideways; the view must have a real size or it cannot be clicked.
         view.minSize = NSSize(width: 0, height: 22)

@@ -1,0 +1,12 @@
+{
+  "details" : "Plan batches of creative shots using characters, products, locations, and references from Orc Media.",
+  "entry" : "index.html",
+  "icon" : "viewfinder",
+  "id" : "shot-studio",
+  "kind" : "runtimeWeb",
+  "name" : "Shot Studio",
+  "permissions" : ["media"],
+  "projectPath" : "",
+  "schemaVersion" : 1,
+  "targets" : ["mac"]
+}

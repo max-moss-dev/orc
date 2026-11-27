@@ -39,7 +39,12 @@ final class IslandIngress {
     /// Sources that wrote before the user answered, with what they sent meanwhile (the newest few).
     private var pending: [String: (source: IslandSource, queued: [[String: Any]])] = [:]
     /// `ask`s and permission requests waiting for a button, by "source id/process id".
-    private var waiters: [String: CheckedContinuation<String?, Never>] = [:]
+    private struct Waiter {
+        let token = UUID()
+        let continuation: CheckedContinuation<String?, Never>
+        let matchesTool: (([String: Any]) -> Bool)?
+    }
+    private var waiters: [String: Waiter] = [:]
     private let claude = ClaudeCodeHooks()
     private var browserLeases: [String: Task<Void, Never>] = [:]
 
@@ -76,6 +81,11 @@ final class IslandIngress {
         } catch {
             AppLog.error("Island socket did not start: \(error.localizedDescription)", source: "island")
         }
+        do {
+            try ClaudeCodeHooks.installContinuationHooksIfNeeded()
+        } catch {
+            AppLog.error("Claude Code continuation hooks could not be updated: \(error.localizedDescription)", source: "island")
+        }
     }
 
     // MARK: Messages
@@ -84,6 +94,10 @@ final class IslandIngress {
     func handle(_ message: [String: Any]) async -> String {
         guard let key = (message["source"] as? String).flatMap(Self.validKey) else { return Self.reply(error: "source must be 1–40 of a-z, 0-9 and -") }
         let op = message["op"] as? String ?? "update"
+        // Library saves from the Chrome extension need no island source (see BrowserMediaIngress).
+        if key == "browser-media", op == "mediaSave" || op == "mediaGroups" {
+            return await BrowserMediaIngress.handle(op: op, message: message)
+        }
         guard let source = admit(key: key, message: message) else {
             // Refused by the user, or still waiting for an answer: nothing shows, and hooks carry on as if Orc were not there.
             return op == "hook" ? "" : Self.reply(error: "not allowed in the island yet")
@@ -168,25 +182,34 @@ final class IslandIngress {
     }
 
     /// Shows a process that waits for a button and returns the button's id; nil after `timeout` or a dismiss.
-    func ask(source: IslandSource, key: String, content: IslandContent, timeout: Double) async -> String? {
+    func ask(source: IslandSource, key: String, content: IslandContent, timeout: Double,
+             matchesTool: (([String: Any]) -> Bool)? = nil) async -> String? {
         var waiting = content
         waiting.level = .attention
         let id = "\(source.id.uuidString)/\(key)"
         IslandService.shared.update(appID: source.id, key: key, content: waiting)
-        let answer: String? = await withCheckedContinuation { continuation in
-            waiters[id]?.resume(returning: nil)
-            waiters[id] = continuation
+        return await withCheckedContinuation { continuation in
+            let waiter = Waiter(continuation: continuation, matchesTool: matchesTool)
+            let token = waiter.token
+            waiters[id]?.continuation.resume(returning: nil)
+            waiters[id] = waiter
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                self?.finish(id, answer: nil)
+                guard let self, self.waiters[id]?.token == token else { return }
+                self.finish(source: source.id, key: key, answer: nil)
             }
         }
-        IslandService.shared.end(appID: source.id, key: key)
-        return answer
     }
 
-    private func finish(_ id: String, answer: String?) {
-        waiters.removeValue(forKey: id)?.resume(returning: answer)
+    func cancelAsk(source: UUID, key: String, toolResult: [String: Any]? = nil) {
+        if let toolResult, waiters["\(source.uuidString)/\(key)"]?.matchesTool?(toolResult) != true { return }
+        finish(source: source, key: key, answer: nil, announceStop: false)
+    }
+
+    private func finish(source: UUID, key: String, answer: String?, announceStop: Bool = true) {
+        guard let waiter = waiters.removeValue(forKey: "\(source.uuidString)/\(key)") else { return }
+        IslandService.shared.end(appID: source, key: key, announceStop: announceStop)
+        waiter.continuation.resume(returning: answer)
     }
 
     /// A button (or the close button, `nil`) on a process of an outside source.
@@ -195,7 +218,7 @@ final class IslandIngress {
             decide(entry.source, allowed: actionID == "allow", replay: entry.queued)
             return
         }
-        finish("\(sourceID.uuidString)/\(key)", answer: actionID)
+        finish(source: sourceID, key: key, answer: actionID)
     }
 
     // MARK: Permission

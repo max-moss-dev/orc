@@ -61,7 +61,8 @@ final class ChatReplySession {
         reasoningEffort: String? = nil,
         sandbox: String? = nil,
         imagePaths: [String] = [],
-        plainPrompt: Bool = false
+        plainPrompt: Bool = false,
+        webAccess: Bool? = nil
     ) {
         self.chatOnly = chatOnly
         self.worker = worker
@@ -76,7 +77,8 @@ final class ChatReplySession {
             reasoningEffort: reasoningEffort,
             sandbox: sandbox,
             imagePaths: imagePaths,
-            plainPrompt: plainPrompt
+            plainPrompt: plainPrompt,
+            webAccess: webAccess
         )
 
         var launchExecutable = command.executable
@@ -110,7 +112,9 @@ final class ChatReplySession {
         }
         process.executableURL = URL(fileURLWithPath: launchExecutable)
         process.arguments = launchArguments
-        process.environment = CLIEnvironment.build(forExecutableAtPath: command.executable)
+        var environment = CLIEnvironment.build(forExecutableAtPath: command.executable)
+        if chatOnly, worker == .claude { environment.merge(WorkerKind.claudeChatEnvironment) { _, new in new } }
+        process.environment = environment
         if let currentDirectory = command.currentDirectory, !currentDirectory.isEmpty {
             process.currentDirectoryURL = URL(fileURLWithPath: currentDirectory, isDirectory: true)
         }
@@ -175,7 +179,8 @@ final class ChatReplySession {
         reasoningEffort: String? = nil,
         sandbox: String? = nil,
         imagePaths: [String] = [],
-        plainPrompt: Bool = false
+        plainPrompt: Bool = false,
+        webAccess: Bool? = nil
     ) -> (executable: String, arguments: [String], standardInput: String?, currentDirectory: String?) {
         // `plainPrompt` sends the input as is, for one-shot jobs that must not get Orc's chat instructions.
         let prompt = plainPrompt ? input : chatOnly ? """
@@ -212,7 +217,8 @@ final class ChatReplySession {
                     sandbox: chatOnly ? (sandbox ?? "read-only") : "workspace-write",
                     model: model,
                     reasoningEffort: reasoningEffort,
-                    imagePaths: imagePaths
+                    imagePaths: imagePaths,
+                    webAccess: webAccess
                 ),
                 prompt,
                 currentDirectory
@@ -220,7 +226,7 @@ final class ChatReplySession {
         case .claude where chatOnly:
             return (
                 settings.claudePath,
-                WorkerKind.claudeChatArguments(model: model, effort: reasoningEffort, imageDirectories: Self.imageDirectories(imagePaths)),
+                WorkerKind.claudeChatArguments(model: model, effort: reasoningEffort, imageDirectories: Self.imageDirectories(imagePaths), webAccess: webAccess == true),
                 WorkerKind.claudeChatPrompt(prompt, imagePaths: imagePaths),
                 currentDirectory
             )

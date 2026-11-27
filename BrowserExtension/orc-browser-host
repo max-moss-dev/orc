@@ -27,8 +27,10 @@ sub forward {
     my ($message) = @_;
     return {ok => JSON::PP::false, error => 'Unsupported browser activity'}
         unless ref($message) eq 'HASH'
-        && ($message->{source} // '') =~ /\A(?:google-meet|github-actions)\z/
-        && ($message->{op} // '') =~ /\A(?:browserUpdate|browserEnd)\z/;
+        && ((($message->{source} // '') =~ /\A(?:google-meet|github-actions)\z/
+             && ($message->{op} // '') =~ /\A(?:browserUpdate|browserEnd)\z/)
+            || (($message->{source} // '') eq 'browser-media'
+                && ($message->{op} // '') =~ /\A(?:mediaSave|mediaGroups)\z/));
 
     my $socket = IO::Socket::UNIX->new(Type => SOCK_STREAM,
         Peer => "$ENV{HOME}/Library/Application Support/OrcPM/island.sock");

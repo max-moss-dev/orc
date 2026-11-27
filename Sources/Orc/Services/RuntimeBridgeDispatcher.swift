@@ -67,6 +67,67 @@ enum RuntimeBridgeDispatcher {
             do { return try await ImageGenerationService.generate(params: params, app: miniApp, settings: store.settings) }
             catch { throw BridgeError(code: "generation_failed", message: error.localizedDescription) }
         }
+        if mediaMethods.contains(method) {
+            guard miniApp.runtimeWebManifest?.permissions.contains(.media) == true else {
+                throw BridgeError(code: "permission_denied", message: "Declare the media permission in the manifest to use the media library")
+            }
+            let library = MediaLibrary.shared
+            // The manifest id, not the runtime UUID: it stays the same when the app is reinstalled.
+            let owner = miniApp.runtimeWebManifest?.id ?? miniApp.id.uuidString
+            let manage = miniApp.runtimeWebManifest?.permissions.contains(.mediaManage) == true
+            if mediaCollectionWriteMethods.contains(method), !manage {
+                throw BridgeError(code: "permission_denied", message: "Managing media collections requires mediaManage.")
+            }
+            do {
+                switch method {
+                case "mediaPut": return try library.put(params: params, appID: owner)
+                case "mediaImport":
+                    // Only files inside the app's own data folder (where its backend may write), never an arbitrary path.
+                    let root = store.backendDataDirectory(for: miniApp).resolvingSymlinksInPath()
+                    guard let given = params["path"] as? String, !given.isEmpty else {
+                        throw BridgeError(code: "invalid_parameters", message: "Pass path, a file in the app's data folder.")
+                    }
+                    let file = (given.hasPrefix("/") ? URL(fileURLWithPath: given) : root.appendingPathComponent(given)).resolvingSymlinksInPath()
+                    guard file.path.hasPrefix(root.path + "/") else {
+                        throw BridgeError(code: "permission_denied", message: "The file must be inside the app's own data folder.")
+                    }
+                    return try library.importFile(at: file, params: params, appID: owner)
+                case "mediaAddLink": return try library.addLink(params: params, appID: owner)
+                case "mediaLinkPreview":
+                    guard manage else { throw BridgeError(code: "permission_denied", message: "Link previews require mediaManage.") }
+                    return try await MediaLibrary.linkPreview(params: params)
+                case "mediaList": return try library.list(params: params)
+                case "mediaGet": return try library.get(params: params)
+                case "mediaThumbnail", "mediaOpenFile":
+                    guard manage, miniApp.runtimeID == CoreMiniApps.mediaID, let id = params["id"] as? String else {
+                        throw BridgeError(code: "permission_denied", message: "This action is available in Library.")
+                    }
+                    if method == "mediaThumbnail" {
+                        return try await library.thumbnail(id: id, fetchLink: params["fetchLink"] as? Bool == true)
+                    }
+                    let (item, file) = try library.itemAndFile(id: id)
+                    guard ["video", "audio", "image"].contains(item.kind), IslandDropZone.kind(of: file) == item.kind,
+                          NSWorkspace.shared.open(file) else {
+                        throw BridgeError(code: "open_failed", message: "macOS could not open this media file.")
+                    }
+                    return ["ok": true]
+                case "mediaUpdate": return try library.update(params: params, appID: owner, manage: manage)
+                case "mediaDelete": return try library.delete(params: params, appID: owner, manage: manage)
+                case "mediaListCollections": return try library.listCollections(params: params)
+                case "mediaCreateCollection": return try library.createCollection(params: params)
+                case "mediaRenameCollection": return try library.renameCollection(params: params)
+                case "mediaDeleteCollection": return try library.deleteCollection(params: params)
+                case "mediaSetMembership": return try library.setMembership(params: params)
+                default: throw BridgeError(code: "unknown_method", message: "Unknown media method")
+                }
+            } catch let error as BridgeError {
+                throw error
+            } catch let error as MediaLibrary.LibraryError {
+                throw BridgeError(code: error.code, message: error.message)
+            } catch {
+                throw BridgeError(code: "media_failed", message: error.localizedDescription)
+            }
+        }
         if method == "getUsageLimits" {
             guard miniApp.runtimeWebManifest?.permissions.contains(.agentSessionsRead) == true else {
                 throw BridgeError(code: "permission_denied", message: "Declare the agentSessionsRead permission in the manifest to read plan limits")
@@ -79,6 +140,19 @@ enum RuntimeBridgeDispatcher {
                 return method == "connectorStatus"
                     ? try connectors.status(app: miniApp, params: params)
                     : try await connectors.request(app: miniApp, params: params)
+            } catch let error as ConnectorService.ConnectorError {
+                throw BridgeError(code: error.code, message: error.message)
+            }
+        }
+        // Short-lived public links to library files, only for apps with the instagram connection (docs/connectors.md).
+        if method == "mediaPublicUrl" || method == "mediaClosePublicUrls" {
+            guard miniApp.runtimeWebManifest?.permissions.contains(.media) == true else {
+                throw BridgeError(code: "permission_denied", message: "Declare the media permission in the manifest to use the media library")
+            }
+            do {
+                return method == "mediaPublicUrl"
+                    ? try await ConnectorService.shared.publicURL(app: miniApp, params: params)
+                    : ConnectorService.shared.closePublicURLs(app: miniApp, params: params)
             } catch let error as ConnectorService.ConnectorError {
                 throw BridgeError(code: error.code, message: error.message)
             }
@@ -136,6 +210,10 @@ enum RuntimeBridgeDispatcher {
         }
         return result
     }
+
+    static let mediaCollectionWriteMethods: Set<String> = ["mediaCreateCollection", "mediaRenameCollection", "mediaDeleteCollection", "mediaSetMembership"]
+    static let mediaMethods = Set(["mediaPut", "mediaImport", "mediaAddLink", "mediaLinkPreview", "mediaList", "mediaGet", "mediaThumbnail", "mediaOpenFile", "mediaUpdate", "mediaDelete", "mediaListCollections"])
+        .union(mediaCollectionWriteMethods)
 
     static let surfaceMethods: Set<String> = ["getSurfaces", "surfaceUpdate", "surfaceEnd", "surfaceResize", "surfacePost", "surfaceTracked"]
 

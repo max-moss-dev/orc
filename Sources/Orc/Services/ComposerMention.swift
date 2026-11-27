@@ -17,7 +17,8 @@ struct ComposerMention: Identifiable, Equatable {
     static let all: [ComposerMention] = styles + zones
 
     static var styles: [ComposerMention] {
-        DesignSystem.catalog.map { ComposerMention(kind: .style, token: $0.id, title: $0.name, detail: $0.mood, icon: "paintpalette") }
+        [ComposerMention(kind: .style, token: "orc-kit", title: "Orc Kit",
+                         detail: "Orc’s built-in components and layout patterns", icon: "paintpalette")]
     }
 
     /// Zones other than the app's own screen that Orc shows today, with the devices they are on.

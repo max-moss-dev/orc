@@ -15,7 +15,11 @@ enum ImageGenerationService {
     static let maxInputImages = 4
     private static var running = 0
 
-    /// params: prompt (required), images (data URLs to use as references or to edit, up to 4), transparent (bool).
+    static let aspects: [String: String] = ["1:1": "square (1:1)", "4:5": "portrait (4:5)", "3:4": "portrait (3:4)", "9:16": "tall portrait (9:16)",
+                                            "16:9": "wide landscape (16:9)", "3:2": "landscape (3:2)"]
+
+    /// params: prompt (required), images (data URLs to use as references or to edit, up to 4), transparent (bool),
+    /// aspect ("1:1", "4:5", "3:4", "9:16", "16:9" or "3:2"; a framing request, the tool may still pick its own size).
     static func generate(params: [String: Any], app: MiniAppDefinition, settings: AppSettings) async throws -> [String: Any] {
         let prompt = (params["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { throw GenerationError(message: "Describe the image to generate.") }
@@ -42,11 +46,12 @@ enum ImageGenerationService {
         }
 
         let transparent = params["transparent"] as? Bool == true
+        let framing = (params["aspect"] as? String).flatMap { aspects[$0] }.map { "\nFraming: \($0) image." } ?? ""
         let instructions = """
         Use your image generation tool exactly once to make the image described below\(inputs.isEmpty ? "" : ", using the attached image\(inputs.count == 1 ? "" : "s") as described")\(transparent ? ", with a transparent background" : ""). Do not run commands, write files or ask questions. After the image is generated, reply with the single word DONE.
 
         Image request:
-        \(prompt)
+        \(prompt)\(framing)
         """
 
         var settings = settings

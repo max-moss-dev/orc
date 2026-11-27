@@ -13,10 +13,10 @@ import Testing
     }
 
     @Test func listHasStylesAndTheMacIsland() {
-        #expect(ComposerMention.styles.count == DesignSystem.catalog.count)
+        #expect(ComposerMention.styles.map(\.token) == ["orc-kit"])
         #expect(ComposerMention.zones.map(\.token) == ["island"])
         #expect(ComposerMention.zones.first?.detail == "Mac")
-        #expect(ComposerMention.matches("lin").map(\.token) == ["linear"])
+        #expect(ComposerMention.matches("lin").isEmpty)
         #expect(ComposerMention.matches("isl").map(\.token) == ["island"])
         #expect(ComposerMention.matches("", kind: .zone).count == 1)
         #expect(ComposerMention.matches("zzz").isEmpty)

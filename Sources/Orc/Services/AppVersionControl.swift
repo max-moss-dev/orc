@@ -100,6 +100,7 @@ final class AppVersionControl: ObservableObject {
 
     /// Runs a git request from chat and returns a one-line result for the transcript.
     func execute(_ command: ChatGitCommand, on app: MiniAppDefinition) async -> String {
+        guard !app.isBundledLibrary else { return "\(app.name) is versioned with Orc." }
         guard app.runtimeFolderPath != nil else { return "\(app.name) has no app folder, so it cannot be versioned." }
         await refresh(app)
         func failure() -> String? { states[app.id]?.error.map { "Git failed: \($0)" } }
@@ -163,7 +164,8 @@ final class AppVersionControl: ObservableObject {
     // MARK: Refresh
 
     func refresh(_ app: MiniAppDefinition, fetchRemote: Bool = false) async {
-        guard let path = app.runtimeFolderPath else { return }
+        // Git setup and polling must leave signed bundle resources untouched.
+        guard !app.isBundledLibrary, let path = app.runtimeFolderPath else { return }
         let folder = URL(fileURLWithPath: path, isDirectory: true)
         folders[app.id] = folder
         names[app.id] = app.name
@@ -222,6 +224,7 @@ final class AppVersionControl: ObservableObject {
 
     /// Commits with the typed message. When it is empty the Chat engine writes one (if enabled in Settings), else a default one is used.
     func saveVersion(_ app: MiniAppDefinition, message typed: String) async {
+        guard !app.isBundledLibrary else { return }
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.isEmpty else { return await commit(app, message: text) }
         let fallback = AppVersionControlView.suggestedMessage(state(for: app).changes)
@@ -372,6 +375,7 @@ final class AppVersionControl: ObservableObject {
     }
 
     func createGitHubRepository(_ app: MiniAppDefinition, isPrivate: Bool) async {
+        guard !app.isBundledLibrary else { return }
         update(app.id) { $0.busy = true; $0.error = nil }
         do {
             let slug = Self.slug(app.name)
@@ -386,7 +390,7 @@ final class AppVersionControl: ObservableObject {
 
     private func perform(_ app: MiniAppDefinition, success: (@MainActor () -> Void)?,
                          _ work: @escaping @Sendable (URL, String?) throws -> Void) async {
-        guard let path = app.runtimeFolderPath else { return }
+        guard !app.isBundledLibrary, let path = app.runtimeFolderPath else { return }
         let folder = URL(fileURLWithPath: path, isDirectory: true)
         let token = GitHubAccountService.shared.token
         update(app.id) { $0.busy = true; $0.error = nil; $0.notice = nil }

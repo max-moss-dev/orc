@@ -15,11 +15,16 @@ final class ConnectorService: ObservableObject {
 
     struct Account: Codable, Equatable {
         var token: String
+        /// Productive: the organization id. Instagram: the Instagram professional account id.
         var organizationID: String
         var personID: String?
         var personName: String?
         var organizationName: String?
         var connectedAt: Date
+        /// Instagram: the account's @username.
+        var username: String?
+        /// Instagram: the https address of the user's tunnel to `MediaShareServer` (see docs/connectors.md).
+        var publicBaseURL: String?
     }
 
     struct ConnectorError: LocalizedError {
@@ -74,6 +79,62 @@ final class ConnectorService: ObservableObject {
         }
     }
 
+    /// Instagram: a long-lived access token, the Instagram professional account id and, optionally, the tunnel address
+    /// for public media links. Checks the token with one GET of the account's id and username.
+    func connectInstagram(token rawToken: String, accountID rawAccount: String, publicBaseURL rawBase: String) async {
+        let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let accountID = rawAccount.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty, accountID.range(of: "^[0-9]{5,40}$", options: .regularExpression) != nil else {
+            error = "Enter the access token and the numeric Instagram account ID."
+            return
+        }
+        let base = rawBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBase = base.isEmpty ? nil : MediaShareRegistry.cleanBase(base)
+        guard base.isEmpty || cleanBase != nil else {
+            error = "The public media address must be an https address such as https://name.trycloudflare.com."
+            return
+        }
+        busy = true
+        error = nil
+        defer { busy = false }
+        var account = Account(token: token, organizationID: accountID, connectedAt: Date(), publicBaseURL: cleanBase)
+        do {
+            let (status, body) = try await send(.instagram, account: account, method: "GET", path: "/\(accountID)",
+                                                query: [URLQueryItem(name: "fields", value: "id,username")], body: nil)
+            let root = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+            guard status == 200, root?["id"] as? String == accountID else {
+                let message = ((root?["error"] as? [String: Any])?["message"] as? String).map { ": " + $0 } ?? ""
+                error = "Instagram did not accept the token or account ID (\(status))\(message)."
+                return
+            }
+            account.username = root?["username"] as? String
+            try save(.instagram, account)
+            accounts[.instagram] = account
+            AppLog.info("Connected Instagram as @\(account.username ?? "unknown")", source: "connectors")
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Instagram: change the tunnel address later (free tunnels get a new one each run). Empty turns public links off.
+    func setPublicBaseURL(_ raw: String) {
+        guard var account = accounts[.instagram] else { return }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = text.isEmpty ? nil : MediaShareRegistry.cleanBase(text)
+        guard text.isEmpty || clean != nil else {
+            error = "The public media address must be an https address such as https://name.trycloudflare.com."
+            return
+        }
+        account.publicBaseURL = clean
+        do {
+            try save(.instagram, account)
+            accounts[.instagram] = account
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     func disconnect(_ connector: ConnectorID) {
         try? FileManager.default.removeItem(at: Self.file(connector))
         accounts[connector] = nil
@@ -103,11 +164,21 @@ final class ConnectorService: ObservableObject {
     func status(app: MiniAppDefinition, params: [String: Any]) throws -> [String: Any] {
         let (connector, spec) = try declared(app, params)
         guard let account = accounts[connector] else { return ["id": connector.rawValue, "connected": false] }
+        if connector == .instagram { return Self.instagramStatus(account, access: spec.access, approved: isApproved(app, spec)) }
         var result: [String: Any] = ["id": connector.rawValue, "connected": true, "access": spec.access.rawValue,
                                      "approved": isApproved(app, spec), "organizationId": account.organizationID]
         if let person = account.personID { result["personId"] = person }
         if let name = account.personName { result["personName"] = name }
         if let name = account.organizationName { result["organizationName"] = name }
+        return result
+    }
+
+    /// Instagram status for the page: account id, username and whether public media links are set up. Never the token.
+    nonisolated static func instagramStatus(_ account: Account, access: ConnectorAccess, approved: Bool) -> [String: Any] {
+        var result: [String: Any] = ["id": ConnectorID.instagram.rawValue, "connected": true, "access": access.rawValue,
+                                     "approved": approved, "accountId": account.organizationID,
+                                     "publicUrls": account.publicBaseURL != nil]
+        if let name = account.username { result["username"] = name }
         return result
     }
 
@@ -120,26 +191,73 @@ final class ConnectorService: ObservableObject {
         let method = (params["method"] as? String ?? "GET").uppercased()
         let path = params["path"] as? String ?? ""
         let body = params["body"]
-        do { try ConnectorPolicy.check(connector: connector, access: spec.access, method: method, path: path, body: body) }
+        do {
+            try ConnectorPolicy.check(connector: connector, access: spec.access, method: method, path: path, body: body,
+                                      accountID: connector == .instagram ? account.organizationID : nil)
+        }
         catch let denied as ConnectorPolicy.Denied { throw ConnectorError(code: "permission_denied", message: denied.message) }
         guard approve(app, spec) else {
             throw ConnectorError(code: "permission_denied", message: "The user did not allow \(app.name) to use \(connector.title).")
         }
         try throttle(app, connector)
         var bodyData: Data?
-        if let body, !(body is NSNull) {
+        if connector == .instagram, let fields = body as? [String: Any] {
+            bodyData = ConnectorPolicy.formBody(fields)
+        } else if let body, !(body is NSNull) {
             bodyData = try JSONSerialization.data(withJSONObject: body)
             guard bodyData!.count <= ConnectorPolicy.maxBodyBytes else {
                 throw ConnectorError(code: "invalid_parameters", message: "Request body is too large")
             }
         }
-        let (status, data) = try await send(connector, account: account, method: method, path: path,
-                                            query: ConnectorPolicy.queryItems(params["query"]), body: bodyData)
+        let (status, raw) = try await send(connector, account: account, method: method, path: path,
+                                           query: ConnectorPolicy.queryItems(params["query"]), body: bodyData)
+        let data = ConnectorPolicy.redact(raw, secret: account.token)
         if method != "GET" { AppLog.info("\(method) \(path) → \(status)", source: "connectors", app: app.logKey) }
+        // Published: Instagram has fetched the media, so the app's public links close at once.
+        if connector == .instagram, method == "POST", path.hasSuffix("/media_publish"), (200..<300).contains(status) {
+            MediaShareServer.shared.close(owner: Self.owner(app))
+        }
         let text = String(data: data, encoding: .utf8) ?? ""
         let json = text.isEmpty ? nil : try? JSONSerialization.jsonObject(with: data)
         return ["status": status, "ok": (200..<300).contains(status), "body": json ?? text]
     }
+
+    // MARK: Public media links
+
+    /// `orc.media.publicUrl(id)`: a short-lived https link to one library file, for the Instagram Graph API.
+    /// Only apps that declare the instagram connection, after the user allowed them.
+    func publicURL(app: MiniAppDefinition, params: [String: Any]) async throws -> [String: Any] {
+        let (_, spec) = try declared(app, ["id": ConnectorID.instagram.rawValue])
+        guard let account = accounts[.instagram] else {
+            throw ConnectorError(code: "not_connected", message: "Instagram is not connected. Connect it in Orc Settings → Connectors.")
+        }
+        guard let base = account.publicBaseURL else {
+            throw ConnectorError(code: "not_configured", message: "Set the public media address in Orc Settings → Connectors → Instagram.")
+        }
+        guard let id = params["id"] as? String, !id.isEmpty else {
+            throw ConnectorError(code: "invalid_parameters", message: "Pass the id of a media library file.")
+        }
+        guard approve(app, spec) else {
+            throw ConnectorError(code: "permission_denied", message: "The user did not allow \(app.name) to use Instagram.")
+        }
+        let (item, file): (MediaItem, URL)
+        do { (item, file) = try MediaLibrary.shared.itemAndFile(id: id) }
+        catch let error as MediaLibrary.LibraryError { throw ConnectorError(code: error.code, message: error.message) }
+        do {
+            let link = try await MediaShareServer.shared.open(owner: Self.owner(app), mediaID: item.id, kind: item.kind,
+                                                              mime: item.mime, file: file, base: base)
+            return ["url": link.url, "kind": item.kind, "expiresAt": Int(link.expiresAt.timeIntervalSince1970 * 1000)]
+        } catch let error as MediaShareServer.ShareError {
+            throw ConnectorError(code: error.code, message: error.message)
+        }
+    }
+
+    /// `orc.media.closePublicUrls(id?)`: closes one or all of the app's links.
+    func closePublicURLs(app: MiniAppDefinition, params: [String: Any]) -> [String: Any] {
+        ["closed": MediaShareServer.shared.close(owner: Self.owner(app), mediaID: params["id"] as? String)]
+    }
+
+    private static func owner(_ app: MiniAppDefinition) -> String { app.runtimeID ?? app.id.uuidString }
 
     // MARK: Helpers
 
@@ -166,9 +284,15 @@ final class ConnectorService: ObservableObject {
         if isApproved(app, spec) { return true }
         let alert = NSAlert()
         alert.messageText = "Let \(app.name) use your \(spec.id.title) account?"
-        let what = spec.access == .write
-            ? "It can read your \(spec.id.title) data, log time, start and stop timers and change a task's status."
-            : "It can read your \(spec.id.title) data. It cannot change anything."
+        let what: String
+        switch (spec.id, spec.access) {
+        case (.instagram, .write):
+            what = "It can read your Instagram account data and publish posts to it. To publish, Orc gives Instagram a short-lived public link to each chosen photo or video through your tunnel, and closes it after publishing."
+        case (_, .write):
+            what = "It can read your \(spec.id.title) data, log time, start and stop timers and change a task's status."
+        case (_, .read):
+            what = "It can read your \(spec.id.title) data. It cannot change anything."
+        }
         alert.informativeText = [spec.reason, what, "Orc keeps the token; the app never sees it. You can revoke this in Settings → Connectors."]
             .compactMap { $0 }.joined(separator: "\n\n")
         alert.addButton(withTitle: "Don't Allow")
@@ -204,6 +328,11 @@ final class ConnectorService: ObservableObject {
         request.httpMethod = method
         request.httpBody = body
         switch connector {
+        case .instagram:
+            // A header, never the query string, so the token does not end up in URLs or logs.
+            request.setValue("Bearer \(account.token)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
         case .productive:
             request.setValue(account.token, forHTTPHeaderField: "X-Auth-Token")
             request.setValue(account.organizationID, forHTTPHeaderField: "X-Organization-Id")

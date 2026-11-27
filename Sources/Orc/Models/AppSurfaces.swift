@@ -140,6 +140,8 @@ struct IslandContent: Equatable, Sendable {
     enum Level: String, Sendable {
         /// Background info: in the open island, never pushed into the closed one ahead of something live.
         case ambient
+        /// A completed session available in the open island.
+        case history
         /// Something running (playback, a timer, a build). The default.
         case live
         /// Waits for the user (a question, a finished job, an approval): goes to the Waiting page, takes the closed
@@ -186,6 +188,8 @@ struct IslandContent: Equatable, Sendable {
 
     var style: Style = .status
     var level: Level = .live
+    /// Updates this activity without opening the banner or playing an arrival cue.
+    var quiet = false
     /// SF Symbol shown in the left ear; nil shows the app's own icon.
     var icon: String?
     /// Artwork for `media` (an https URL or a data:image URL); shown instead of the icon.

@@ -353,6 +353,24 @@ private struct RuntimeWebView: NSViewRepresentable {
                             return window.orc.invoke('connectorRequest', { id, method: options.method || 'GET', path: options.path || '', query: options.query || {}, body: options.body == null ? null : options.body });
                         }
                     },
+                    media: {
+                        put(data, options = {}) { return window.orc.invoke('mediaPut', Object.assign({}, options, { data })).then(r => r.item); },
+                        importFile(path, options = {}) { return window.orc.invoke('mediaImport', Object.assign({}, options, { path })); },
+                        list(options) { return window.orc.invoke('mediaList', options || {}); },
+                        get(id) { return window.orc.invoke('mediaGet', { id }); },
+                        update(id, changes) { return window.orc.invoke('mediaUpdate', Object.assign({}, changes || {}, { id })).then(r => r.item); },
+                        delete(id) { return window.orc.invoke('mediaDelete', { id }); },
+                        listCollections(options = {}) { return window.orc.invoke('mediaListCollections', options).then(r => r.collections); },
+                        createCollection(name, options = {}) { return window.orc.invoke('mediaCreateCollection', Object.assign({}, options, { name })).then(r => r.collection); },
+                        renameCollection(id, name) { return window.orc.invoke('mediaRenameCollection', { id, name }).then(r => r.collection); },
+                        deleteCollection(id) { return window.orc.invoke('mediaDeleteCollection', { id }); },
+                        updateCollection(id, changes) { return window.orc.invoke('mediaRenameCollection', Object.assign({}, changes || {}, { id })).then(r => r.collection); },
+                        setMembership(id, itemId, included) { return window.orc.invoke('mediaSetMembership', Array.isArray(itemId) ? { id, itemIds: itemId, included } : { id, itemId, included }).then(r => r.collection); },
+                        addLink(url, options = {}) { return window.orc.invoke('mediaAddLink', Object.assign({}, options, { url })).then(r => r.item); },
+                        linkPreview(url) { return window.orc.invoke('mediaLinkPreview', { url }); },
+                        publicUrl(id) { return window.orc.invoke('mediaPublicUrl', { id }); },
+                        closePublicUrls(id) { return window.orc.invoke('mediaClosePublicUrls', id ? { id } : {}); }
+                    },
                     ai: {
                         generateImage(options) { return window.orc.invoke('generateImage', options || {}); }
                     },

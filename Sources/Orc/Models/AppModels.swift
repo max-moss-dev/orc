@@ -54,6 +54,10 @@ enum RuntimeWebAppPermission: String, Codable, Equatable, CaseIterable, Sendable
     case notifications
     /// Generate and edit images with `window.orc.ai.generateImage` (see ImageGenerationService).
     case imageGeneration
+    /// Use the shared media library with `window.orc.media` (see MediaLibrary).
+    case media
+    /// With `media`: rename, retag and delete files other apps added (the Library app).
+    case mediaManage
     /// The app's backend may read coding agents' session logs (`AppSandbox.agentSessionFolders`), read only.
     case agentSessionsRead
 }
@@ -80,7 +84,7 @@ enum DeliveryTarget: String, Codable, Equatable, CaseIterable, Sendable {
             return .native
         case .tasks, .workers, .activeAppsRead, .storageRead, .containerTools, .reloadApps:
             return .relayed
-        case .activeAppsControl, .openApp, .revealPath, .terminal, .webSurface, .notifications, .imageGeneration, .agentSessionsRead:
+        case .activeAppsControl, .openApp, .revealPath, .terminal, .webSurface, .notifications, .imageGeneration, .media, .mediaManage, .agentSessionsRead:
             return .unavailable
         }
     }

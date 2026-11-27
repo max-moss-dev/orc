@@ -145,8 +145,8 @@ struct AgentSessionDestination: Equatable, Sendable {
 /// - `PreToolUse`: the same process says which tool runs.
 /// - `PermissionRequest`: a question with Allow and Deny. The answer goes back to Claude Code as the hook's output; with
 ///   no answer within `answerSeconds` the hook prints nothing and Claude Code asks in the terminal as usual.
-/// - `Notification` (`idle_prompt`, `permission_prompt`, `agent_needs_input`): waits for the user in the terminal.
-/// - `Stop`: the turn ended; the work process ends and "Done" waits until it is dismissed or the next prompt.
+/// - `Notification`: shows actionable permission, input and elicitation notices.
+/// - `Stop`: the turn ended; its completion stays available until dismissed or the session continues.
 /// - `Interrupt` and `SessionEnd`: stop the active timer and show the final status.
 ///
 /// Event fields after https://code.claude.com/docs/en/hooks.md (checked 2026-11-08).
@@ -167,16 +167,18 @@ final class ClaudeCodeHooks {
     }
 
     private var runs: [String: Run] = [:]
-    /// Sessions that are open but between prompts, by `source/session`.
-    private var idles: [String: Run] = [:]
-    nonisolated static let idleStaleSeconds: TimeInterval = 3600
+    /// "Needs you" rows, by `source/session`, with the transcript to watch: a session that carries on writing it was answered elsewhere.
+    private var waits: [String: Run] = [:]
+    /// A transcript write this long after the notice is not the notice itself.
+    nonisolated static let waitGraceSeconds: TimeInterval = 3
+    nonisolated static let waitStaleSeconds: TimeInterval = 3600
     private var sweeper: Timer?
     /// A run with no hook event and no transcript write for this long is taken to be dead (a killed or scheduled session never sends Stop).
     nonisolated static let staleSeconds: TimeInterval = 600
 
     private func startSweeping() {
         guard sweeper == nil else { return }
-        sweeper = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        sweeper = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.sweepStale() }
         }
     }
@@ -186,24 +188,30 @@ final class ClaudeCodeHooks {
             var last = run.lastEvent
             if let path = run.transcript, let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date { last = max(last, date) }
             guard now.timeIntervalSince(last) > Self.staleSeconds, let source = run.source else { continue }
-            let island = IslandService.shared
-            for prefix in ["work-", "ask-", "wait-"] { island.end(appID: source.id, key: prefix + run.session, announceStop: false) }
+            clearPending(source: source, session: run.session, timerKey: key)
+            IslandService.shared.end(appID: source.id, key: "work-" + run.session, announceStop: false)
             runs[key] = nil
         }
-        for (key, run) in idles {
-            var last = run.lastEvent
-            if let path = run.transcript, let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date { last = max(last, date) }
-            guard now.timeIntervalSince(last) > Self.idleStaleSeconds, let source = run.source else { continue }
-            IslandService.shared.end(appID: source.id, key: "idle-" + run.session, announceStop: false)
-            idles[key] = nil
+        for (key, run) in waits {
+            guard let source = run.source else { waits[key] = nil; continue }
+            var answered = false
+            if let path = run.transcript, let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date {
+                answered = date.timeIntervalSince(run.startedAt) > Self.waitGraceSeconds
+            }
+            guard answered || now.timeIntervalSince(run.startedAt) > Self.waitStaleSeconds else { continue }
+            IslandService.shared.end(appID: source.id, key: "wait-" + run.session, announceStop: false)
+            waits[key] = nil
         }
     }
 
-    /// An open session between prompts: a quiet row, so every live session shows in the island.
-    private func showIdle(source: IslandSource, project: String, timerKey: String, session: String, tint: String,
-                          directory: String?, transcript: String?) {
-        // Idle rows are no longer shown: open sessions between prompts stay out of the island.
-        IslandService.shared.end(appID: source.id, key: "idle-\(session)", announceStop: false)
+    private func clearWait(source: IslandSource, session: String, timerKey: String) {
+        waits[timerKey] = nil
+        IslandService.shared.end(appID: source.id, key: "wait-\(session)", announceStop: false)
+    }
+
+    private func clearPending(source: IslandSource, session: String, timerKey: String) {
+        IslandIngress.shared.cancelAsk(source: source.id, key: "ask-\(session)")
+        clearWait(source: source, session: session, timerKey: timerKey)
     }
 
     /// The text the hook prints: a decision for `PermissionRequest`, else nothing.
@@ -223,50 +231,53 @@ final class ClaudeCodeHooks {
             runs[timerKey]?.session = session
             if let path = payload["transcript_path"] as? String { runs[timerKey]?.transcript = path }
         }
-        if idles[timerKey] != nil { idles[timerKey]?.lastEvent = Date() }
-        let work = "work-\(session)", done = "done-\(session)", wait = "wait-\(session)", ask = "ask-\(session)"
+        let work = "work-\(session)", done = "done-\(session)", ask = "ask-\(session)"
         switch event {
-        case "SessionStart" where !codex:
-            if runs[timerKey] == nil {
-                showIdle(source: source, project: project, timerKey: timerKey, session: session, tint: tint,
-                         directory: directory, transcript: payload["transcript_path"] as? String)
-            }
+        case "SessionStart" where !codex && runs[timerKey] == nil:
+            clearPending(source: source, session: session, timerKey: timerKey)
+            island.end(appID: source.id, key: done, announceStop: false)
         case "UserPromptSubmit":
-            idles[timerKey] = nil
-            island.end(appID: source.id, key: "idle-\(session)", announceStop: false)
-            // The new turn replaces the last completion of this session: one row per session.
+            clearPending(source: source, session: session, timerKey: timerKey)
             island.end(appID: source.id, key: done, announceStop: false)
             runs[timerKey] = Run(startedAt: Date(), prompt: Self.oneLine(payload["prompt"] as? String), directory: directory,
                                  transcript: payload["transcript_path"] as? String, source: source, session: session)
-            island.end(appID: source.id, key: wait)
             let detail = codex ? "Working" : Self.oneLine(payload["prompt"] as? String) ?? "Working"
             island.update(appID: source.id, key: work, content: working(source: source, project: project, detail: detail, timerKey: timerKey, tint: tint, destination: destination))
-        case "PreToolUse":
-            island.end(appID: source.id, key: wait)
-            let tool = payload["tool_name"] as? String ?? "a tool"
-            let detail = Self.describe(tool: tool, input: payload["tool_input"] as? [String: Any])
-            island.update(appID: source.id, key: work, content: working(source: source, project: project, detail: detail, timerKey: timerKey, tint: tint, destination: destination))
-        case "PostToolUse" where codex:
-            island.end(appID: source.id, key: wait)
+        case "PreToolUse", "PostToolUse", "PostToolUseFailure":
+            clearWait(source: source, session: session, timerKey: timerKey)
+            island.end(appID: source.id, key: done, announceStop: false)
+            if event == "PreToolUse" {
+                let tool = payload["tool_name"] as? String ?? "a tool"
+                let detail = Self.describe(tool: tool, input: payload["tool_input"] as? [String: Any])
+                island.update(appID: source.id, key: work, content: working(source: source, project: project, detail: detail, timerKey: timerKey, tint: tint, destination: destination))
+                if let path = payload["transcript_path"] as? String { runs[timerKey]?.transcript = path }
+            } else {
+                IslandIngress.shared.cancelAsk(source: source.id, key: ask, toolResult: payload)
+            }
         case "PermissionRequest" where codex:
             var waiting = IslandContent(icon: "hand.raised.fill", title: "Codex · \(project) needs approval",
                                         subtitle: "Review the request in Codex", tint: tint)
             waiting.level = .attention
-            island.update(appID: source.id, key: wait, content: waiting)
+            island.update(appID: source.id, key: "wait-\(session)", content: waiting)
         case "PermissionRequest" where payload["tool_name"] as? String == "AskUserQuestion":
             // The session's own question with choices: answer it from the island when it is one question of up to 3 options.
             let input = payload["tool_input"] as? [String: Any] ?? [:]
-            guard let questions = input["questions"] as? [[String: Any]], questions.count == 1,
-                  let question = questions[0]["question"] as? String,
+            let questions = input["questions"] as? [[String: Any]] ?? []
+            let firstQuestion = questions.first?["question"] as? String
+            guard questions.count == 1, let question = firstQuestion,
                   questions[0]["multiSelect"] as? Bool != true,
                   let options = (questions[0]["options"] as? [[String: Any]])?.compactMap({ $0["label"] as? String }),
-                  (2...3).contains(options.count) else { return "" }
+                  (2...3).contains(options.count) else {
+                showWait(source: source, session: session, timerKey: timerKey, project: project, tint: tint,
+                         message: firstQuestion, transcript: payload["transcript_path"] as? String)
+                return ""
+            }
             var dialog = IslandContent(icon: "questionmark.bubble.fill", title: "\(source.name) · \(project) asks", subtitle: question, tint: tint,
                                     actions: options.enumerated().map { .init(id: "opt-\($0.offset)", title: $0.element) })
             dialog.level = .attention
             // Labelled option buttons need the alarm layout; the compact row draws their titles over the text.
             dialog.alarm = true
-            let answer = await IslandIngress.shared.ask(source: source, key: ask, content: dialog, timeout: Self.answerSeconds)
+            let answer = await askPermission(source: source, key: ask, content: dialog, payload: payload)
             guard let answer, answer.hasPrefix("opt-"), let index = Int(answer.dropFirst(4)), options.indices.contains(index) else { return "" }
             var updated = input
             updated["answers"] = [question: options[index]]
@@ -278,7 +289,7 @@ final class ClaudeCodeHooks {
                                          tint: tint,
                                          actions: [.init(id: "allow", title: "Allow", icon: "checkmark"), .init(id: "deny", title: "Deny", icon: "xmark")])
             question.level = .attention
-            let answer = await IslandIngress.shared.ask(source: source, key: ask, content: question, timeout: Self.answerSeconds)
+            let answer = await askPermission(source: source, key: ask, content: question, payload: payload)
             switch answer {
             case "allow": return Self.decision(["behavior": "allow"])
             case "deny": return Self.decision(["behavior": "deny", "message": "The user denied this from the Orc island."])
@@ -286,33 +297,33 @@ final class ClaudeCodeHooks {
             }
         case "Notification":
             let type = payload["notification_type"] as? String ?? ""
-            guard ["idle_prompt", "permission_prompt", "agent_needs_input", "elicitation_dialog"].contains(type) else { return "" }
-            var waiting = IslandContent(icon: "terminal.fill", title: "\(source.name) · \(project) needs you",
-                                        subtitle: Self.oneLine(payload["message"] as? String) ?? "Waiting in the terminal", tint: tint)
-            waiting.level = .attention
-            island.update(appID: source.id, key: wait, content: waiting)
+            if ["elicitation_complete", "elicitation_response"].contains(type) {
+                clearWait(source: source, session: session, timerKey: timerKey)
+                return ""
+            }
+            // Claude also sends idle_prompt after ordinary replies. Only actionable notifications get an attention row.
+            guard ["permission_prompt", "agent_needs_input", "elicitation_dialog", "elicitation_url_dialog"].contains(type) else { return "" }
+            showWait(source: source, session: session, timerKey: timerKey, project: project, tint: tint,
+                     message: payload["message"] as? String, transcript: payload["transcript_path"] as? String)
         case "Stop", "Interrupt", "SessionEnd":
             // A stop hook that makes the agent carry on fires Stop again.
             guard event != "Stop" || payload["stop_hook_active"] as? Bool != true else { return "" }
             island.end(appID: source.id, key: work, announceStop: false)
-            island.end(appID: source.id, key: ask)
-            island.end(appID: source.id, key: wait, announceStop: false)
+            clearPending(source: source, session: session, timerKey: timerKey)
             let run = runs.removeValue(forKey: timerKey)
-            idles[timerKey] = nil
-            island.end(appID: source.id, key: "idle-\(session)", announceStop: false)
-            if event == "Stop", !codex {
-                showIdle(source: source, project: project, timerKey: timerKey, session: session, tint: tint,
-                         directory: directory, transcript: payload["transcript_path"] as? String)
+            let wasReported = island.activities.contains { $0.appID == source.id && $0.key == done }
+            if event == "SessionEnd", run == nil {
+                if !codex { island.end(appID: source.id, key: done, announceStop: false) }
+                return ""
             }
-            let wasReported = island.sessionActivities.contains { $0.appID == source.id && $0.key == done }
-            guard run != nil || (event != "SessionEnd" && !wasReported) else { return "" }
+            guard run != nil || !wasReported else { return "" }
             let took = run.map { IslandContent.clock(Date().timeIntervalSince($0.startedAt), roundingUp: false) }
             let status = event == "Interrupt" ? "Interrupted" : event == "SessionEnd" ? "Session ended" : "Done"
             let location = destination.projectURL.map { ($0.path as NSString).abbreviatingWithTildeInPath }
             let detail = Self.oneLine(payload["last_assistant_message"] as? String) ?? run?.prompt
             let subtitle = [detail, location].compactMap { $0 }.joined(separator: " · ")
             var finished = IslandContent(title: "\(source.name) · \(project): \(status)", subtitle: subtitle, trailing: took)
-            finished.level = .attention
+            finished.level = codex ? .attention : .history
             finished.status = event == "Interrupt" ? .warning : .success
             if destination.mayOpenSession {
                 finished.sessionDestination = destination
@@ -320,15 +331,17 @@ final class ClaudeCodeHooks {
                                           title: "Open Session",
                                           icon: "arrow.up.right.square")]
             }
-            // The whole final reply, for when the agent offers options to choose from.
+            // Preserve the full reply for reading and following up from the island.
             if let reply = (payload["last_assistant_message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
                 finished.fullText = String(reply.prefix(20_000))
-                let offered = Self.offeredReplies(transcript: payload["transcript_path"] as? String ?? run?.transcript)
-                finished.replyQuestion = offered.question
-                finished.replyOptions = Array(offered.options.prefix(4))
+                if codex {
+                    let offered = Self.offeredReplies(transcript: payload["transcript_path"] as? String ?? run?.transcript)
+                    finished.replyQuestion = offered.question
+                    finished.replyOptions = Array(offered.options.prefix(4))
+                }
             }
-            // Replace the last completion for this session so a new turn always gets a new cue.
-            if wasReported { island.end(appID: source.id, key: done) }
+            // A new turn replaces any older completion for the same session.
+            if wasReported { island.end(appID: source.id, key: done, announceStop: false) }
             island.update(appID: source.id, key: done, content: finished)
         default:
             break
@@ -336,10 +349,31 @@ final class ClaudeCodeHooks {
         return ""
     }
 
+    private func showWait(source: IslandSource, session: String, timerKey: String, project: String, tint: String,
+                          message: String?, transcript: String?) {
+        let island = IslandService.shared
+        island.end(appID: source.id, key: "done-\(session)", announceStop: false)
+        var waiting = IslandContent(icon: "terminal.fill", title: "\(source.name) · \(project) needs you",
+                                    subtitle: Self.oneLine(message) ?? "Waiting in the terminal", tint: tint)
+        waiting.level = .attention
+        island.update(appID: source.id, key: "wait-\(session)", content: waiting)
+        waits[timerKey] = Run(startedAt: Date(), transcript: transcript, source: source, session: session)
+    }
+
+    private func askPermission(source: IslandSource, key: String, content: IslandContent, payload: [String: Any]) async -> String? {
+        let name = payload["tool_name"] as? String
+        let input = payload["tool_input"] as? [String: Any] ?? [:]
+        return await IslandIngress.shared.ask(source: source, key: key, content: content, timeout: Self.answerSeconds) { result in
+            name != nil && name == result["tool_name"] as? String
+                && NSDictionary(dictionary: input).isEqual(to: result["tool_input"] as? [String: Any] ?? [:])
+        }
+    }
+
     private func working(source: IslandSource, project: String, detail: String, timerKey: String, tint: String,
                          destination: AgentSessionDestination) -> IslandContent {
         var content = IslandContent(icon: source.icon, title: "\(source.name) · \(project)", subtitle: detail, tint: tint)
         if runs[timerKey] == nil { runs[timerKey] = Run(startedAt: Date(), directory: destination.directory, source: source, session: destination.session) }
+        content.quiet = source.key == "claude-code"
         content.startedAt = runs[timerKey]?.startedAt
         return content
     }
@@ -396,11 +430,29 @@ final class ClaudeCodeHooks {
     /// The hook command, with the path quoted for `sh -c`.
     nonisolated static var command: String { "\"$HOME/Library/Application Support/OrcPM/bin/orc-island\" hook claude-code" }
 
+    private nonisolated static let continuationEvents: [(name: String, matcher: Bool, timeout: Int)] = [
+        ("PostToolUse", true, 10), ("PostToolUseFailure", true, 10),
+    ]
+
     /// Events Orc listens to, with the `timeout` (seconds) each hook gets. Events that take a matcher get "*".
     nonisolated static let events: [(name: String, matcher: Bool, timeout: Int)] = [
         ("SessionStart", true, 10), ("UserPromptSubmit", false, 10), ("PreToolUse", true, 10), ("PermissionRequest", true, Int(answerSeconds) + 15),
         ("Notification", true, 10), ("Stop", false, 10), ("SessionEnd", true, 10),
-    ]
+    ] + continuationEvents
+
+    nonisolated static func installContinuationHooksIfNeeded(settingsURL: URL = settingsURL) throws {
+        guard isConnected(settingsURL: settingsURL),
+              let root = try JSONSerialization.jsonObject(with: Data(contentsOf: settingsURL)) as? [String: Any],
+              let hooks = root["hooks"] as? [String: Any] else { return }
+        let missing = continuationEvents.filter { event in
+            let groups = hooks[event.name] as? [[String: Any]] ?? []
+            return !groups.contains { group in
+                let handlers = group["hooks"] as? [[String: Any]] ?? []
+                return handlers.contains { $0["command"] as? String == command }
+            }
+        }
+        if !missing.isEmpty { try setConnected(true, settingsURL: settingsURL, events: missing) }
+    }
 
     nonisolated static var codexURL: URL {
         let home = ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }

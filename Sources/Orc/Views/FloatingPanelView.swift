@@ -75,7 +75,12 @@ struct FloatingPanelView: View {
     @ObservedObject private var notices = AppNotices.shared
     @ObservedObject private var chatActivity = AppChatStatus.shared
     @ObservedObject private var backgrounds = WebBackgroundTracker.shared
+    @ObservedObject private var groupStore = AppGroupStore.shared
     @State private var searchFocused = true
+    @State private var launcherMode = LauncherMode.find
+    @State private var launcherDraft = LauncherDraft()
+    @State private var launcherDrag: LauncherDrag?
+    @State private var launcherDropTarget: String?
     /// Index into `filteredApps` of the card Tab has moved to; Return opens it.
     @State private var highlighted = 0
 
@@ -105,13 +110,11 @@ struct FloatingPanelView: View {
         if appChatOpenIDs.contains(id) && !versionsOpen { appChatOpenIDs.remove(id) }
         else { versionsOpen = false; appChatOpenIDs.insert(id) }
     }
-    private var filteredApps: [MiniAppDefinition] {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return store.allMiniApps.filter {
-            search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
-                || $0.details.localizedCaseInsensitiveContains(search)
-        }
+    /// The launcher's sections in display order: pinned core apps, each group, then the apps in no group.
+    private var launcherSections: [LauncherSection] {
+        LauncherLayout.sections(apps: store.allMiniApps, groups: groupStore.groups, membership: groupStore.membership, order: groupStore.order, search: query)
     }
+    private var filteredApps: [MiniAppDefinition] { launcherSections.flatMap(\.apps) }
 
     private var openedApps: [(tab: PanelTab, app: MiniAppDefinition)] {
         openedTabs.compactMap { tab in store.miniApp(with: tab.appID).map { (tab, $0) } }
@@ -633,57 +636,185 @@ struct FloatingPanelView: View {
 
     private var launcherContent: some View {
         ScrollView {
-            VStack(alignment: .center, spacing: 32) {
-                VStack(spacing: 10) {
-                    Image(systemName: "square.grid.2x2.fill")
-                        .font(.system(size: 24, weight: .light)).foregroundStyle(.indigo)
-                        .frame(width: 58, height: 58)
-                        .background(Color.indigo.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
-                    Text("What would you like to open?")
-                        .font(.system(size: 28, weight: .semibold, design: .rounded))
-                    Text("A little space for everything you do.")
-                        .font(.system(size: 13)).foregroundStyle(.secondary)
-                }.padding(.top, 26)
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    LauncherSearchField(text: $query, focused: $searchFocused, placeholder: "Find an app…",
-                                        onTab: { moveHighlight($0) },
-                                        onSubmit: { if let app = highlightedApp { open(app, forceNew: app.kind == "chat") } })
-                        .frame(height: 20)
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                            .buttonStyle(.plain).help("Clear search")
-                    }
-                }
-                .padding(16).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
-                .frame(maxWidth: 460)
+            VStack(alignment: .center, spacing: 24) {
+                LauncherComposer(
+                    settings: store.settings, mode: $launcherMode, draft: $launcherDraft, query: $query,
+                    searchFocused: $searchFocused,
+                    moveHighlight: { moveHighlight($0) },
+                    openHighlighted: { if let app = highlightedApp { open(app, forceNew: app.kind == "chat") } },
+                    create: { prompt, worker, model in createApp(prompt: prompt, worker: worker, model: model) },
+                    importRepository: { try await importRepository($0) })
+                    .frame(maxWidth: 560)
+                    .padding(.top, 14)
                 if filteredApps.isEmpty {
                     CompatEmptyState(title: store.allMiniApps.isEmpty ? "No apps yet" : "No matching apps", systemImage: "square.grid.2x2", description: store.allMiniApps.isEmpty ? "Open the apps folder to add an app." : "Try another name.")
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 116, maximum: 140), spacing: 22)], spacing: 22) {
-                        ForEach(filteredApps) { app in
-                            LauncherCard(app: app, highlighted: app.id == highlightedApp?.id) { open(app, forceNew: app.kind == "chat") }
-                                .id(app.id)
-                                .onRightClick { point in
-                                    var items = [OptionsItem(title: "Open", icon: "arrow.up.forward.app") { open(app, forceNew: false) }]
-                                    if app.kind == "chat" {
-                                        items.append(OptionsItem(title: "Open in New Tab", icon: "plus.square") { open(app, forceNew: true) })
-                                    } else {
-                                        items.append(OptionsItem(title: "Clone App", icon: "plus.square.on.square") { clone(app) })
-                                        items.append(OptionsItem(title: "Delete App", icon: "trash", destructive: true) { store.deleteMiniApp(app) })
-                                    }
-                                    contextMenu = ContextMenuRequest(location: point, items: items)
-                                }
-                        }
+                    VStack(alignment: .leading, spacing: 22) {
+                        ForEach(launcherSections) { section in launcherSectionView(section) }
                     }
                 }
-                if !store.runtimeMiniAppIssues.isEmpty {
-                    Label("Some apps couldn’t load. Check Configuration for details.", systemImage: "exclamationmark.circle")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }.padding(32).frame(maxWidth: 960)
-                .frame(maxWidth: .infinity)
+            }
+            .padding(.horizontal, 28).padding(.bottom, 28)
+            .frame(maxWidth: .infinity)
         }
+    }
+
+    @ViewBuilder private func launcherSectionView(_ section: LauncherSection) -> some View {
+        let canDrop = section.kind != .core
+        let targeted = launcherDropTarget == section.id && canDrop
+        VStack(alignment: .leading, spacing: 10) {
+            if let group = section.group {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder").font(.system(size: 11))
+                    Text(group.name).font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.leading, 6)
+                .contentShape(Rectangle())
+                .onDrag {
+                    launcherDrag = .group(group.id)
+                    return NSItemProvider(object: group.id.uuidString as NSString)
+                }
+                .onRightClick { point in
+                    contextMenu = ContextMenuRequest(location: point, items: groupEditItems(group))
+                }
+                .help("Drag to reorder groups")
+            } else if section.kind == .other, !groupStore.groups.isEmpty {
+                Text("Other").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 6)
+            }
+            if section.apps.isEmpty {
+                Text("Drop apps here").font(.system(size: 12)).foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 116, maximum: 140), spacing: 22)], spacing: 22) {
+                    ForEach(section.apps) { app in launcherCard(app, in: section) }
+                }
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Color.accentColor.opacity(targeted ? 0.07 : 0)))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.accentColor.opacity(targeted ? 0.35 : 0), lineWidth: 1))
+        .animation(.easeOut(duration: 0.15), value: targeted)
+        .onDrop(of: [.plainText], isTargeted: Binding(
+            get: { launcherDropTarget == section.id },
+            set: { if $0 { launcherDropTarget = section.id } else if launcherDropTarget == section.id { launcherDropTarget = nil } }
+        )) { _ in
+            defer { launcherDrag = nil; launcherDropTarget = nil }
+            guard canDrop, let drag = launcherDrag else { return false }
+            switch (drag, section.kind) {
+            case (.app(let id), .group):
+                if let group = section.group { groupStore.move(id, to: group) }
+            case (.app(let id), .other):
+                groupStore.remove(id)
+            case (.group(let id), .group(let target)):
+                groupStore.moveGroup(id, past: target)
+            default:
+                return false
+            }
+            return true
+        }
+    }
+
+    private func launcherCard(_ app: MiniAppDefinition, in section: LauncherSection) -> some View {
+        LauncherCard(app: app, highlighted: app.id == highlightedApp?.id) { open(app, forceNew: app.kind == "chat") }
+            .id(app.id)
+            .modifier(LauncherAppDrag(app: app) { launcherDrag = .app(app.id) })
+            .modifier(LauncherAppReorderDrop(enabled: !app.isCoreApp && section.kind != .core, drag: $launcherDrag) { dragged in
+                var group: UUID?
+                if case .group(let id) = section.kind { group = id }
+                groupStore.moveApp(dragged, before: app.id, in: group, siblings: section.apps.map(\.id))
+                launcherDropTarget = nil
+            })
+            .onRightClick { point in
+                var items = [OptionsItem(title: "Open", icon: "arrow.up.forward.app") { open(app, forceNew: false) }]
+                if app.kind == "chat" {
+                    items.append(OptionsItem(title: "Open in New Tab", icon: "plus.square") { open(app, forceNew: true) })
+                }
+                if !app.isCoreApp {
+                    items.append(OptionsItem(title: "Clone App", icon: "plus.square.on.square") { clone(app) })
+                    items.append(OptionsItem(title: "Add to Group", icon: "folder.badge.plus") {
+                        DispatchQueue.main.async { contextMenu = ContextMenuRequest(location: point, items: groupItems(for: app)) }
+                    })
+                    items.append(OptionsItem(title: "Delete App", icon: "trash", destructive: true) { store.deleteMiniApp(app) })
+                }
+                contextMenu = ContextMenuRequest(location: point, items: items)
+            }
+    }
+
+    /// Opens a chat tab and starts it with the app request, using the provider and model picked in the launcher.
+    private func createApp(prompt: String, worker: WorkerKind, model: String) {
+        guard let chat = store.allMiniApps.first(where: { $0.kind == "chat" }) else { return }
+        open(chat, forceNew: true)
+        guard let id = selectedID else { return }
+        let chats = ChatStore.forTab(id)
+        chats.newChat(forceNew: true)
+        chats.setConversationWorker(worker)
+        chats.selectModel(model)
+        chats.send(prompt)
+        launcherDraft.prompt = ""
+        launcherDraft.island = false
+    }
+
+    private func importRepository(_ input: String) async throws {
+        let app = try await GitHubAppImport.install(input, store: store) { manifest in
+            let alert = NSAlert()
+            alert.messageText = "Import \(manifest.name)?"
+            let permissions = manifest.permissions.map(\.rawValue).sorted().joined(separator: ", ")
+            alert.informativeText = "This app comes from GitHub and runs on your Mac."
+                + (permissions.isEmpty ? " It asks for no special permissions." : " It asks for: \(permissions).")
+            alert.addButton(withTitle: "Import")
+            alert.addButton(withTitle: "Cancel")
+            return alert.runModal() == .alertFirstButtonReturn
+        }
+        if let app {
+            launcherDraft.repository = ""
+            open(app, forceNew: false)
+        }
+    }
+
+    /// Second menu of "Add to Group": pick or create a group, and edit the app's current one.
+    private func groupItems(for app: MiniAppDefinition) -> [OptionsItem] {
+        let current = groupStore.group(of: app.id)
+        var items: [OptionsItem] = groupStore.groups.map { group in
+            OptionsItem(title: group.name, icon: group.id == current?.id ? "checkmark" : "folder") {
+                groupStore.move(app.id, to: group)
+            }
+        }
+        items.append(OptionsItem(title: "New Group…", icon: "plus") {
+            if let name = promptForName(title: "New group", message: "Name the group for \(app.name).", initial: ""),
+               let group = groupStore.addGroup(named: name) { groupStore.move(app.id, to: group) }
+        })
+        if let current {
+            items.append(OptionsItem(title: "Remove from \(current.name)", icon: "folder.badge.minus") { groupStore.remove(app.id) })
+            items.append(contentsOf: groupEditItems(current))
+        }
+        return items
+    }
+
+    private func groupEditItems(_ group: AppGroup) -> [OptionsItem] {
+        [OptionsItem(title: "Rename Group…", icon: "pencil") {
+            if let name = promptForName(title: "Rename group", message: "New name for \(group.name).", initial: group.name) {
+                groupStore.rename(group, to: name)
+            }
+        },
+         OptionsItem(title: "Delete Group", icon: "trash", destructive: true) { groupStore.delete(group) }]
+    }
+
+    /// A small name dialog; nil when cancelled or empty.
+    private func promptForName(title: String, message: String, initial: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.stringValue = initial
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
     }
 
     private var highlightedApp: MiniAppDefinition? {
@@ -1245,5 +1376,48 @@ struct AppChatStatusBadge: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+
+/// What the launcher is dragging.
+enum LauncherDrag: Equatable {
+    case app(UUID)
+    case group(UUID)
+}
+
+/// Dropping a dragged app on another app puts it in front of that app (inner order, also across sections).
+/// Core apps are neither a target nor draggable.
+private struct LauncherAppReorderDrop: ViewModifier {
+    let enabled: Bool
+    @Binding var drag: LauncherDrag?
+    let reorder: (UUID) -> Void
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled {
+            content.onDrop(of: [.plainText], isTargeted: nil) { _ in
+                defer { drag = nil }
+                guard case .app(let id)? = drag else { return false }
+                reorder(id)
+                return true
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Core apps cannot be dragged; every other app can be dropped on a group.
+private struct LauncherAppDrag: ViewModifier {
+    let app: MiniAppDefinition
+    let begin: () -> Void
+    @ViewBuilder func body(content: Content) -> some View {
+        if app.isCoreApp {
+            content.help("Core app: always stays here")
+        } else {
+            content.onDrag {
+                begin()
+                return NSItemProvider(object: app.id.uuidString as NSString)
+            }
+        }
     }
 }

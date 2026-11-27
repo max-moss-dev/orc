@@ -43,4 +43,25 @@ $("token").addEventListener("submit", async event => {
     await refresh();
 });
 $("clear").addEventListener("click", async () => { await send({type: "token", value: ""}); await refresh(); });
+async function refreshMedia() {
+    const reply = await send({type: "media-groups"});
+    const select = $("group");
+    const options = reply.options ?? {};
+    select.replaceChildren(new Option("No group", ""), ...(reply.groups ?? []).map(group => new Option(group.name, group.id)));
+    select.value = options.collectionId ?? "";
+    if (select.value !== (options.collectionId ?? "")) select.value = "";
+    $("full-image").checked = options.saveImage === true;
+    if (reply.error) $("media-status").textContent = reply.error;
+}
+const saveOptions = () => send({type: "media-options", collectionId: $("group").value, saveImage: $("full-image").checked});
+$("group").addEventListener("change", saveOptions);
+$("full-image").addEventListener("change", saveOptions);
+$("media").addEventListener("submit", async event => {
+    event.preventDefault();
+    await saveOptions();
+    $("media-status").textContent = "Saving…";
+    const result = await send({type: "media-save-active"});
+    $("media-status").textContent = result.ok ? (result.duplicate ? "Already in your library." : "Saved to your library.") : result.error;
+});
+refreshMedia().catch(() => { $("media-status").textContent = "Could not reach the extension."; });
 refresh().catch(() => { $("bridge").textContent = "Could not read extension status."; });

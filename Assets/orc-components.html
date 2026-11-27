@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orc Kit</title>
+<!-- ORC_KIT -->
+<style>
+.lab { width: min(1080px, 100%); margin: auto; padding: clamp(20px, 4vw, 44px); }
+.lab-header { display: flex; justify-content: space-between; align-items: end; gap: 18px; flex-wrap: wrap; padding-bottom: 19px; border-bottom: 2px solid var(--fg); }
+.lab-header h1 { font-size: clamp(32px, 5vw, 57px); letter-spacing: -.06em; line-height: 1; }
+.lab-header .ui-row { flex-wrap: wrap; }
+.canvas { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.probe { display: grid; align-content: start; gap: 15px; padding: 23px 20px; min-width: 0; border-bottom: 1px solid var(--control-line); }
+.probe:nth-child(even) { border-inline-start: 1px solid var(--control-line); }
+.probe h2 { font-size: 21px; }
+.probe .ui-row { flex-wrap: wrap; }
+.probe .ui-field { max-width: 38ch; }
+.probe output { color: var(--fg-muted); min-height: 18px; }
+.menu-anchor { position: relative; width: fit-content; }
+.menu-anchor .ui-popover { inset: calc(100% + 5px) auto auto 0; }
+.ui-menu-item kbd { margin-inline-start: auto; }
+.sample-panel { display: grid; gap: 8px; min-height: 75px; border-inline-start: 2px solid var(--accent); padding: 10px 12px; background: var(--surface); }
+.sample-row { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--control-line); padding-block: 4px; }
+dialog { width: min(460px, calc(100% - 24px)); margin: auto; color: var(--fg); }
+dialog::backdrop { background: var(--scrim); }
+@media(max-width: 740px) {
+  .canvas { grid-template-columns: 1fr; }
+  .probe { padding-inline: 0; }
+  .probe:nth-child(even) { border-inline-start: 0; }
+}
+</style>
+</head>
+<body>
+<main class="lab">
+  <header class="lab-header">
+    <h1>Orc Kit</h1>
+    <nav class="ui-row" aria-label="Components">
+      <a href="#actions" class="ui-button is-ghost">Actions</a>
+      <a href="#fields" class="ui-button is-ghost">Fields</a>
+      <a href="#selection" class="ui-button is-ghost">Selection</a>
+      <a href="#menus" class="ui-button is-ghost">Menus</a>
+    </nav>
+  </header>
+  <div class="canvas">
+    <section class="probe" id="actions" aria-labelledby="actions-title">
+      <h2 id="actions-title">Actions</h2>
+      <div class="ui-row">
+        <button class="ui-button is-primary" id="save" type="submit" form="asset-form">Save preset<span class="ui-action-tail" aria-hidden="true">↵</span></button>
+        <button class="ui-button" id="reset" type="button">Reset</button>
+        <button class="ui-button is-destructive is-ghost" id="ask-delete" type="button">Delete…</button>
+      </div>
+      <div class="ui-row">
+        <button class="ui-button is-sm" id="duplicate" type="button">Duplicate</button>
+        <button class="ui-button ui-icon-button" id="add" type="button" aria-label="Add group">+</button>
+        <button class="ui-button" type="button" disabled>Export</button>
+      </div>
+      <output id="action-result" aria-live="polite">Ready</output>
+    </section>
+
+    <section class="probe" id="fields" aria-labelledby="fields-title">
+      <h2 id="fields-title">Fields</h2>
+      <form class="ui-stack" id="asset-form" novalidate>
+        <div class="ui-field">
+          <label class="ui-entry"><span class="ui-label">Preset name</span><input class="ui-input" id="preset" required value="Reference set" aria-describedby="preset-error"></label>
+          <span class="ui-error-text" id="preset-error" hidden>Enter a preset name.</span>
+        </div>
+        <label class="ui-entry"><span class="ui-label">Notes</span><textarea class="ui-textarea" id="notes" rows="2" placeholder="Add a note"></textarea></label>
+      </form>
+    </section>
+
+    <section class="probe" id="selection" aria-labelledby="selection-title">
+      <h2 id="selection-title">Selection</h2>
+      <div id="layout" class="ui-segmented" style="--count:3" role="group" aria-label="View">
+        <button type="button" aria-pressed="true">Board</button><button type="button" aria-pressed="false">List</button><button type="button" aria-pressed="false">Filmstrip</button>
+      </div>
+      <div class="sample-panel" id="selection-result" aria-live="polite"><strong>Board</strong><span class="ui-muted">Compare files in a grid.</span></div>
+      <div class="ui-row">
+        <label class="ui-switch"><input type="checkbox" id="pin" aria-label="Pin to Library"><span></span></label>
+        <span id="pin-state" class="ui-badge">Unpinned</span>
+        <span class="ui-badge is-warn">In review</span><span class="ui-badge is-good">Ready</span>
+      </div>
+    </section>
+
+    <section class="probe" id="menus" aria-labelledby="menus-title">
+      <h2 id="menus-title">Menus</h2>
+      <div class="menu-anchor">
+        <button id="menu-trigger" type="button" class="ui-button" aria-haspopup="menu" aria-expanded="false">Item actions<span class="ui-action-tail" aria-hidden="true">⌄</span></button>
+        <div id="item-menu" class="ui-popover" role="menu" aria-label="Item actions" hidden>
+          <button type="button" class="ui-menu-item" role="menuitem" data-action="rename">Rename <kbd>R</kbd></button>
+          <button type="button" class="ui-menu-item" role="menuitem" data-action="duplicate">Duplicate <kbd>D</kbd></button>
+          <button type="button" class="ui-menu-item is-destructive" role="menuitem" data-action="delete">Delete…</button>
+        </div>
+      </div>
+      <div class="sample-panel">
+        <div class="sample-row"><span id="sample-title">Reference set</span><span class="ui-badge is-accent">Preset</span></div>
+        <span id="menu-result" class="ui-muted" aria-live="polite">One item selected</span>
+      </div>
+    </section>
+  </div>
+</main>
+
+<dialog id="confirm" class="ui-sheet" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h2 id="confirm-title">Delete the sample?</h2>
+    <p class="ui-muted">This clears the preset shown in the preview.</p>
+    <div class="ui-sheet-actions">
+      <button class="ui-button" value="keep" autofocus>Keep</button>
+      <button class="ui-button is-primary is-destructive" value="delete">Delete</button>
+    </div>
+  </form>
+</dialog>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const title = $('preset');
+const menu = $('item-menu');
+const trigger = $('menu-trigger');
+const menuItems = Array.from(menu.querySelectorAll('[role=menuitem]'));
+const dialog = $('confirm');
+
+function resetError() {
+  title.removeAttribute('aria-invalid');
+  $('preset-error').hidden = true;
+}
+function announce(message) { $('action-result').value = message; }
+function duplicate() {
+  const name = $('sample-title').textContent;
+  if (name === 'No preset') { announce('Save a preset first.'); return; }
+  title.value = name + ' copy';
+  resetError();
+  announce('Copy ready to save.');
+}
+function confirmDelete() { dialog.returnValue = ''; dialog.showModal(); }
+function toggleMenu(open, restoreFocus = false) {
+  trigger.setAttribute('aria-expanded', String(open));
+  menu.hidden = !open;
+  if (open) menuItems[0].focus();
+  else if (restoreFocus) trigger.focus();
+}
+title.addEventListener('input', resetError);
+$('asset-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (!title.value.trim()) {
+    title.setAttribute('aria-invalid', 'true');
+    $('preset-error').hidden = false;
+    title.focus();
+    return;
+  }
+  $('sample-title').textContent = title.value.trim();
+  announce('Preset saved.');
+});
+$('reset').addEventListener('click', () => {
+  $('asset-form').reset();
+  resetError();
+  announce('Reset.');
+});
+$('duplicate').addEventListener('click', duplicate);
+$('add').addEventListener('click', () => announce('Group added in preview.'));
+$('ask-delete').addEventListener('click', confirmDelete);
+dialog.addEventListener('close', () => {
+  if (dialog.returnValue !== 'delete') return;
+  title.value = '';
+  $('sample-title').textContent = 'No preset';
+  $('menu-result').textContent = 'Nothing selected';
+  resetError();
+  announce('Sample deleted.');
+});
+$('pin').addEventListener('change', (event) => {
+  $('pin-state').textContent = event.target.checked ? 'Pinned' : 'Unpinned';
+  $('pin-state').classList.toggle('is-accent', event.target.checked);
+});
+const layouts = Array.from($('layout').children);
+const layoutDescriptions = ['Compare files in a grid.', 'Scan titles and metadata in rows.', 'Focus on one file with a strip below.'];
+layouts.forEach((button, index) => button.addEventListener('click', () => {
+  $('layout').style.setProperty('--index', index);
+  layouts.forEach((peer) => peer.setAttribute('aria-pressed', String(peer === button)));
+  const result = $('selection-result');
+  result.firstElementChild.textContent = button.textContent;
+  result.lastElementChild.textContent = layoutDescriptions[index];
+}));
+trigger.addEventListener('click', () => toggleMenu(menu.hidden, true));
+document.addEventListener('pointerdown', (event) => {
+  if (!menu.hidden && !event.target.closest('.menu-anchor')) toggleMenu(false);
+});
+menu.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') { event.preventDefault(); toggleMenu(false, true); return; }
+  const delta = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+  if (!delta) return;
+  event.preventDefault();
+  menuItems[(menuItems.indexOf(document.activeElement) + delta + menuItems.length) % menuItems.length].focus();
+});
+menuItems.forEach((item) => item.addEventListener('click', () => {
+  toggleMenu(false, true);
+  if (item.dataset.action === 'rename') { title.focus(); title.select(); }
+  if (item.dataset.action === 'duplicate') duplicate();
+  if (item.dataset.action === 'delete') confirmDelete();
+}));
+</script>
+</body>
+</html>

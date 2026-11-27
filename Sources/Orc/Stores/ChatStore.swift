@@ -23,6 +23,8 @@ struct LocalChatMessage: Codable, Identifiable {
     var activity: [ChatActivity]?
     /// A command the chat proposed, waiting for the user's approval or already decided.
     var shell: ChatShellRequest?
+    /// Notes the reply added to or removed from memory, shown under it with an undo.
+    var memoryChanges: [ChatMemoryChange]?
     /// A tool of an app the chat called, with its result.
     var toolCall: ChatToolCall?
     /// While an app is being written: the files so far and the total size, for the live progress. Cleared when the reply ends.
@@ -46,6 +48,10 @@ struct LocalConversation: Codable, Identifiable {
     var messages: [LocalChatMessage] = []
     var model: String?
     var effort: String?
+    var memoryProject: String?
+    /// Internet and connected services (MCP) for the reply; nil means on.
+    var webAccess: Bool?
+    var worker: WorkerKind?
 }
 
 extension Notification.Name {
@@ -152,14 +158,65 @@ final class ChatStore: ObservableObject {
     private var miniApp: MiniAppDefinition?
     private let directory: URL
     private let file: URL
+    let memory = ChatMemory(directory: ChatMemory.defaultDirectory)
+
+    /// The chat's own memory list besides the global one: its app, else the project it started in.
+    func localMemoryScope(for conversation: LocalConversation) -> ChatMemoryScope? {
+        ChatMemoryScope.local(appID: miniApp?.id, projectPath: conversation.memoryProject)
+    }
+
+    /// What the local list is called in the editor and the prompt.
+    func localMemoryName(for conversation: LocalConversation) -> String? {
+        if let miniApp { return "the app \(miniApp.name)" }
+        return conversation.memoryProject.map { "the project \(URL(fileURLWithPath: $0).lastPathComponent)" }
+    }
+
+    func toggleWebAccess() {
+        guard let i = conversations.firstIndex(where: { $0.id == selectedID }) else { return }
+        conversations[i].webAccess = conversations[i].webAccess == false
+        save()
+    }
+
+    /// Reverts one memory change of a reply (or restores it after an undo).
+    func toggleMemoryChange(_ messageID: UUID, change changeID: UUID) {
+        guard let i = conversations.firstIndex(where: { $0.messages.contains { $0.id == messageID } }),
+              let j = conversations[i].messages.firstIndex(where: { $0.id == messageID }),
+              let k = conversations[i].messages[j].memoryChanges?.firstIndex(where: { $0.id == changeID }),
+              var change = conversations[i].messages[j].memoryChanges?[k] else { return }
+        let scope = change.scope == "local" ? localMemoryScope(for: conversations[i]) ?? .global : .global
+        do {
+            if change.undone == true {
+                var redo = change
+                redo.action = change.action == "add" ? "forget" : "add"
+                try memory.undo(redo, in: scope)
+                change.undone = nil
+            } else {
+                try memory.undo(change, in: scope)
+                change.undone = true
+            }
+        } catch { self.error = "Could not change memory: \(error.localizedDescription)"; return }
+        conversations[i].messages[j].memoryChanges?[k] = change
+        save()
+    }
+
+    /// Saves the memory blocks of a finished reply.
+    private func applyMemory(_ updates: [ChatMemory.Update], local: ChatMemoryScope?) -> [ChatMemoryChange] {
+        var changes: [ChatMemoryChange] = []
+        for update in updates {
+            let scope = update.local ? local ?? .global : .global
+            do { changes += try memory.apply(update, to: scope) }
+            catch { AppLog.error("Could not save chat memory: \(error.localizedDescription)", source: "chat") }
+        }
+        return changes
+    }
 
     private var settingsObserver: AnyCancellable?
     private var modelCache: [WorkerKind: [ChatModelOption]] = [:]
 
-    /// The engine chosen in Settings; before any choice, whichever CLI is installed.
-    var engine: WorkerKind { WorkerKind.chatEngine(chosen: AppStore.shared.settings.chatWorker) { $0.chatExecutable != nil } }
-    var models: [ChatModelOption] {
-        let engine = engine
+    private var defaultEngine: WorkerKind { WorkerKind.chatEngine(chosen: AppStore.shared.settings.chatWorker) { $0.chatExecutable != nil } }
+    var engine: WorkerKind { current?.worker ?? defaultEngine }
+    var models: [ChatModelOption] { models(for: engine) }
+    private func models(for engine: WorkerKind) -> [ChatModelOption] {
         if let cached = modelCache[engine] { return cached }
         let options = engine.chatModels
         modelCache[engine] = options
@@ -169,7 +226,16 @@ final class ChatStore: ObservableObject {
     var selectedModel: String { WorkerKind.resolvedChatModel(current?.model, in: models, default: defaultModel) }
     /// What a chat starts with: the model chosen in Settings for this engine, else the engine's own default.
     var defaultModel: String {
-        WorkerKind.resolvedChatModel(AppStore.shared.settings.defaultChatModels?[engine.rawValue], in: models, default: engine.defaultChatModel)
+        defaultModel(for: engine)
+    }
+    private func defaultModel(for engine: WorkerKind) -> String {
+        WorkerKind.resolvedChatModel(AppStore.shared.settings.defaultChatModels?[engine.rawValue], in: models(for: engine), default: engine.defaultChatModel)
+    }
+
+    func setConversationWorker(_ worker: WorkerKind) {
+        guard let index = conversations.firstIndex(where: { $0.id == selectedID }) else { return }
+        conversations[index].worker = worker
+        save()
     }
     var selectedModelName: String { models.first { $0.id == selectedModel }?.name ?? selectedModel }
 
@@ -257,7 +323,8 @@ final class ChatStore: ObservableObject {
 
     func newChat(forceNew: Bool = false) {
         if !forceNew, let current, current.messages.isEmpty { return }
-        let chat = LocalConversation()
+        var chat = LocalConversation()
+        if miniApp == nil { chat.memoryProject = AppStore.shared.settings.selectedProjectPath }
         conversations.insert(chat, at: 0)
         selectedID = chat.id
         touched.insert(chat.id)
@@ -553,12 +620,20 @@ final class ChatStore: ObservableObject {
     private func start(_ text: String, files: [URL], chatID: UUID) {
         guard let index = conversations.firstIndex(where: { $0.id == chatID }) else { return }
         error = nil
-        let engine = engine
+        let engine = conversations[index].worker ?? defaultEngine
         guard let executable = engine.chatExecutable else {
             error = engine.installHint
             return
         }
         let scopedApp = miniApp
+        let localScope = localMemoryScope(for: conversations[index])
+        let memoryPrompt: String
+        do {
+            memoryPrompt = ChatMemory.prompt(global: try memory.read(.global), local: try localScope.map { try memory.read($0) },
+                                             localName: localMemoryName(for: conversations[index]))
+        } catch { self.error = "Could not load chat memory: \(error.localizedDescription)"; return }
+        // Antigravity has no switch for it; it keeps its own tools.
+        let webAccess = conversations[index].webAccess != false && engine != .antigravity
         if conversations[index].messages.isEmpty { conversations[index].title = String(text.prefix(48)) }
         var input = text
         var imagePaths: [String] = []
@@ -584,7 +659,8 @@ final class ChatStore: ObservableObject {
         let context = conversations[index].messages.suffix(24).map {
             "\($0.isUser ? "User" : "Assistant"):\n\($0.text)" + Self.fileLines($0)
         }.joined(separator: "\n\n")
-        let model = WorkerKind.resolvedChatModel(conversations[index].model, in: models, default: defaultModel)
+        let models = models(for: engine)
+        let model = WorkerKind.resolvedChatModel(conversations[index].model, in: models, default: defaultModel(for: engine))
         let levels = models.first { $0.id == model }?.efforts ?? ["low", "medium", "high"]
         let effort = WorkerKind.resolvedChatEffort(conversations[index].effort ?? AppStore.shared.settings.defaultChatEfforts?[engine.rawValue], levels: levels)
         let reply = LocalChatMessage(isUser: false, text: "", startedAt: Date(), model: model)
@@ -628,7 +704,7 @@ final class ChatStore: ObservableObject {
             case .updated(let text):
                 // A late chunk must not overwrite the finished reply.
                 guard self.conversations[i].messages[j].finishedAt == nil else { return }
-                let pieces = text.components(separatedBy: ChatMiniAppArtifact.marker)
+                let pieces = ChatMemory.streamingText(text).components(separatedBy: ChatMiniAppArtifact.marker)
                 let visible = (pieces.first ?? text)
                     .components(separatedBy: ChatGitCommand.marker).first?
                     .components(separatedBy: ChatShellRequest.marker).first?
@@ -649,8 +725,12 @@ final class ChatStore: ObservableObject {
                 }
                 self.conversations[i].messages[j].buildFiles = nil
                 self.conversations[i].messages[j].buildSize = nil
-                let git = ChatGitCommand.extract(from: text)
-                let afterGit = git?.visibleText ?? text
+                let remembered = ChatMemory.extract(text)
+                let changes = self.applyMemory(remembered.updates, local: localScope)
+                self.conversations[i].messages[j].memoryChanges = changes.isEmpty ? nil : changes
+                let response = remembered.visible
+                let git = ChatGitCommand.extract(from: response)
+                let afterGit = git?.visibleText ?? response
                 // A proposed command waits for the user's approval; it only counts when the setting is on.
                 let shell = shellEnabled ? ChatShellRequest.extract(from: afterGit) : nil
                 let afterShell = shell?.visibleText ?? afterGit
@@ -670,7 +750,7 @@ final class ChatStore: ObservableObject {
                                          body: summary.isEmpty ? (updated ? "The chat changed the app." : "Open it from the launcher.") : summary,
                                          after: Date(), messageID: reply.id, chatID: chatID)
                     } else {
-                        self.conversations[i].messages[j].text = text.isEmpty ? "No response was returned. Please try again." : text
+                        self.conversations[i].messages[j].text = text.isEmpty ? (changes.isEmpty ? "No response was returned. Please try again." : "Noted.") : text
                     }
                 } catch {
                     // Keep the reply: a big app takes minutes to generate, and the file lets it be fixed or retried.
@@ -745,8 +825,10 @@ final class ChatStore: ObservableObject {
         }
         // The reply may have been stopped while the app's files were read.
         guard runs[chatID]?.token == run.token else { return }
-        session.start(input: appContext + "\n" + context, projectPath: miniApp?.runtimeFolderPath ?? directory.path,
-                      worker: engine, model: model, settings: settings, memory: [], chatOnly: true, reasoningEffort: effort, sandbox: "read-only", imagePaths: imagePaths)
+        let tools = WorkerKind.chatToolsPrompt(engine: engine, webAccess: webAccess || engine == .antigravity, shellProposals: shellEnabled)
+        let prompt = [appContext, tools, memoryPrompt, context].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        session.start(input: prompt, projectPath: miniApp?.runtimeFolderPath ?? directory.path,
+                      worker: engine, model: model, settings: settings, memory: [], chatOnly: true, reasoningEffort: effort, sandbox: "read-only", imagePaths: imagePaths, webAccess: webAccess)
         }
     }
 

@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Shot Studio</title>
+  <link rel="stylesheet" href="studio.css">
+  <script src="model.js" defer></script>
+  <script src="studio.js" defer></script>
+</head>
+<body>
+  <header class="shell-header">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"><i></i></div>
+      <div><h1>Shot Studio</h1><p>Creative shot planner</p></div>
+    </div>
+    <label class="project-name">
+      <span>Project</span>
+      <input id="project-name" type="text" maxlength="80" placeholder="Untitled project">
+    </label>
+    <div id="save-status" class="save-status" role="status">Local project</div>
+  </header>
+
+  <main class="workspace">
+    <section class="panel references" aria-labelledby="references-title">
+      <header class="panel-header">
+        <h2 id="references-title">References</h2>
+        <p>Select the cast, products, and places to combine.</p>
+      </header>
+      <div class="reference-groups" id="reference-groups"></div>
+    </section>
+
+    <section class="panel recipe" aria-labelledby="recipe-title">
+      <header class="panel-header">
+        <h2 id="recipe-title">Shot direction</h2>
+        <p>Give each combination an action and shared creative direction.</p>
+      </header>
+      <form id="shot-form">
+        <label class="field" for="actions">
+          <span>Actions</span>
+          <span class="field-note" id="actions-note">One per line. Every action becomes its own shot.</span>
+          <textarea id="actions" rows="4" maxlength="2400" aria-describedby="actions-note" placeholder="Unwrap the product in a single smooth motion&#10;Hold it close to the camera"></textarea>
+        </label>
+        <div class="presets" aria-label="Add an action">
+          <button type="button" data-action="Frame the product in a clean hero shot">+ Hero shot</button>
+          <button type="button" data-action="Show the product in use">+ In use</button>
+          <button type="button" data-action="Reveal a distinctive detail in close-up">+ Detail</button>
+        </div>
+
+        <label class="field" for="prompt">
+          <span>Creative brief <small>Optional</small></span>
+          <textarea id="prompt" rows="5" maxlength="3000" placeholder="Describe the mood, light, styling, and any details to keep consistent."></textarea>
+        </label>
+        <div class="field-pair">
+          <label class="field" for="ratio">
+            <span>Aspect ratio</span>
+            <select id="ratio">
+              <option value="9:16">9:16 · Vertical</option><option value="4:5">4:5 · Portrait</option>
+              <option value="1:1">1:1 · Square</option><option value="16:9">16:9 · Landscape</option>
+            </select>
+          </label>
+          <label class="field" for="framing">
+            <span>Framing</span>
+            <select id="framing">
+              <option value="Open">Open</option><option value="Close-up">Close-up</option>
+              <option value="Medium">Medium</option><option value="Wide">Wide</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="queue-action">
+          <p id="plan-message">Select a reference and add an action to preview your shots.</p>
+          <button class="primary" id="queue-button" type="submit" disabled>Queue shots <span aria-hidden="true">↗</span></button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel output" aria-labelledby="output-title">
+      <header class="panel-header output-header">
+        <h2 id="output-title">Batch board</h2>
+        <span class="count" id="queue-count" aria-label="Queued shots">0</span>
+      </header>
+      <div class="view-switch" aria-label="Batch view">
+        <button type="button" id="preview-view" aria-pressed="true" aria-controls="preview">Preview</button>
+        <button type="button" id="queue-view" aria-pressed="false" aria-controls="queue">Queue</button>
+      </div>
+      <div id="preview"></div>
+      <div id="queue" hidden></div>
+      <div id="export-actions" class="export-actions" hidden>
+        <button type="button" id="export-csv">Export CSV <span aria-hidden="true">↓</span></button>
+        <button type="button" id="export-json">Export JSON <span aria-hidden="true">↓</span></button>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="reference-dialog" aria-labelledby="reference-dialog-title">
+    <form id="reference-form" class="dialog-content">
+      <header>
+        <h2 id="reference-dialog-title"></h2>
+        <button id="close-reference" class="icon-button" type="button" aria-label="Close">×</button>
+      </header>
+      <label class="field" for="reference-name">
+        <span>Name</span>
+        <input id="reference-name" name="reference-name" type="text" maxlength="100" required autofocus>
+      </label>
+      <section id="media-picker" hidden aria-label="Orc Media">
+        <label class="field" for="media-search">
+          <span>Orc Media image <small>Optional</small></span>
+          <input id="media-search" type="search" placeholder="Search your media library">
+        </label>
+        <div class="media-tools">
+          <label class="file-label">Import image <input id="import-image" type="file" accept="image/*"></label>
+          <button id="clear-image" class="text-button" type="button" hidden>Remove image</button>
+        </div>
+        <p class="media-status" id="media-status" role="status"></p>
+        <div id="media-options" class="media-options"></div>
+      </section>
+      <div class="dialog-footer">
+        <button id="delete-reference" type="button" class="text-button danger" hidden>Remove reference</button>
+        <button type="submit" class="primary" id="save-reference">Add reference</button>
+      </div>
+    </form>
+  </dialog>
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

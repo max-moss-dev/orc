@@ -116,6 +116,11 @@ assemble_bundle() {
   mkdir -p "$contents/Resources/monaco"
   ditto "$ROOT_DIR/Vendor/monaco" "$contents/Resources/monaco"
   cp "$ROOT_DIR/Assets/monaco-editor.html" "$contents/Resources/monaco/editor.html"
+  cp "$ROOT_DIR/Assets/orc-components.html" "$contents/Resources/orc-components.html"
+
+  mkdir -p "$contents/Resources/MiniApps"
+  ditto "$ROOT_DIR/MiniApps/media-library" "$contents/Resources/MiniApps/media-library"
+  rm -rf "$contents/Resources/MiniApps/media-library/.git"
 
   # ditto keeps the framework's symlinks. Orc is not sandboxed, so Sparkle's XPC services
   # are not needed (https://sparkle-project.org/documentation/sandboxing/); headers are build-time only.

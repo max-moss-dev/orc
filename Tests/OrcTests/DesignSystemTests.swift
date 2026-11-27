@@ -30,7 +30,7 @@ import Testing
     @Test func extrasFollowTheGuideSwitch() {
         var settings = AppSettings.defaults
         settings.designSystemID = "stripe"
-        #expect(DesignGuide.extras(for: settings).contains("Stripe"))
+        #expect(!DesignGuide.extras(for: settings).contains("Stripe"))
         settings.designGuideEnabled = false
         #expect(DesignGuide.extras(for: settings) == "")
     }
@@ -43,6 +43,16 @@ import Testing
         var settings = AppSettings.defaults
         settings.designSystemID = "stripe"
         #expect(DesignGuide.extras(for: settings, request: "redo it in Notion style").contains("Notion"))
-        #expect(DesignGuide.extras(for: settings, request: "add a button").contains("Stripe"))
+        #expect(!DesignGuide.extras(for: settings, request: "add a button").contains("Stripe"))
+    }
+
+    @Test func newAppHTMLLoadsOrcKitOnceBeforeItsOwnStyles() throws {
+        let html = #"<!doctype html><html><HEAD><link rel="stylesheet" href="app.css"></HEAD><body></body></html>"#
+        let applied = MiniAppStyleKit.defaultHTML(html)
+        let kit = try #require(applied.range(of: MiniAppStyleKit.path))
+        let custom = try #require(applied.range(of: "app.css"))
+        #expect(kit.lowerBound < custom.lowerBound)
+        #expect(MiniAppStyleKit.defaultHTML(applied) == applied)
+        #expect(MiniAppStyleKit.defaultHTML("<!doctype html><body>App</body>").hasPrefix("<!doctype html>"))
     }
 }

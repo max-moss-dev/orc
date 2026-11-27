@@ -78,6 +78,69 @@ struct ClaudeCodeHooksTests {
         #expect(try String(contentsOf: url, encoding: .utf8) == "{ not json")
     }
 
+    @Test func existingClaudeConnectionGetsMissingContinuationHooks() throws {
+        let url = try tempSettings(#"{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"say done"}]}]}}"#)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try ClaudeCodeHooks.setConnected(true, settingsURL: url, events: [("Stop", false, 10)])
+        try ClaudeCodeHooks.installContinuationHooksIfNeeded(settingsURL: url)
+        let migrated = try Data(contentsOf: url)
+        try ClaudeCodeHooks.installContinuationHooksIfNeeded(settingsURL: url)
+        #expect(try Data(contentsOf: url) == migrated)
+        let hooks = try #require(try read(url)["hooks"] as? [String: Any])
+        let postTool = try #require(hooks["PostToolUse"] as? [[String: Any]])
+        #expect(postTool.map { $0["matcher"] as? String } == ["Bash", "*"])
+        #expect(hooks["PostToolUseFailure"] != nil)
+    }
+
+    @Test @MainActor func claudeRepliesStayQuietAndContinuationClearsOnlyThatSession() async throws {
+        let hooks = ClaudeCodeHooks()
+        let source = IslandSource(id: UUID(), key: "claude-code", name: "Claude Code", icon: "sparkle", allowed: true)
+        let island = IslandService.shared
+        defer { island.end(appID: source.id, announceStop: false) }
+        func handle(_ event: String, _ session: String, _ fields: [String: Any] = [:]) async {
+            var payload = fields
+            payload["hook_event_name"] = event
+            payload["session_id"] = session
+            _ = await hooks.handle(payload, source: source)
+        }
+        func activity(_ key: String) -> IslandService.Activity? {
+            island.activities.first { $0.appID == source.id && $0.key == key }
+        }
+
+        await handle("UserPromptSubmit", "local_one")
+        #expect(activity("work-local_one")?.announces == false)
+        let reply = "The change is ready. Would you like a summary?"
+        await handle("Stop", "local_one", ["last_assistant_message": reply])
+        let completion = try #require(activity("done-local_one"))
+        #expect(completion.content.fullText == reply)
+        #expect(completion.content.replyOptions.isEmpty)
+        #expect(completion.announces == false)
+        #expect(completion.waits == false)
+        #expect(island.overviewActivities.contains(completion))
+        #expect(island.compactActivity?.id != completion.id)
+        await handle("Stop", "local_one", ["last_assistant_message": reply])
+        #expect(activity("done-local_one") == completion)
+        await handle("Notification", "local_one", ["notification_type": "idle_prompt"])
+        #expect(activity("done-local_one") == completion)
+        #expect(activity("wait-local_one") == nil)
+
+        await handle("Notification", "local_two", ["notification_type": "permission_prompt"])
+        #expect(activity("wait-local_two")?.waits == true)
+        await handle("PreToolUse", "local_one", ["tool_name": "Read"])
+        #expect(activity("done-local_one") == nil)
+        #expect(activity("wait-local_two") != nil)
+        await handle("PostToolUseFailure", "local_two", ["tool_name": "Bash"])
+        #expect(activity("wait-local_two") == nil)
+
+        await handle("PermissionRequest", "local_two", [
+            "tool_name": "AskUserQuestion",
+            "tool_input": ["questions": [["question": "Pick the files to update", "multiSelect": true]]],
+        ])
+        #expect(activity("wait-local_two")?.content.subtitle == "Pick the files to update")
+        await handle("UserPromptSubmit", "local_two")
+        #expect(activity("wait-local_two") == nil)
+    }
+
     @Test @MainActor func describesToolsAndDecisions() throws {
         #expect(ClaudeCodeHooks.describe(tool: "Bash", input: ["command": "npm test\nmore"]) == "Bash: npm test")
         #expect(ClaudeCodeHooks.describe(tool: "Edit", input: ["file_path": "/a/b/AppStore.swift"]) == "Edit: AppStore.swift")

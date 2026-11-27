@@ -17,6 +17,7 @@ struct ChatMiniAppView: View {
     @State private var contextOpen = false
     @State private var scrolledAway = false
     @State private var historyOpen = false
+    @State private var memoryOpen = false
     @State private var usageOpen = false
     @State private var engineMenuOpen = false
     @ObservedObject private var health = ChatEngineHealth.shared
@@ -204,6 +205,15 @@ struct ChatMiniAppView: View {
             .frame(maxWidth: miniApp == nil ? 320 : 28, alignment: .leading)
             .anchorPreference(key: HistoryButtonAnchorKey.self, value: .bounds) { $0 }
             Spacer()
+            Button { memoryOpen.toggle() } label: { Image(systemName: "brain") }
+                .help("Memory: what Chat remembers about you and your work").accessibilityLabel("Memory")
+                .popover(isPresented: $memoryOpen, arrowEdge: .bottom) {
+                    if let current = chat.current {
+                        ChatMemoryEditor(memory: chat.memory, localScope: chat.localMemoryScope(for: current),
+                                         localName: chat.localMemoryName(for: current))
+                            .id(current.id)
+                    }
+                }
             Button { chat.newChat(); draft = ""; files = []; focused = true; focusRequest += 1 } label: {
                 Label("New chat", systemImage: "plus").font(.system(size: 12, weight: .medium)).padding(.horizontal, 8)
             }.help("Start a new chat")
@@ -230,7 +240,8 @@ struct ChatMiniAppView: View {
                     }
                     ForEach(chat.current?.messages ?? []) { message in
                         ChatResponseView(message: message, running: chat.running && message.id == chat.current?.messages.last?.id, engineName: chat.engine.chatName,
-                                         onApproveShell: { chat.approveShell(message.id) }, onDenyShell: { chat.denyShell(message.id) })
+                                         onApproveShell: { chat.approveShell(message.id) }, onDenyShell: { chat.denyShell(message.id) },
+                                         onMemoryToggle: { chat.toggleMemoryChange(message.id, change: $0) })
                             .id(message.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
@@ -371,6 +382,19 @@ struct ChatMiniAppView: View {
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(focused ? 0.14 : 0.07)))
             HStack(spacing: 8) {
                 engineMenu
+                if chat.engine != .antigravity {
+                    let webOn = chat.current?.webAccess != false
+                    Button { chat.toggleWebAccess() } label: {
+                        Image(systemName: "globe")
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(webOn ? Color.accentColor : Color.secondary)
+                            .frame(width: 26, height: 28)
+                    }
+                    .buttonStyle(.plain).modifier(ChromeHoverSurface())
+                    .help(webOn ? "Internet and connected services are on in this chat. Click to turn them off."
+                                : "Internet and connected services are off in this chat. Click to turn them on.")
+                    .accessibilityLabel("Internet and connected services").accessibilityValue(webOn ? "On" : "Off")
+                }
                 Spacer(minLength: 8)
                 modelMenu
                 contextIndicator
@@ -407,7 +431,8 @@ struct ChatMiniAppView: View {
                 let problem = health.problem(for: engine)
                 OptionsRow(title: engine.chatName, checked: engine == chat.engine,
                            trailing: problem == .notInstalled ? "Not installed" : problem == .signedOut ? "Not signed in" : nil) {
-                    appStore.setChatWorker(engine)
+                    if chat.current?.worker != nil { chat.setConversationWorker(engine) }
+                    else { appStore.setChatWorker(engine) }
                     engineMenuOpen = false
                 }
                 // Only this chat's own reply holds the switch: its queued messages would go to the other engine.
@@ -1056,6 +1081,7 @@ private struct ChatResponseView: View {
     let engineName: String
     var onApproveShell: () -> Void = {}
     var onDenyShell: () -> Void = {}
+    var onMemoryToggle: (UUID) -> Void = { _ in }
     @State private var details = false
     @State private var copied = false
     @State private var hovering = false
@@ -1161,6 +1187,9 @@ private struct ChatResponseView: View {
                             GeneratedImage(url: attachmentURL(at: index, name: name))
                         }
                     }
+                }
+                if let changes = message.memoryChanges, !changes.isEmpty {
+                    ChatMemoryChangesView(changes: changes, onToggle: onMemoryToggle)
                 }
                 if let call = message.toolCall {
                     ToolCallCard(call: call)

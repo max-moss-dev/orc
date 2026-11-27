@@ -248,15 +248,11 @@ struct SettingsView: View {
 
     private var designSystemSection: some View {
         section("Design system") {
-            note("The look the agent builds apps in, whichever engine or model answers. Condensed from awesome-design-md (MIT); it copies the style, never a brand's logo or text.")
-            let current = store.settings.designSystemID
-            WrapLayout {
-                choice("None", selected: current == nil, help: "Use the built-in guide only") { store.setDesignSystem(nil) }
-                ForEach(DesignSystem.catalog) { system in
-                    choice(system.name, selected: current == system.id, help: system.mood) { store.setDesignSystem(system.id) }
-                }
+            note("New Orc apps start with Orc Kit. Try its action buttons, fields, view selector, switch, menu and confirmation dialog.")
+            Button("Open Orc Kit gallery") {
+                ComponentGallery.shared.show()
             }
-            note(DesignSystem.find(current)?.mood ?? "No system chosen: the built-in guide decides.")
+            .buttonStyle(SecondaryButtonStyle())
         }
     }
 

@@ -112,6 +112,21 @@ on every Space and over full-screen apps. Settings → Apps turns it off.
 Island pages are loaded while the island is on (like widgets), so they can keep the compact island up to date
 without the app's tab being open. They are ~380 px wide on black; height via `resize`, 60–480 px, default 150.
 
+## Media in the island
+
+- **Library shelf**: the Library app (`MiniApps/media-library`) declares the island zone without a page; Orc draws a native
+  shelf for it (`IslandMediaShelf.swift`): the newest 60 items as thumbnails (Quick Look), filters All / Photos / Video /
+  Audio, vertical scroll. A tile drags out as the real file (an `NSDraggingSource`): a readable copy named after the item
+  (`$TMPDIR/OrcMediaDrag/<id>/<name>`, an APFS clone) under a rendered card with the thumbnail and the name; a link drags
+  as its URL. Once the drag leaves the island, the island closes (unless pinned) so the place to drop is free. A click
+  opens the Library in Orc. Right-click a tile to delete it from Library and its groups.
+- **Landing pad** (`IslandHelipad.swift`): dragging a media file, PDF, or web link towards the island slides a pad out of
+  the notch. The full pad accepts drops and shows "Parked in Library" with a chime and expanding rings after saving. Orc imports local
+  files, saves media bytes supplied by the drag as files, and stores HTTP(S) addresses as links. This works through the
+  macOS drag pasteboard without a browser extension. To save a browser tab that keeps tab-strip drags internal, drag
+  the site's icon or the address from the address bar. A video drag that provides a web address saves the link.
+  The Chrome extension offers site-specific previews, collections, and full-size Pinterest image capture.
+
 ## System changes and Orc's notifications
 
 - **System HUD** (`SystemHUD.swift`): volume and mute (Core Audio, the virtual main volume macOS itself shows),
@@ -142,8 +157,9 @@ is not running, so hooks never fail because of it.
 
 **Claude Code** (`ClaudeCodeHooks.swift`; Outside → Connect Claude Code adds the hooks to `~/.claude/settings.json`,
 backup in `settings.json.orc-backup`): a prompt starts a live process (project, prompt, then the tool that runs, time
-counting up); a permission request asks Allow / Deny in the island for 45 s, then falls back to the terminal; idle or
-waiting in the terminal shows "needs you"; Stop ends the work and leaves "done" waiting; SessionEnd clears the session.
+counting up) without a banner or arrival cue. Permission requests can show Allow / Deny in the island for 45 s, and
+structured questions can show answer buttons. An ordinary reply appears quietly in the open island. Actionable input
+notifications show "needs you". When the session continues, Orc removes its expired notices.
 
 ## JavaScript API
 

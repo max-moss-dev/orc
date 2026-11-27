@@ -1,0 +1,56 @@
+{
+  "details" : "Everything your apps saved to the shared media library: browse, group, create pictures, keep links, rename, tag, download and delete.",
+  "entry" : "index.html",
+  "icon" : "photo.stack",
+  "id" : "media-library",
+  "kind" : "runtimeWeb",
+  "name" : "Library",
+  "permissions" : [
+    "media",
+    "mediaManage",
+    "imageGeneration"
+  ],
+  "projectPath" : "",
+  "schemaVersion" : 1,
+  "shortcuts" : [
+    {
+      "group" : "Library",
+      "keys" : "⌘+F",
+      "title" : "Search"
+    },
+    {
+      "group" : "Library",
+      "keys" : "Esc",
+      "title" : "Close details"
+    },
+    {
+      "group" : "Library",
+      "keys" : "⌘+V",
+      "title" : "Add a copied link or picture"
+    },
+    {
+      "group" : "Library",
+      "keys" : "⌘+Return",
+      "title" : "Generate (in the Create panel)"
+    }
+  ],
+  "surfaces" : [
+    {
+      "devices" : [
+        "mac"
+      ],
+      "zone" : "island"
+    }
+  ],
+  "targets" : [
+    "mac"
+  ],
+  "tests" : [
+    {
+      "id" : "ui_present",
+      "kind" : "dom",
+      "script" : "assert($('#search'), 'Search missing'); assert($('#grid'), 'Grid missing'); assert($$('.chip').length >= 5, 'Kind filters missing'); assert($('#nav'), 'Groups missing'); assert($('#create-toggle'), 'Create missing');",
+      "title" : "Search, filters and grid are on screen"
+    }
+  ]
+}

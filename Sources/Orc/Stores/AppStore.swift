@@ -116,7 +116,7 @@ final class AppStore: ObservableObject {
     }
 
     func deleteMiniApp(_ app: MiniAppDefinition) {
-        guard app.kind != "chat", app.source != .builtIn else { return }
+        guard !app.isCoreApp else { return }
         if let runtimeID = app.runtimeID { MiniAppBackendService.shared.stop(runtimeID: runtimeID) }
         WebSurfaceService.shared.closeAll(appID: app.id)
         var targets = [backendDataDirectory(for: app)]
@@ -127,7 +127,7 @@ final class AppStore: ObservableObject {
 
     /// Copies an app into a new one named "<name> copy": its files without git history, remote or data, so the clone starts as its own repository.
     func cloneMiniApp(_ app: MiniAppDefinition) throws -> MiniAppDefinition {
-        guard app.kind != "chat", app.source != .builtIn, let path = app.runtimeFolderPath else {
+        guard !app.isCoreApp, let path = app.runtimeFolderPath else {
             throw ChatMiniAppArtifact.ArtifactError.invalid("This app cannot be cloned.")
         }
         let manager = FileManager.default
@@ -161,6 +161,7 @@ final class AppStore: ObservableObject {
 
     /// Sends an app folder that failed to load, and its data folder, to the trash.
     func trashBrokenApp(_ issue: RuntimeMiniAppLoadIssue) {
+        guard issue.folderName != CoreMiniApps.mediaID else { return }
         AppTrash.shared.move(name: issue.folderName, paths: [issue.folderURL, dataDirectoryURL(forFolder: issue.folderName)])
         reloadRuntimeMiniApps(announceInChat: false)
     }
@@ -172,8 +173,8 @@ final class AppStore: ObservableObject {
         }
         let target = targetID.flatMap { miniApp(with: $0) }
         if targetID != nil && target == nil { throw ChatMiniAppArtifact.ArtifactError.invalid("The app to update no longer exists.") }
-        if target?.source == .builtIn {
-            throw ChatMiniAppArtifact.ArtifactError.invalid("Built-in apps cannot be changed from chat.")
+        if target?.isCoreApp == true {
+            throw ChatMiniAppArtifact.ArtifactError.invalid("Core apps cannot be changed from chat.")
         }
         let folder: URL
         let runtimeID: String
@@ -222,7 +223,11 @@ final class AppStore: ObservableObject {
             try manager.copyItem(at: folder, to: staging)
         }
         try runtimeJSONEncoder().encode(manifest).write(to: staging.appendingPathComponent("manifest.json"), options: .atomic)
-        try artifact.html.write(to: staging.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        let entry = staging.appendingPathComponent("index.html")
+        let previousHTML = (try? String(contentsOf: entry, encoding: .utf8)) ?? ""
+        let usesKit = target == nil || MiniAppStyleKit.hasLink(in: previousHTML)
+        let entryHTML = usesKit ? MiniAppStyleKit.defaultHTML(artifact.html) : artifact.html
+        try entryHTML.write(to: entry, atomically: true, encoding: .utf8)
         for (path, content) in artifact.files ?? [:] {
             let url = staging.appendingPathComponent(path)
             try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -233,7 +238,7 @@ final class AppStore: ObservableObject {
             try manager.createDirectory(at: library.deletingLastPathComponent(), withIntermediateDirectories: true)
             try MiniAppUILibrary.source.write(to: library, atomically: true, encoding: .utf8)
         }
-        if MiniAppStyleKit.isReferenced(html: artifact.html, files: artifact.files ?? [:]) {
+        if MiniAppStyleKit.isReferenced(html: entryHTML, files: artifact.files ?? [:]) {
             let kit = staging.appendingPathComponent(MiniAppStyleKit.path)
             try manager.createDirectory(at: kit.deletingLastPathComponent(), withIntermediateDirectories: true)
             try MiniAppStyleKit.source.write(to: kit, atomically: true, encoding: .utf8)
@@ -702,7 +707,7 @@ final class AppStore: ObservableObject {
         var issues: [RuntimeMiniAppLoadIssue] = []
         var seenIDs = Set<String>()
 
-        let webAppFolders = (try? FileManager.default.contentsOfDirectory(
+        var webAppFolders = (try? FileManager.default.contentsOfDirectory(
             at: appsRootURL,
             includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
@@ -711,6 +716,13 @@ final class AppStore: ObservableObject {
                 (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
             }
             .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
+
+        let bundledMediaFolder = CoreMiniApps.mediaFolder(in: Bundle.main.resourceURL)
+        let legacyMediaFolder = appsRootURL.appendingPathComponent(CoreMiniApps.mediaID, isDirectory: true)
+        if let bundledMediaFolder {
+            webAppFolders.removeAll { $0.path == legacyMediaFolder.path }
+            webAppFolders.insert(bundledMediaFolder, at: 0)
+        }
 
         for folderURL in webAppFolders {
             let manifestURL = folderURL.appendingPathComponent("manifest.json")
@@ -748,10 +760,23 @@ final class AppStore: ObservableObject {
                     continue
                 }
 
-                guard !reservedIDs.contains(runtimeID) else {
+                let coreMediaFolder = bundledMediaFolder ?? legacyMediaFolder
+                let isCoreMedia = runtimeID == CoreMiniApps.mediaID
+                    && folderURL.path == coreMediaFolder.path
+                    && folderURL.resolvingSymlinksInPath().path == coreMediaFolder.standardizedFileURL.path
+                guard !reservedIDs.contains(runtimeID) || isCoreMedia else {
                     issues.append(RuntimeMiniAppLoadIssue(
                         folderName: folderURL.lastPathComponent,
                         message: "Web runtime app id '\(runtimeID)' conflicts with a built-in app.",
+                        folderURL: folderURL
+                    ))
+                    continue
+                }
+
+                guard isCoreMedia || !manifest.permissions.contains(.mediaManage) else {
+                    issues.append(RuntimeMiniAppLoadIssue(
+                        folderName: folderURL.lastPathComponent,
+                        message: "Only the core Library app can manage shared media.",
                         folderURL: folderURL
                     ))
                     continue
@@ -1787,7 +1812,7 @@ final class AppStore: ObservableObject {
         return rendered
     }
 
-    static let reservedRuntimeIDs: Set<String> = ["chat"]
+    static let reservedRuntimeIDs = CoreMiniApps.reservedRuntimeIDs
 
     private var orcFolderURL: URL {
         persistence.stateURL.deletingLastPathComponent()
@@ -2524,6 +2549,7 @@ extension AppStore {
 
     /// Rewrites the app's manifest.json with new delivery targets and reloads apps.
     func setDeliveryTargets(_ targets: [DeliveryTarget], for app: MiniAppDefinition) throws {
+        guard !app.isCoreApp else { throw RuntimeWebBridgeError.appUnavailable }
         guard let path = app.runtimeFolderPath else { throw RuntimeWebBridgeError.appUnavailable }
         let url = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("manifest.json")
         var manifest = try runtimeJSONDecoder().decode(RuntimeWebAppManifest.self, from: Data(contentsOf: url))

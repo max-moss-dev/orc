@@ -1,4 +1,5 @@
 import {githubRepository, meetingCode, workflowChanges} from "./activity.mjs";
+import {mediaMessage} from "./media.mjs";
 
 const host = "ai.orc.browser_activity";
 const key = "activity";
@@ -152,7 +153,70 @@ async function handleMessage(message, sender) {
     });
 }
 
+const mediaSites = ["https://www.pinterest.com/*", "https://*.pinterest.com/*", "https://www.instagram.com/*", "https://www.youtube.com/*", "https://m.youtube.com/*"];
+const mediaDefaults = {collectionId: "", saveImage: false};
+
+async function mediaOptions() {
+    const stored = await chrome.storage.local.get("mediaOptions");
+    return {...mediaDefaults, ...stored.mediaOptions};
+}
+
+async function bridge(message) {
+    try { return await chrome.runtime.sendNativeMessage(host, message) ?? {error: "No reply from Orc."}; }
+    catch { return {error: "Orc bridge unavailable. Check the local setup."}; }
+}
+
+async function saveMedia(hint) {
+    const message = mediaMessage(hint, await mediaOptions());
+    if (!message) return {error: "This is not a Pinterest pin, Instagram post or YouTube video."};
+    const reply = await bridge(message);
+    return reply.ok ? {ok: true, duplicate: reply.duplicate === true, imageSaved: reply.imageSaved === true} : {error: reply.error ?? "Orc did not save it."};
+}
+
+function flash(tab, result) {
+    const tabId = Number.isInteger(tab?.id) ? tab.id : undefined;
+    chrome.action.setBadgeBackgroundColor({color: result.ok ? "#467a5c" : "#96463e", tabId});
+    chrome.action.setBadgeText({text: result.ok ? "OK" : "!", tabId});
+    setTimeout(() => chrome.action.setBadgeText({text: "", tabId}), 2500);
+}
+
+async function handleMedia(message, sender) {
+    const extensionPage = sender.url === chrome.runtime.getURL("popup.html");
+    if (message.type === "media-save" && sender.tab && sender.url) {
+        return saveMedia({pageURL: sender.url, linkURL: message.linkURL, imageURL: message.imageURL, title: message.title});
+    }
+    if (!extensionPage) return {error: "Not allowed."};
+    if (message.type === "media-save-active") {
+        const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+        return saveMedia({pageURL: tab?.url, title: tab?.title});
+    }
+    if (message.type === "media-groups") {
+        const reply = await bridge({op: "mediaGroups", source: "browser-media"});
+        return reply.ok ? {groups: reply.groups ?? [], options: await mediaOptions()} : {error: reply.error ?? "Orc did not answer.", options: await mediaOptions()};
+    }
+    if (message.type === "media-options") {
+        const options = {collectionId: typeof message.collectionId === "string" ? message.collectionId.slice(0, 64) : "", saveImage: message.saveImage === true};
+        await chrome.storage.local.set({mediaOptions: options});
+        return {ok: true};
+    }
+    return {error: "Unknown request."};
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+    chrome.contextMenus.removeAll(() => chrome.contextMenus.create({
+        id: "orc-save-media", title: "Save to Orc library", contexts: ["page", "image", "video", "link"], documentUrlPatterns: mediaSites,
+    }));
+});
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+    if (info.menuItemId !== "orc-save-media") return;
+    flash(tab, await saveMedia({pageURL: info.pageUrl, linkURL: info.linkUrl, imageURL: info.srcUrl, title: tab?.title}));
+});
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
+    if (typeof message?.type === "string" && message.type.startsWith("media-")) {
+        handleMedia(message, sender).then(reply, error => reply({error: error.message}));
+        return true;
+    }
     serial(() => handleMessage(message, sender)).then(reply, error => reply({error: error.message}));
     return true;
 });

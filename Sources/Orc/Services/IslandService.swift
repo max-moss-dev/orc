@@ -190,6 +190,9 @@ struct IslandGeometry: Equatable {
     /// What an open reply adds to its row: the text, the field and, with answers offered, a row of buttons.
     static func replyExtra(options: Bool) -> CGFloat { 236 + (options ? 42 : 0) }
     static let defaultPageHeight: CGFloat = 280
+    /// The Library shelf: a header line and two rows of thumbnails (more scroll), see `IslandMediaShelf`.
+    static let mediaShelfTile: CGFloat = 76
+    static let mediaShelfHeight: CGFloat = 8 + 22 + 8 + mediaShelfTile * 2 + 8 + 14
     static let webPageInset: CGFloat = 12
     static let webPageVerticalInset: CGFloat = 8
 
@@ -236,6 +239,8 @@ enum IslandMotion {
     /// Between the closed states (ears, preview, HUD): quick, with only a trace of bounce.
     static let state = Animation.spring(response: 0.34, dampingFraction: 0.8)
     static let swipe = Animation.spring(response: 0.34, dampingFraction: 0.88)
+    /// The landing pad following a carried file: a soft, slightly bouncy interactive spring.
+    static let helipad = Animation.interactiveSpring(response: 0.32, dampingFraction: 0.7, blendDuration: 0.12)
     static let launcherReveal = Animation.timingCurve(0.22, 0.68, 0.25, 1, duration: 0.26)
     /// The content follows the shape: a beat later on open, and gone quickly on close so the shape shrinks clean.
     static let contentIn = Animation.spring(response: 0.4, dampingFraction: 0.86).delay(0.05)
@@ -289,12 +294,14 @@ final class IslandService: ObservableObject {
         var updatedAt: Date
         var id: String { "\(appID.uuidString)/\(key)" }
         var waits: Bool { content.level == .attention }
+        var announces: Bool { !content.quiet && content.level != .history }
     }
 
     /// `banner`: a process just started (or started waiting) and is announced in a larger island for a few seconds, or
     /// the pointer rests on the island (the preview). `hud`: a system change in the notch row itself.
     /// `preview`: the pointer rests on the closed island; it keeps its row and adds one line of detail below.
-    enum Phase: Equatable { case idle, compact, hud, preview, banner, open }
+    /// `helipad`: a media file is carried towards the notch and a landing pad slides out for it.
+    enum Phase: Equatable { case idle, compact, hud, preview, banner, open, helipad }
 
     /// Newest first.
     @Published private(set) var activities: [Activity] = [] {
@@ -449,7 +456,7 @@ final class IslandService: ObservableObject {
     }
 
     var hasLitActivity: Bool {
-        hasAlarm || live.contains { isInProgress($0) }
+        hasAlarm || live.contains { $0.announces && isInProgress($0) }
     }
 
     private func isInProgress(_ activity: Activity) -> Bool {
@@ -494,7 +501,7 @@ final class IslandService: ObservableObject {
 
     /// Running processes on show: not closed by the user, and not paused (`playing: false`, playback or a timer) unless
     /// paused ones are kept.
-    private var live: [Activity] { activities.filter { !$0.waits && isShown($0) && !isSuperseded($0) } }
+    private var live: [Activity] { activities.filter { !$0.waits && $0.content.level != .history && isShown($0) && !isSuperseded($0) } }
 
     private func isShown(_ activity: Activity) -> Bool {
         if activity.waits { return true }
@@ -593,7 +600,9 @@ final class IslandService: ObservableObject {
 
     /// Every activity on the overview, in its order: what waits for the user first, then what runs, ambient last.
     var overviewActivities: [Activity] {
-        waiting + live.filter { $0.content.level != .ambient } + live.filter { $0.content.level == .ambient }
+        waiting + live.filter { $0.content.level != .ambient }
+            + activities.filter { $0.content.level == .history && isShown($0) }
+            + live.filter { $0.content.level == .ambient }
     }
 
     /// The selected app or launcher, with Activity as the default landing page.
@@ -644,7 +653,7 @@ final class IslandService: ObservableObject {
         } ?? false
         let notifyStatusChange = backgroundStatusChange
             && Date().timeIntervalSince(lastWaveAt) > 4
-        if !content.alarm, mayAnnounce(appID, in: .shared),
+        if activity.announces, !content.alarm, mayAnnounce(appID, in: .shared),
            (startsActivity || wasRunning != isRunning || notifyStatusChange) {
             sendMenuBarWave(status: content.displayStatus)
         }
@@ -658,7 +667,7 @@ final class IslandService: ObservableObject {
             return
         }
         // The closed island keeps the process it holds; a process that starts takes it only when it is free.
-        if !activity.waits { miniID = miniActivity?.id ?? activity.id }
+        if !activity.waits, content.level != .history { miniID = miniActivity?.id ?? activity.id }
         if let index { activities.remove(at: index) }
         activities.insert(activity, at: 0)
         if starts, activity.content.alarm { raiseAlarm() }
@@ -734,12 +743,14 @@ final class IslandService: ObservableObject {
         let agentSource = IslandIngress.shared.agentSourceIDs.contains(appID)
         let changesStatus = activities.contains {
             matches($0) && isShown($0)
+                && $0.announces
                 && (!$0.waits && $0.content.level != .ambient || agentSource && $0.key.hasPrefix("wait-"))
         }
         if announceStop, changesStatus, mayAnnounce(appID, in: .shared),
            waveStatus == .information || Date().timeIntervalSince(lastWaveAt) > 0.35 {
             sendMenuBarWave()
         }
+        if activities.contains(where: { $0.id == expandedID && matches($0) }) { expandedID = nil }
         if activities.contains(where: matches) { activities.removeAll(where: matches) }
         settleAlarm()
         // A question taken away without an answer does not leave its caller waiting: it falls back to an alert.
@@ -896,6 +907,8 @@ final class IslandService: ObservableObject {
         withAnimation(value ? IslandMotion.preview : IslandMotion.close) { previewing = value }
     }
 
+    /// A media file carried towards the notch, or one just parked from it (`IslandHelipad.swift`).
+    @Published var helipad: IslandHelipad?
 
     /// Each side of a system change in the notch row: its symbol and name left of the camera, its bar or value right.
     var hudEar: CGFloat {
@@ -912,6 +925,7 @@ final class IslandService: ObservableObject {
     }
 
     private func announce(_ activity: Activity) {
+        guard activity.announces else { return }
         let store = AppStore.shared
         let seconds = announceSeconds(in: store)
         let sessionCompletion = activity.waits && activity.content.sessionDestination != nil
@@ -1021,6 +1035,7 @@ final class IslandService: ObservableObject {
     static func radius(for phase: Phase) -> CGFloat {
         switch phase {
         case .open: 24
+        case .helipad: 22
         case .banner: 20
         case .preview: 15
         case .idle: 12
@@ -1052,7 +1067,7 @@ final class IslandService: ObservableObject {
            let destination = activity.content.sessionDestination {
             openAgentSession(destination, store: store)
             // Gone to the session: its finished or waiting notice has done its job.
-            if activity.waits { end(appID: appID, key: key, announceStop: false) }
+            if activity.waits || activity.content.level == .history { end(appID: appID, key: key, announceStop: false) }
             return
         }
         if action.id == "open-browser-activity",
@@ -1101,6 +1116,7 @@ final class IslandService: ObservableObject {
 
     func phase(in store: AppStore) -> Phase {
         if isRevealing { return .idle }
+        if helipad?.isShown == true { return .helipad }
         if isOpen { return .open }
         if hud != nil { return .hud }
         if announcedActivity != nil { return .banner }
@@ -1117,7 +1133,7 @@ final class IslandService: ObservableObject {
         }
     }
 
-    var hasRunningAgentSessions: Bool { sessionActivities.contains { !$0.waits } }
+    var hasRunningAgentSessions: Bool { sessionActivities.contains { $0.content.level == .live } }
 
     func hasActiveAppsStrip(in store: AppStore) -> Bool {
         hasRunningAgentSessions || !activeMiniApps(in: store).isEmpty
@@ -1147,6 +1163,7 @@ final class IslandService: ObservableObject {
 
     func bodyHeight(for app: MiniAppDefinition?) -> CGFloat {
         guard let app else { return 0 }
+        if app.runtimeID == CoreMiniApps.mediaID { return IslandGeometry.mediaShelfHeight }
         if app.runtimeWebManifest?.entry(for: .island) != nil {
             let tabsHeight = app.runtimeID == "token-usage" ? IslandGeometry.agentTabsHeight : 0
             return webPageHeight(for: app.id) + IslandGeometry.webPageVerticalInset * 2 + tabsHeight
@@ -1233,6 +1250,8 @@ final class IslandService: ObservableObject {
             return CGSize(width: notch.width + ear * 2, height: notch.height + IslandGeometry.previewLine)
         case .banner:
             return bannerSize
+        case .helipad:
+            return helipadSize
         case .open:
             let requestedHeight = showingSettings ? IslandGeometry.settingsHeight :  bodyHeight(for: displayedPage(in: store), in: store)
             let bannerHeight = openSessionBanner == nil ? 0 : IslandGeometry.bannerHeight
@@ -1396,7 +1415,30 @@ final class IslandPanel: NSPanel {
 /// The island's content. The first click lands on the control under the pointer: the island opens on hover, so a click
 /// that only focused it would feel broken.
 final class IslandHostingView<Content: View>: NSHostingView<Content> {
+    var dropService: IslandService?
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private func dropOperation(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let window, let service = dropService, !IslandController.shared.isDraggingFromShelf,
+              service.acceptsLibraryDrop(at: window.convertPoint(toScreen: sender.draggingLocation)),
+              !IslandDropPasteboard.items(from: sender.draggingPasteboard).isEmpty else { return [] }
+        if sender.draggingSourceOperationMask.contains(.copy) { return .copy }
+        if sender.draggingSourceOperationMask.contains(.link) { return .link }
+        return []
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { dropOperation(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dropOperation(sender) }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { !dropOperation(sender).isEmpty }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard !dropOperation(sender).isEmpty else { return false }
+        let items = IslandDropPasteboard.items(from: sender.draggingPasteboard, includeBytes: true)
+        guard !items.isEmpty else { return false }
+        dropService?.park(items)
+        return true
+    }
 }
 
 @MainActor
@@ -1462,7 +1504,10 @@ final class IslandController {
         panel.acceptsMouseMovedEvents = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.contentView = IslandHostingView(rootView: IslandView(store: store, service: service))
+        let hosting = IslandHostingView(rootView: IslandView(store: store, service: service))
+        hosting.dropService = service
+        hosting.registerForDraggedTypes(IslandDropPasteboard.types)
+        panel.contentView = hosting
         panel.orderFrontRegardless()
         self.panel = panel
         alarmCue.install(service: service)
@@ -1475,6 +1520,19 @@ final class IslandController {
         let outside: (NSEvent) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.outsideClick(store: store) } }
         if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: outside) { monitors.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { event in outside(event); return event }) {
+            monitors.append(local)
+        }
+        // A press starts no drag yet: remember the drag pasteboard, so a drag that begins after it can be told apart.
+        // A release ends whatever was carried.
+        let press: (NSEvent) -> Void = { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if event.type == .leftMouseDown { self.dragBaseline = NSPasteboard(name: .drag).changeCount }
+                else { self.releaseCarry() }
+            }
+        }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp], handler: press) { monitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp], handler: { event in press(event); return event }) {
             monitors.append(local)
         }
         if let swipes = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] event in
@@ -1539,6 +1597,8 @@ final class IslandController {
         observers = []
         pendingToggle?.cancel()
         pendingToggle = nil
+        releaseCarry()
+        service.endCarry()
         service.unpinAndClose(store: .shared)
         returnFocus()
         panel?.orderOut(nil)
@@ -1591,7 +1651,9 @@ final class IslandController {
                 let webPage = page.appID.flatMap { store.miniApp(with: $0)?.runtimeWebManifest?.entry(for: .island) }
                 let fits = height <= service.geometry.availablePageHeight
                 // Over the cards the swipe scrolls them (a reply, a long list); it never jumps to the app list.
+                // The Library shelf scrolls its thumbnails the same way.
                 let overCards = page == .overview || page == .sessions
+                    || page.appID.flatMap { store.miniApp(with: $0)?.runtimeID } == CoreMiniApps.mediaID
                 let canNavigate = inHeader || (webPage == nil && fits && !overCards)
                 swipeAxis = canNavigate ? .navigation : .content
             }
@@ -1655,9 +1717,83 @@ final class IslandController {
         return NSRect(x: rect.minX - side, y: rect.minY - below, width: rect.width + side * 2, height: rect.height + below + 8).contains(point)
     }
 
+    // MARK: Helipad (a media file carried towards the notch)
+
+    /// The drag pasteboard's count when the button went down; a higher count means a drag began after the press.
+    private var dragBaseline = NSPasteboard(name: .drag).changeCount
+    /// Nil when no drag was read yet, empty when it carries nothing to park.
+    private var carriedItems: [IslandDropItem]?
+    private var carryWatch: Task<Void, Never>?
+    /// The island's own shelf is dragging a file out: it must not land back on the pad.
+    var isDraggingFromShelf = false
+
+    /// Called on every pointer move. True while a pad is out: the rest of the hover logic stays quiet meanwhile.
+    private func trackCarry(at point: NSPoint) -> Bool {
+        guard let panel else { return false }
+        if case .some(let stage) = service.helipad?.stage, stage != .approaching {
+            // Landing or showing the result: keep the pointer over the pad.
+            panel.ignoresMouseEvents = !service.fullPadRect.contains(point)
+            return true
+        }
+        guard NSEvent.pressedMouseButtons & 1 != 0 else {
+            let awaitingDrop = service.helipad?.armed == true
+            releaseCarry()
+            return awaitingDrop
+        }
+        let board = NSPasteboard(name: .drag)
+        if board.changeCount != dragBaseline {
+            dragBaseline = board.changeCount
+            carriedItems = isDraggingFromShelf ? [] : IslandDropPasteboard.items(from: board)
+        }
+        guard let items = carriedItems, !items.isEmpty, !service.isRevealing else { return false }
+        watchCarry()
+        service.carry(items, to: point)
+        guard service.helipad?.isShown == true else { return false }
+        pendingToggle?.cancel()
+        pendingToggle = nil
+        // The panel takes the pointer only over the pad, so a drop elsewhere still reaches the app below.
+        panel.ignoresMouseEvents = !service.acceptsLibraryDrop(at: point)
+        return true
+    }
+
+    /// Some drags end without a release reaching the monitor (a drop that the source app swallows): check the button.
+    private func watchCarry() {
+        guard carryWatch == nil else { return }
+        carryWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                guard let self else { return }
+                if NSEvent.pressedMouseButtons & 1 == 0 {
+                    self.releaseCarry()
+                    return
+                }
+            }
+        }
+    }
+
+    private func releaseCarry() {
+        carryWatch?.cancel()
+        carryWatch = nil
+        carriedItems = nil
+        dragBaseline = NSPasteboard(name: .drag).changeCount
+        // A drop on the pad moves it on to landing; anything else folds the pad away. The release can reach the monitor
+        // before the drop reaches the pad, so an armed pad waits a moment for it instead of folding and coming back.
+        guard let helipad = service.helipad, helipad.stage == .approaching else { return }
+        let wait: UInt64 = helipad.armed ? 400_000_000 : 0
+        Task { [weak self] in
+            if wait > 0 { try? await Task.sleep(nanoseconds: wait) }
+            guard let self, self.carriedItems == nil, self.service.helipad?.stage == .approaching else { return }
+            self.service.endCarry()
+            if let panel = self.panel {
+                panel.ignoresMouseEvents = !self.service.islandRect(in: .shared).contains(NSEvent.mouseLocation)
+            }
+        }
+    }
+
     private func pointerMoved(store: AppStore) {
         guard let panel else { return }
         let point = NSEvent.mouseLocation
+        if trackCarry(at: point) { return }
         let inside = contains(point, store: store)
         let hasContent = (service.geometry.hasNotch || service.showsIdleHandle(in: store)
             || service.compactActivity != nil || service.announcedActivity != nil || service.isOpen) && !service.isRevealing

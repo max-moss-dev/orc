@@ -236,6 +236,7 @@ enum WebPublisher {
         get island() { return zone('island'); },
         app: { open: () => Promise.resolve({ ok: true }) },
         web: new Proxy({}, { get: () => () => unavailable('web') }),
+        media: new Proxy({}, { get: () => () => unavailable('media') }),
         ai: { generateImage: () => unavailable('generateImage') },
         backend: {
           fetch: () => unavailable('backend'),

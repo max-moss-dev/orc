@@ -10,3 +10,7 @@ li button { margin-left: auto; }
 form { border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent); padding-top: 12px; }
 input { display: block; box-sizing: border-box; width: 100%; margin: 6px 0 8px; padding: 6px; }
 button { cursor: pointer; }
+select { display: block; box-sizing: border-box; width: 100%; margin: 6px 0 8px; padding: 5px; }
+.check { display: flex; gap: 6px; align-items: center; font-weight: 400; margin-bottom: 8px; }
+.check input { width: auto; margin: 0; }
+#media { border-top: 0; padding-top: 0; margin-bottom: 8px; }
