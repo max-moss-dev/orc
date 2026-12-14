@@ -9,6 +9,7 @@ struct IslandSettingsView: View {
     @State private var claudeConnected = ClaudeCodeHooks.isConnected()
     @State private var codexConnected = ClaudeCodeHooks.isConnected(
         settingsURL: ClaudeCodeHooks.codexURL, command: ClaudeCodeHooks.codexCommand)
+    @State private var shellConnected = ShellIntegration.isConnected()
     @State private var axTrusted = AXIsProcessTrusted()
 
     var body: some View {
@@ -105,7 +106,18 @@ struct IslandSettingsView: View {
                         }
                     }
                     .help("Shows Codex activity in the island after you trust Orc's hooks in Codex")
-                    ForEach(store.settings.islandSources ?? [], id: \.id) { source in
+                    IslandChip(title: shellConnected ? "Terminal commands" : "Connect terminal", icon: "terminal.fill", on: shellConnected, check: true) {
+                        do {
+                            try ShellIntegration.setConnected(!shellConnected)
+                            shellConnected = ShellIntegration.isConnected()
+                            if shellConnected { IslandIngress.shared.allow(key: ShellIntegration.sourceKey) }
+                        } catch {
+                            AppLog.error("Terminal integration: \(error.localizedDescription)", source: "island")
+                        }
+                    }
+                    .help(shellConnected ? "Commands that run longer than 5 seconds in zsh (VS Code, Terminal, iTerm) show here. Click to remove the block from ~/.zshrc"
+                                         : "Adds a block to ~/.zshrc (a backup is kept) so long zsh commands show here while they run and when they end. Applies to new terminals")
+                    ForEach((store.settings.islandSources ?? []).filter { $0.key != ShellIntegration.sourceKey }, id: \.id) { source in
                         IslandChip(title: source.name, icon: source.icon, on: source.allowed, check: true) {
                             withAnimation(OrcMotion.snappy) { IslandIngress.shared.setAllowed(source, !source.allowed) }
                         }

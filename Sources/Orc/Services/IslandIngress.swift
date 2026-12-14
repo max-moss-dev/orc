@@ -72,6 +72,7 @@ final class IslandIngress {
         do {
             try FileManager.default.createDirectory(at: Self.commandURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Self.commandScript.write(to: Self.commandURL, atomically: true, encoding: .utf8)
+            try ShellIntegration.writeScript()
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: Self.commandURL.path)
             let server = IslandSocketServer(path: Self.socketURL.path) { message in
                 await IslandIngress.shared.handle(message)
@@ -289,6 +290,7 @@ final class IslandIngress {
         "codex": ("Codex", "chevron.left.forwardslash.chevron.right"),
         "google-meet": ("Google Meet", "video.fill"),
         "github-actions": ("GitHub Actions", "arrow.triangle.branch"),
+        ShellIntegration.sourceKey: ("Terminal", "terminal"),
     ]
 
     static func validKey(_ key: String) -> String? {
