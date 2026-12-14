@@ -193,7 +193,7 @@ final class AppStore: ObservableObject {
         }
         let existing = Set(target?.runtimeWebManifest?.permissions ?? [])
         let requested = Set(artifact.permissions ?? [])
-        let supported: Set<RuntimeWebAppPermission> = [.clipboard, .activeAppsRead, .activeAppsControl, .storageRead, .containerTools, .openURL, .webSurface, .notifications]
+        let supported: Set<RuntimeWebAppPermission> = [.clipboard, .activeAppsRead, .activeAppsControl, .storageRead, .containerTools, .openURL, .webSurface, .notifications, .media]
         guard requested.subtracting(existing).isSubset(of: supported) else {
             throw ChatMiniAppArtifact.ArtifactError.invalid("The app requested an unsupported new native capability.")
         }
